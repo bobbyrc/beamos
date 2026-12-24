@@ -49,6 +49,10 @@ class Device:
     pairing: tuple[PairStep, ...] = ()
     add_timeout: float | None = None  # seconds for identify; None: this kind is paired, not added
 
+    # The player is opened while the stream still starts and shows the "Starting stream" screen until then.
+    # False: this kind opens it only when the stream is ready.
+    early_launch = True
+
     messages: Mapping[str, str] = {}  # texts that differ while a pairing starts or waits for approval, by error code
     cast_messages: Mapping[str, str] = {}  # cast error texts only this kind can cause, by error code
 

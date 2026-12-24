@@ -27,6 +27,7 @@ Devices import only the leaf modules `tv`, `files` and `relay`, and each other (
 | `credential` | The saved field without which the TV can't play. `config.needs_airplay` checks it. | `None` |
 | `pairing` | `PairStep`s that pair the TV, in order. | `()` |
 | `add_timeout` | Seconds `identify` may take when adding the TV with no key. `None`: the kind is paired, not added. | `None` |
+| `early_launch` | `True`: the player is opened while the stream still starts, and shows the "Starting stream" screen until then. `False` turns this off for the kind: the player is opened when the stream is ready. | `True` |
 | `messages` | Error texts that differ for this kind while a pairing starts or waits for approval, by error code. Adding by address and PIN errors use the shared texts. | `{}` |
 | `cast_messages` | Cast error texts only this kind can cause, by error code. | `{}` |
 | `hooks` | Optional controller methods this kind has (see below). | `()` |

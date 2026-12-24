@@ -141,8 +141,9 @@ Anatomy, top to bottom:
   later ones are empty. *Why:* the wait can last 90 seconds; knowing it has moved from "checking
   the TV" to "waiting for the stream" tells the person the TV part already worked, which is
   the question they would otherwise ask. The stream starts while the TV is checked and woken, and the
-  card shows the TV's step until the TV is ready, so `Stream` never claims more than is true. When the
-  stream is ready first, the card goes from the TV's step to `Play`. The bars are hidden from screen readers because the
+  card shows the TV's step until the TV is ready, so `Stream` never claims more than is true. Opening the
+  player while the stream still starts belongs to the TV's step. When the stream is ready first, the card
+  goes from the TV's step to `Play`. The bars are hidden from screen readers because the
   title already says the same thing in words.
 - **Actions** in a row: `Change device` (secondary) while playing, and `Stop stream`
   (secondary with danger-coloured text) whenever there is something to stop. Errors from these
@@ -161,13 +162,14 @@ what it means for the person, or what to do next.
 | `checking_tv` | working | `Checking <TV>…` | `Making sure nothing is playing.` |
 | `waking_tv` (Apple TV, Roku and Fire TV; a Chromecast has no wake step) | working | `Waking <TV>…` | |
 | `waiting_for_stream` | working | `Waiting for the stream… 12 s` | `This can take up to 90 seconds. You can close this page.` |
+| `launching` while the stream still starts, any TV | working | `Opening the player on <TV>…` | |
 | `launching`, Apple TV | working | `Starting playback on <TV>…` | |
 | `launching`, Chromecast | working | `Starting playback on <TV>…` | |
 | `launching`, Fire TV | working | `Starting playback on <TV>…` | |
 | `reconnecting`, any TV (a stall or a lost connection being healed) | working | `Reconnecting to <TV>…` | `Playback stalled or the connection dropped. Trying to get it back for up to 2 minutes.` |
-| `playing`, Apple TV | playing | `Playing on <TV>` | `Playing over AirPlay.`, plus ` Reconnecting…` while the relay recovers |
-| `playing`, Chromecast | playing | `Playing on <TV>` | `Opened in the built-in cast player.`, plus ` Reconnecting…` while the relay recovers |
-| `playing`, Fire TV | playing | `Playing on <TV>` | `Playing in the TV's Silk browser.`, plus ` Reconnecting…` while the relay recovers |
+| `playing`, Apple TV | playing | `Playing on <TV>` | `Playing over AirPlay.`, plus ` Reconnecting…` while the relay recovers or the TV shows the reconnecting screen |
+| `playing`, Chromecast | playing | `Playing on <TV>` | `Opened in the built-in cast player.`, plus ` Reconnecting…` while the relay recovers or the TV shows the reconnecting screen |
+| `playing`, Fire TV | playing | `Playing on <TV>` | `Playing in the TV's Silk browser.`, plus ` Reconnecting…` while the relay recovers or the TV shows the reconnecting screen |
 | `playing`, relay stream failed | failed | `Stream failed` | `<error> Stop it to cast something new.` |
 | `playing` with `moveError` | playing | `Playing on <TV>` | the playing detail above and a warning note: `Couldn't move to <new TV>. <server message>` |
 | `moving` | moving | `Moving to <new TV>…` | `Still playing on <old TV> until <new TV> opens it.` |

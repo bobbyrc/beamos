@@ -664,6 +664,8 @@
       running &&
       (cast.streamId == null || cast.streamId !== relay.streamId) &&
       !active;
+    // The TV's player is opened with the starting screen while the stream still starts.
+    var opening = phase === "launching" && relay.state === "starting";
     var title = "";
     var seconds = ""; // kept out of the live title so screen readers do not re-announce every tick
     var detail = "";
@@ -690,7 +692,7 @@
         title = "Reconnecting to " + tv + "\u2026";
         detail = "Playback stalled or the connection dropped. Trying to get it back for up to 2 minutes.";
       } else {
-        title = "Starting playback on " + tv + "\u2026";
+        title = (opening ? "Opening the player on " : "Starting playback on ") + tv + "\u2026";
       }
     } else if (phase === "moving") {
       var target = moveTarget || "another TV";
@@ -708,7 +710,7 @@
     } else if (phase === "playing") {
       icon = "playing";
       title = "Playing on " + tv;
-      detail = (BW.device(cast.tv && cast.tv.kind) || BW.devices[0]).playing + (relay.state === "recovering" ? " Reconnecting\u2026" : "");
+      detail = (BW.device(cast.tv && cast.tv.kind) || BW.devices[0]).playing + (relay.state === "recovering" || cast.screen === "reconnecting" ? " Reconnecting\u2026" : "");
       if (relay.state === "failed") {
         icon = "failed";
         title = "Stream failed";
@@ -758,7 +760,7 @@
     setTextIfChanged(el.statusDetail, detail);
     setHiddenIfChanged(el.statusDetail, !detail);
     setTextIfChanged(el.stepPlayer, "Play");
-    setSteps(active ? STEP_OF[phase] : -1);
+    setSteps(active ? (opening ? 0 : STEP_OF[phase]) : -1);
     el.stop.hidden = !(active || running);
     var moveErr = phase === "playing" && cast.moveError ? cast.moveError : null;
     var moveText = moveErr
