@@ -5,6 +5,7 @@ const net = require('node:net');
 const nodePath = require('node:path');
 const { makePlaylist, playlistStart, SEGMENT_LIMIT, OLDER_LIMIT } = require('./relay.cjs');
 const relayTvPlayer = require('./relay-tvplayer.cjs');
+const { playScreen, LOOP_SECONDS } = require('./relay-screens.cjs');
 const { pluginRoutes, matches, loadPlugins, loadInstalled, createCore } = require('./relay-plugins.cjs');
 
 const STATES = ['idle', 'starting', 'ready', 'recovering', 'failed'];
@@ -15,6 +16,9 @@ const CLOSE_HANDLE_MS = 5000;
 const MARK = /^[a-z_]{1,20}$/, MAX_MARKS = 16; // a plugin may name its own steps, never text from a page
 const DEFAULT_DURATION = 4.096;
 const STORE_BYTES = 256 * 1024 * 1024; // the browser shares the container's 2 GB
+const SCREEN_CLIPS = 3; // listed at once when a screen starts, enough for a player to begin and to ride out a short delay
+const MAX_SCREENS = 10, SCREENS_WINDOW_MS = 600000; // more reconnecting screens than this is a dead source, which clips would hide
+const HOLD_SECONDS = 3; // well under the 10 s hls.js gives a reply
 const BODY_LIMIT = 4096;
 const CLIENT_LIMIT = 64;
 // Chromecast's receiver fetches HLS cross-origin; the 64-hex path is the media's only secret, so * adds no access.
@@ -200,6 +204,7 @@ function createService(options) {
   let currentId = null;
   let gen = 0;
   let interval = null;
+  const asking = []; // held playlist replies: looked at again on each tick and new segment
   let closing = false;
   let clients = null; // allow list for HLS requests; null lets everyone through
 
@@ -214,6 +219,8 @@ function createService(options) {
     const body = { state, error };
     if (state !== 'idle') body.streamId = currentId;
     if (state === 'ready') body.playlistUrl = `${baseUrl}/${stream.hlsToken}/live.m3u8`;
+    if (state === 'starting') body.earlyPlaylistUrl = `${baseUrl}/${stream.hlsToken}/live.m3u8`;
+    if (stream?.screen) body.screen = stream.screen.name;
     return body;
   }
 
@@ -254,7 +261,8 @@ function createService(options) {
     currentId = crypto.randomBytes(12).toString('hex');
     stream = {
       gen: 0, hlsToken: crypto.randomBytes(32).toString('hex'), source, choice, plugin, handle: null, abort: null, segments: [], bytes: 0, seen: new Set(), held: [], seq: 0, dsn: 0, marks: {},
-      startedAt: now(), lastSegmentAt: 0, run: 0, lastViewerAt: 0, recoverStartedAt: 0, pendingDiscontinuity: false,
+      startedAt: now(), lastSegmentAt: 0, run: 0, lastViewerAt: 0, recoverStartedAt: 0, pendingDiscontinuity: false, waiting: [], screen: null, screens: [],
+      end: 0, viewers: new Map(), realAt: 0, target: 0, together: [0, 0],
     };
     setState('starting');
     return openStream();
@@ -277,27 +285,111 @@ function createService(options) {
     }
     const t = now();
     if (s.lastSegmentAt && t - s.lastSegmentAt > timings.segmentGapMs) s.run = 0;
-    for (const x of [...s.held.splice(0), item]) store(s, x);
+    for (const x of [...s.held.splice(0), item]) {
+      s.waiting.push(x);
+      s.run++; // segments of this run, backlog included
+      s.seen.add(x.id);
+      // Only the newest segments count as a replay, so a source that repeats itself later than that is not taken for a frozen one.
+      if (s.seen.size > SEGMENT_LIMIT) s.seen.delete(s.seen.values().next().value);
+    }
     s.lastSegmentAt = t;
+    const seconds = duration ?? DEFAULT_DURATION;
+    // Seconds of media that arrived together, now and before: a source that always lists several at once pauses for as long as they last.
+    if (t - s.realAt < 1000) s.together[1] += seconds;
+    else s.together = [s.together[1] || seconds, seconds];
+    Object.assign(s, { realAt: t, target: Math.ceil(seconds) });
     if ((state === 'starting' || state === 'recovering') && s.run >= timings.readySegments) {
       if (state === 'starting') logStart(s, 'ready');
       setState('ready');
       if (s.diag) s.diag.done = true;
       if (!s.lastViewerAt) s.lastViewerAt = t;
     }
+    if (state === 'ready' || (state === 'recovering' && !s.screen)) listWaiting(s);
   }
 
-  function store(s, { id, bytes, duration, discontinuity }) {
+  // Real media waits while a screen shows and during a start, where a first viewer would bring the screen up behind it.
+  function listWaiting(s) {
+    if (s.screen) {
+      store(s, s.screen.next('out'));
+      log('screen', { screen: null });
+      Object.assign(s, { screen: null, pendingDiscontinuity: true });
+    }
+    for (const x of s.waiting.splice(0)) store(s, x);
+  }
+
+  // A viewer's position is a guess: it plays on from the first segment it asked for. Opening the video, a pause and a stall
+  // are not seen, so the guess can only be too far ahead, and a screen comes too early rather than after a freeze.
+  const playhead = v => v.position + (now() - v.at) / 1000;
+
+  function noteSegment(s, peer, segment) {
+    const v = s.viewers.get(peer);
+    if (!v) return;
+    // It began, jumped or was opened again. One back is only a retry.
+    if (v.seq === undefined || Math.abs(segment.seq - v.seq) > 1) Object.assign(v, { position: segment.start, at: now(), seq: segment.seq });
+    v.seq = Math.max(v.seq, segment.seq);
+  }
+
+  function noteAsk(s, peer) {
+    const v = s.viewers.get(peer) ?? { same: 0 };
+    s.viewers.set(peer, v);
+    v.same = v.listed === s.seq ? v.same + 1 : 0;
+    v.listed = s.seq;
+    return v;
+  }
+
+  // Asked for each playlist request: in how many seconds must the reconnecting screen start, because this viewer runs out of
+  // video before it asks again? 0: now. Infinity: not for this request.
+  function screenIn(s, v) {
+    if (s.screen || !v.same || state === 'starting') return Infinity;
+    const silent = (now() - s.realAt) / 1000;
+    if (v.seq === undefined) return silent > Math.min(32, Math.max(12, 3 * s.target + 2)) ? 0 : Infinity; // never took a segment: no guess
+    // Measured: after an unchanged playlist hls.js asks again in half a target duration, Apple's player in that or up to 2, 3, 4, then 5 s.
+    const nextAsk = Math.max(s.target / 2, Math.min(5, v.same + 1));
+    if (s.end - playhead(v) >= nextAsk + 1) return Infinity;
+    // Healthy streams never came closer than 0.2 s to this in simulations with late listings, slow downloads and segments listed in pairs.
+    return Math.max(0, 1.1 * Math.min(...s.together) + 3.2 - silent);
+  }
+
+  // A reply that is a little too early for the screen waits for it, or for new video. Otherwise a viewer with short segments
+  // freezes before it asks again.
+  async function screenIfNeeded(s, peer) {
+    const v = noteAsk(s, peer);
+    for (let wait; stream === s && (wait = screenIn(s, v)) <= HOLD_SECONDS;) {
+      if (wait === 0) return showScreen('reconnecting');
+      const seq = s.seq;
+      await new Promise(resolve => asking.push(resolve));
+      if (s.seq !== seq) return;
+    }
+  }
+
+  // Clips are never evidence of a live feed: they touch neither the readiness count nor any time limit.
+  function showScreen(name) {
+    const s = stream;
+    if (s.screen) return;
+    if (name === 'reconnecting') {
+      s.screens = [...s.screens.filter(at => now() - at < SCREENS_WINDOW_MS), now()];
+      if (s.screens.length > MAX_SCREENS) return fail('stream_stale');
+    }
+    mark(s, 'screen');
+    log('screen', { screen: name });
+    Object.assign(s, { screen: { name, next: playScreen(name), due: now() - (SCREEN_CLIPS - 1) * LOOP_SECONDS * 1000 }, pendingDiscontinuity: true });
+    feedScreen(s);
+  }
+
+  function feedScreen(s) {
+    for (; s.screen.due <= now(); s.screen.due += LOOP_SECONDS * 1000) store(s, s.screen.next());
+  }
+
+  function store(s, { bytes, duration, discontinuity }) {
     const disc = s.seq > 0 && (!!discontinuity || s.pendingDiscontinuity); // nothing before the first segment to break from
     s.pendingDiscontinuity = false;
     if (disc) s.dsn++;
-    s.segments.push({ id, seq: ++s.seq, bytes, duration, discontinuity: disc, dsn: s.dsn });
-    s.seen.add(id);
+    for (const v of s.viewers.values()) if (playhead(v) > s.end) Object.assign(v, { position: s.end, at: now() }); // it froze at the end
+    s.segments.push({ seq: ++s.seq, bytes, duration, discontinuity: disc, dsn: s.dsn, start: s.end });
+    s.end += duration ?? DEFAULT_DURATION;
     s.bytes += bytes.length;
-    // Only the newest segments count as a replay, so a source that repeats itself later than that is not taken for a frozen one.
-    if (s.segments.length > SEGMENT_LIMIT) s.seen.delete(s.segments.at(-1 - SEGMENT_LIMIT).id);
+    wakeHeld();
     while (s.segments.length > SEGMENT_LIMIT && (s.bytes > STORE_BYTES || playlistStart(s.segments, DEFAULT_DURATION) > OLDER_LIMIT)) s.bytes -= s.segments.shift().bytes.length;
-    s.run++; // segments of this run in the playlist, backlog included
   }
 
   function onError(g, code) {
@@ -309,7 +401,7 @@ function createService(options) {
   function recover() {
     const s = stream;
     setState('recovering');
-    Object.assign(s, { recoverStartedAt: now(), run: 0, held: [], lastSegmentAt: 0, pendingDiscontinuity: true });
+    Object.assign(s, { recoverStartedAt: now(), run: 0, held: [], lastSegmentAt: 0, pendingDiscontinuity: !s.screen });
     const old = s.handle;
     s.handle = null;
     s.abort?.abort();
@@ -344,11 +436,15 @@ function createService(options) {
     }
   }
 
+  const wakeHeld = () => { for (const resolve of asking.splice(0)) resolve(); };
+
   function tick() {
+    wakeHeld();
     if (!stream) return;
     const s = stream;
     const t = now();
     if (t - s.startedAt > timings.maxLifetimeMs) return void stop();
+    if (s.screen) feedScreen(s);
     if (state === 'starting') {
       if (t - s.startedAt > timings.startupMs) fail('startup_timeout');
     } else if (state === 'ready') {
@@ -402,16 +498,21 @@ function createService(options) {
     return true;
   }
 
-  function serveHls(req, res, m) {
+  async function serveHls(req, res, m) {
     logRequest(req, res, m[2] === 'live.m3u8' ? 'playlist' : 'segment', m[3] !== undefined ? Number(m[3]) : undefined);
     if (!gate(req, res, m[1], { methods: ['GET', 'HEAD'] })) return;
     stream.lastViewerAt = now();
     if (m[2] === 'live.m3u8') {
+      if (state === 'starting') showScreen('starting');
+      const s = stream;
+      await screenIfNeeded(s, req.socket.remoteAddress);
+      if (stream !== s) return res.writeHead(404).end(); // stopped meanwhile, or ended by too many screens
       return res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store', ...HLS_CORS })
         .end(makePlaylist(stream.segments, DEFAULT_DURATION));
     }
     const seg = stream.segments.find(item => item.seq === Number(m[3]));
     if (!seg) return res.writeHead(404).end();
+    noteSegment(stream, req.socket.remoteAddress, seg);
     return res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': seg.bytes.length, 'cache-control': 'no-store', ...HLS_CORS }).end(seg.bytes);
   }
 
