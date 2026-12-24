@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- The picture of both screens, 1920 x 1080. make.sh opens it with ?text=…&beam=<opacity>. -->
+<html lang="en"><head><meta charset="utf-8"><title>Beamos screen</title>
+<style>
+@font-face { font-family: Montserrat; font-weight: 700 800; src: url(../web/beamos_web/static/montserrat.woff2) format("woff2"); }
+html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #0B0E15; }
+body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+img { width: 520px; height: 520px; }
+p { margin: 24px 0 0; color: #fff; font: 700 76px/1.2 Montserrat, sans-serif; }
+i { width: 200px; height: 10px; margin-top: 44px; border-radius: 5px; background: #F03243; }
+</style></head>
+<body><img src="../brand/derived/beamos-logo-dark-bg-transparent.svg" alt=""><p></p><i></i>
+<script>
+const q = new URLSearchParams(location.search);
+document.querySelector('p').textContent = q.get('text');
+document.querySelector('i').style.opacity = q.get('beam');
+</script></body></html>
