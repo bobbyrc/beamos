@@ -570,7 +570,7 @@ cannot be overtaken by it.
   to 40 characters.
 - Classification from the app running on the device: no app, or the idle backdrop app, is `IDLE`
   (standby included, so there is no separate wake step: the phase may go `checking_tv` →
-  `starting_stream`). Any other app is `BUSY` (`tv_busy`). No status is `UNKNOWN`. `power` is `off`
+  `waiting_for_stream`). Any other app is `BUSY` (`tv_busy`). No status is `UNKNOWN`. `power` is `off`
   when the device reports standby.
 - `launch_if_idle` plays the plain playlist with content type `application/x-mpegURL`, stream type
   `LIVE` and `hlsSegmentFormat` `ts`, through the Default Media Receiver. The launch fails when the
@@ -804,7 +804,7 @@ class CastConflict(Exception): ...   # move() refusals: code not_playing | same_
 
 class CastManager:
     def __init__(self, relay: RelayClient, tv: TvController, tvs: Sequence[TvConfig],
-                 ready_timeout: float = 90.0, poll_interval: float = 1.0,
+                 ready_timeout: float = 90.0, poll_interval: float = 0.25,
                  tv_timeout: float = 30.0, clock=time.monotonic, cast_lifetime: float = 10800.0,
                  before_launch: Callable[[], Awaitable[None]] | None = None,
                  persist: Callable[[tuple[str, str] | None], None] | None = None,
@@ -868,19 +868,23 @@ in the job state.
 
 Job steps (the server owns everything; closing the browser changes nothing):
 
-0. `checking_tv`: `relay.current()`. Relay errors fail with their code; any state other than
-   `idle` or `failed` fails `relay_busy` (a failed stream holds nothing, and the relay accepts a new
-   stream over it). This runs first so a TV is never woken for a cast that would be
-   refused.
-1. `checking_tv`: `check`. If ASLEEP: `waking_tv`, `wake`, `check` again (still ASLEEP →
-   `tv_wake_failed`). BUSY → `tv_busy`; UNKNOWN → `tv_unknown`; `TvUnreachable` or timeout →
-   `tv_unreachable`; `TvNeedsPairing` (a Fire TV whose key is missing or refused) → `tv_needs_pairing`, with nothing sent.
-2. `starting_stream`: `relay.start(url)`. `relay_busy` → fail `relay_busy`; other relay errors fail
-   with their code. Remember `streamId`.
-3. `waiting_for_stream`: poll `relay.current()` every `poll_interval` until `ready_timeout` after the
-   202. Body `streamId` absent or different → `stream_replaced` (do not touch the relay). `failed` →
-   `stream_failed`. `idle` → `stream_stopped`. `ready` → continue. Poll errors are tolerated until
-   the deadline. Deadline → `stream_timeout` and scoped `relay.stop(own id)`.
+1. `starting_stream`: `relay.start(url)`. `relay_busy` → fail `relay_busy`; other relay errors fail
+   with their code. Remember `streamId`. This runs first, so a TV is never checked or woken for a cast
+   that the relay refuses. A failed stream holds nothing: the relay accepts a new stream over it.
+2. The TV and the stream get ready at the same time. The phase is the TV's while the TV is not ready,
+   and the first failure on either side ends the cast. When the stream side fails, the TV task is
+   cancelled before anything else is sent to the TV.
+   - The TV (`_ready_tv`), `checking_tv`: `check`. If ASLEEP: `waking_tv`, `wake`, `check` again (still
+     ASLEEP → `tv_wake_failed`). BUSY → `tv_busy`; UNKNOWN → `tv_unknown`; `TvUnreachable` or timeout →
+     `tv_unreachable`; `TvNeedsPairing` (a Fire TV whose key is missing or refused) → `tv_needs_pairing`.
+     Each failure also stops the cast's own stream (scoped), and nothing was played on the TV.
+   - The stream (`_wait_for_both`): poll `relay.current()` every `poll_interval`. Body `streamId` absent
+     or different → `stream_replaced` (do not touch the relay). `failed` → `stream_failed`. `idle` →
+     `stream_stopped`. Poll errors are tolerated until the deadline, `ready_timeout` after the 202: a
+     stream not ready by then → `stream_timeout` and scoped `relay.stop(own id)`. A ready stream waits
+     for its TV without a deadline of its own; each TV call has its own timeout.
+3. `waiting_for_stream`: only while the TV is ready and the stream is not. The step ends with a reading
+   taken after the TV became ready, so a stream lost meanwhile is never launched.
 4. `launching`: `playlistUrl` must be an `http`/`https` URL ending in `/live.m3u8` (else `stream_failed`
    and scoped stop of own stream). Then the allowed devices hook runs (`clients_not_applied` and
    scoped stop of own stream if it fails while restrict is on), then `launch_if_idle(tv, playlistUrl)`.
@@ -891,7 +895,7 @@ Job steps (the server owns everything; closing the browser changes nothing):
 5. `playing`. The status endpoint turns `playing` into `ended` once the relay reports a different
    or no `streamId`.
 
-Resume (`resume`) runs the same job steps from `checking_tv`, so the allowed devices hook runs before
+Resume (`resume`) runs the same job steps, except that it never wakes a TV, so the allowed devices hook runs before
 its launch too. A resume of a Chromecast starts the player again.
 
 Ending playback: after a pause, a stop of a playing cast, or a browser stop of its stream, the cast
@@ -963,9 +967,8 @@ while a previous job's task is still running its cleanup. An unexpected error fa
 
 Shutdown (`close()`, called from the app's cleanup) reuses cancel: during `starting_stream` it waits
 for the start reply (bounded by the relay client timeout) and the job stops its own new stream;
-during `waiting_for_stream` it cancels and then stops the job's own stream, scoped, so a
-replacement gets `409` and keeps running; during `checking_tv` or `waking_tv` there is no stream to
-stop; during `launching` and after `playing` nothing is stopped, because the TV may be playing it (the TV controller's `close()` ends its AirPlay sessions). A
+during `checking_tv`, `waking_tv` and `waiting_for_stream` it cancels and then stops the job's own
+stream, scoped, so a replacement gets `409` and keeps running; during `launching` and after `playing` nothing is stopped, because the TV may be playing it (the TV controller's `close()` ends its AirPlay sessions). A
 finished job still running its own cleanup is awaited, not cancelled. Each stream is stopped at
 most once. Scoped-stop failures during cleanup are logged by code only and never change the
 reported error.
@@ -1103,7 +1106,7 @@ refuses closes the pairing with `409 pairing_failed`. A pairing past its deadlin
 ## Browser API (`app.py`)
 
 `create_app(config: Config, tv: TvController, relay_session: aiohttp.ClientSession | None = None,
-clock=time.monotonic, ready_timeout: float = 90.0, poll_interval: float = 1.0,
+clock=time.monotonic, ready_timeout: float = 90.0, poll_interval: float = 0.25,
 pairing_ttl: float = 120.0, prober: Prober | None = None, plugins_dir: Path | None = None,
 github: GitHub | None = None, github_login_web: str = "https://github.com", check_ttl: float = CHECK_TTL,
 plugin_store: Path | None = None) -> web.Application`. `plugins_dir` None means no plugins; `__main__.serve` passes `plugins_dir(os.environ)`. `github`, `github_login_web` and `check_ttl` are for tests and the development server only; `__main__.serve` passes `plugin_store=store_dir(os.environ)` and nothing else of the four. `prober` None dials nothing (tests); `__main__.serve`
@@ -1209,7 +1212,11 @@ Input validation for `/api/cast`: `url` a string of at most 2048 characters, sch
 configured id (`unknown_tv`, `Choose a TV from the list.`). Provider checks belong to the service.
 
 Logging: one line per event with codes and TV ids only, for example `cast tv=living-room
-phase=failed code=tv_busy`. Never URLs, playlist URLs, tokens, passwords, credentials or cookies.
+phase=failed code=tv_busy`. Each cast that starts playing or fails also logs `cast tv=<id> start_times
+result=<playing|code>` with the seconds from the request to each step it reached: `accepted` (the relay's 202), `tv_checked` and
+`tv_woken` (only for a TV that was asleep), `tv_ready`, `stream_ready`, `launching` and `total`. The first reading that says the TV plays
+logs `cast tv=<id> picture elapsed=<s> within=5`: the TV is read every 5 seconds, so the picture came up to 5 seconds earlier.
+AirPlay logs the parts of its launch: `tv=<id> airplay=playing locate=<s> connect=<s> accept=<s>`. Never URLs, playlist URLs, tokens, passwords, credentials or cookies.
 Settings events log a fixed name and, for TVs, the TV id only (`pairing started`, `pairing finished
 tv=<id>`, `tv paired tv=<id>`, `tv paired tv=<id> protocol=adb` for a Fire TV, `tv removed tv=<id>`, `password changed`).
 
@@ -1310,7 +1317,9 @@ script or style attributes, no external hosts.
 Offline, no real devices: a synthetic relay (aiohttp app implementing the contract, with scripted
 delays, failures, replacement and an offline mode) and a fake `TvController` (scripted states,
 records launches). Scenarios: success; service offline; busy relay (409); TV busy; TV unknown;
-TV unreachable; TV asleep then woken; TV becomes busy before launch (own stream stopped, scoped);
+TV unreachable (own stream stopped, scoped, in each of these); a refused cast never touches a sleeping TV;
+TV asleep then woken, with the stream ready before or after it; stream failed, replaced or stopped while the TV
+is checked or woken (the wake is cancelled); stop, cancel and shutdown at each of these steps; TV becomes busy before launch (own stream stopped, scoped);
 ready timeout (own stream stopped, scoped); stream replaced during wait (relay not touched);
 stream failed; cast while a cast is active (409); stop during wait (scoped stop); stop with stale
 `streamId` (409, nothing stopped); browser gone (job finishes with no client polling); auth (no

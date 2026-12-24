@@ -8,6 +8,8 @@ const coded = code => Object.assign(new Error(code), { code });
 const DIRECT_BLOCKED = ['blocked_address', 'blocked_url', 'too_many_redirects'];
 // Discovered candidates are compared at the same time; each must show fresh media within stallMs (the service's segment gap).
 // history: listed segments an established stream starts from, so with one new segment it has shown as many as 3 + 3.
+// Up to four are held at once, so their bytes together stay within what the service later stores for one stream.
+const HELD_BYTES = 64 * 1024 * 1024;
 const VALIDATE = { candidates: 4, freshSegments: 3, history: 5, stallMs: 20000 };
 
 // The checks every link passes before a plugin or the public rule sees it.
@@ -83,7 +85,7 @@ function contest({ fetch, onSegment, onError, signal, stallMs, relay, diag }) {
           if (run.hashes.has(id)) return; // a new sequence number with repeated bytes is not fresh media
           run.hashes.add(id);
           run.held.push(seg);
-          if (run.held.length > SEGMENT_LIMIT) run.held.shift();
+          while (run.held.length > SEGMENT_LIMIT || run.held.reduce((sum, s) => sum + s.bytes.length, 0) > HELD_BYTES) run.held.shift();
           diag?.mark?.('segment');
           if (seg.backlog) return;
           arm();

@@ -369,6 +369,21 @@ test('rank orders by visible player area, uses exact DOM area over the frame, ke
   assert.deepEqual(rank(seen, latest), ['https://cdn.example/net-main.m3u8', 'https://cdn.example/small-dom.m3u8', 'https://cdn.example/unknown.m3u8', 'https://cdn.example/ad-frame.m3u8', 'https://cdn.example/preroll/x.m3u8']);
 });
 
+test('discoverCandidates reports each candidate once when it is first seen, but no likely ad, and marks its steps', async () => {
+  const { chromium, state, page } = fakeChromium();
+  const main = fakeFrame({ videos: [{ area: 4e5, srcs: [] }], clicked: 0 });
+  state.frames = [main];
+  const early = [], marks = [];
+  page.goto = async () => {
+    for (const name of ['main', 'main', 'preroll/ad', 'other']) page.emit('response', fakeResponse(`https://cdn.example/${name}.m3u8`, { frame: main }));
+  };
+  const list = await discoverCandidates({ url: 'https://pub.example/page', chromium, timeoutMs: 1000, probeMs: 5, settleMs: 30, resolve: fakeResolve,
+    onCandidate: u => early.push(u), diag: { mark: name => { if (!marks.includes(name)) marks.push(name); } } });
+  assert.deepEqual(early, ['https://cdn.example/main.m3u8', 'https://cdn.example/other.m3u8']);
+  assert.equal(list.at(-1), 'https://cdn.example/preroll/ad.m3u8');
+  assert.deepEqual(marks.sort(), ['browser', 'page', 'playlist']);
+});
+
 test('discoverCandidates collects network and DOM candidates across frames, deduped, bounded and ranked', async () => {
   const { chromium, state, page } = fakeChromium();
   const main = fakeFrame({ videos: [{ area: 4e5, srcs: [] }], clicked: 0 });

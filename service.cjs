@@ -242,7 +242,7 @@ function createService(options) {
 
   // When each step of a start was first reached, in ms since the request was accepted.
   function mark(s, name) {
-    if (stream !== s || state !== 'starting' || !MARK.test(name) || Object.keys(s.marks).length >= MAX_MARKS) return;
+    if (stream !== s || state !== 'starting' || typeof name !== 'string' || !MARK.test(name) || Object.keys(s.marks).length >= MAX_MARKS) return;
     s.marks[name] ??= now() - s.startedAt;
   }
 
