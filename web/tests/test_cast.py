@@ -1061,6 +1061,24 @@ class CastTests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.relay.stream_id)
         self.assertEqual(len(tv.launched), 1)
 
+    async def test_resume_expiring_before_the_early_launch_never_launches(self):
+        now = [0.0]
+        tv = FakeTv([TvState.IDLE])
+        m, cid, first = await self.paused_cast(tv, clock=lambda: now[0], cast_lifetime=100, ready_timeout=NEVER)
+        self.relay.early, self.relay.ready_after = True, NEVER
+        check = tv.check
+
+        async def check_then_expire(target):
+            now[0] = 150.0
+            return await check(target)
+
+        tv.check = check_then_expire
+        m.resume(cid, self.OWNER)
+        await settle(m)
+        self.assertEqual(m._state["error"]["code"], "cast_expired")
+        self.assertEqual(len(tv.launched), 1)
+        self.assertEqual(len(self.relay.stop_requests), 2)
+
     async def test_resume_expiring_once_ready_never_launches(self):
         now = [0.0]
         tv = FakeTv([TvState.IDLE])

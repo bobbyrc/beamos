@@ -704,6 +704,21 @@ test('a recovery during the reconnecting screen adds no second break, and the sc
   assert.deepEqual(listed.slice(-4), ['0.64', '| 4', '4', '4']);
 }));
 
+test('a held playlist reply is answered as soon as the stream stops or the service closes', async () => {
+  for (const how of ['stop', 'close']) await withService(async h => {
+    const w = await windowed(h);
+    for (let i = 1; i <= 3; i++) w.feed(unique(i), 2);
+    await w.list();
+    await w.get('1.ts');
+    h.advance(4000); // it runs out soon, but the source is not silent for long enough yet
+    const held = w.get('live.m3u8');
+    assert.equal(await Promise.race([held, new Promise(resolve => setTimeout(resolve, 200, 'held'))]), 'held');
+    if (how === 'stop') await h.api('DELETE', '/streams/current');
+    else await h.service.close();
+    assert.equal((await held).status, 404, how);
+  });
+});
+
 test('an 11th reconnecting screen within 10 minutes ends the stream', () => withService(async h => {
   const w = await windowed(h);
   let n = 100;

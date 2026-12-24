@@ -204,11 +204,12 @@ function createService(options) {
   let currentId = null;
   let gen = 0;
   let interval = null;
-  const asking = []; // held playlist replies: looked at again on each tick and new segment
+  const asking = []; // held playlist replies: looked at again on each tick, new segment and change of state
   let closing = false;
   let clients = null; // allow list for HLS requests; null lets everyone through
 
   function setState(next, code = null) {
+    wakeHeld(); // a stream that stopped answers its held replies at once
     if (next === state && code === error) return;
     state = next;
     error = code;

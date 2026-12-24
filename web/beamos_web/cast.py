@@ -894,6 +894,8 @@ class CastManager:
                 body = {}
             playlist = body.get("earlyPlaylistUrl")  # only while starting; a relay without screens never sends it
             if body.get("streamId") == st["streamId"] and _playlist_ok(playlist):
+                if st["resume"]:
+                    self._check_lifetime(st)
                 await self._hand_over(st, tv, playlist, early=True)
                 self._mark(st, "screen")
         return tv
