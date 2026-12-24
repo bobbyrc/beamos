@@ -167,6 +167,30 @@ jobs:
       - if: ${{ !cancelled() }}
         run: bash deploy/verify/web-smoke.sh
 
+  # Never published, and publishing does not wait for it: it needs a pinned package that Google may withdraw.
+  chrome:
+    name: Chrome variant (amd64, never published)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images-amd64
+          path: images/
+      - run: |
+          sudo podman load -i images/beamos.tar
+          sudo podman build -f Containerfile.chrome --build-arg BASE_IMAGE=ghcr.io/bobbyrc/beamos:ci -t localhost/beamos:ci-chrome .
+      - run: |
+          version=$(sed -n 's/.*Google Chrome \([0-9.]*\).*/\1/p' Containerfile.chrome)
+          EXPECT_CHROME_VERSION="$version" bash deploy/verify/verify.sh
+        env:
+          PODMAN: sudo podman
+          IMAGE: localhost/beamos:ci-chrome
+
   manifest:
     name: Assemble both architectures (no push)
     needs: build
