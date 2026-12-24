@@ -119,7 +119,7 @@ class FindTests(IsolatedAsyncioTestCase):
         snap = await self.cast(self.manager(tv, finder))
         self.assert_failed(snap, "tv_unreachable", "Can't reach Living Room. Check that it is on and connected.")
         self.assertEqual(finder.locates, ["living-room"])
-        self.assertEqual(self.relay.received_urls, [])
+        self.assertEqual(self.relay.stop_requests, [snap["streamId"]])  # its own stream had started beside the check
         self.assertEqual(tv.launched, [])
 
     async def test_found_but_second_check_fails_is_final(self):
@@ -128,7 +128,7 @@ class FindTests(IsolatedAsyncioTestCase):
         snap = await self.cast(self.manager(tv, finder))
         self.assert_failed(snap, "tv_unreachable", "Can't reach Living Room. Check that it is on and connected.")
         self.assertEqual(finder.locates, ["living-room"])
-        self.assertEqual(self.relay.received_urls, [])
+        self.assertEqual(self.relay.stop_requests, [snap["streamId"]])  # its own stream had started beside the check
         self.assertEqual(tv.launched, [])
 
     async def test_wrong_device_busy_is_never_reported(self):
@@ -147,7 +147,7 @@ class FindTests(IsolatedAsyncioTestCase):
         snap = await self.cast(self.manager(tv, finder))
         self.assert_failed(snap, "tv_unreachable", "Can't reach Living Room. Check that it is on and connected.")
         self.assertEqual(tv.launched, [])
-        self.assertEqual(self.relay.received_urls, [])
+        self.assertEqual(self.relay.stop_requests, [snap["streamId"]])  # its own stream had started beside the check
 
     async def test_confirm_false_before_launch_launches_nothing(self):
         tv = ScriptedTv([TvState.IDLE])
@@ -251,7 +251,7 @@ class FindTests(IsolatedAsyncioTestCase):
         self.assertEqual((snap["phase"], snap["finding"]), ("cancelled", None))
         self.assertTrue(finder.locate_cancelled)
 
-    async def test_stop_during_search_is_cancelled_and_starts_nothing(self):
+    async def test_stop_during_search_is_cancelled_and_sends_nothing(self):
         tv = ScriptedTv([TvState.IDLE], errors={"living-room": [TvUnreachable("gone")]})
         finder = FakeFinder(found=LIVING_MOVED, locate_delay=NEVER)
         m = self.manager(tv, finder)
@@ -262,7 +262,7 @@ class FindTests(IsolatedAsyncioTestCase):
         snap = m.snapshot()
         self.assertEqual((snap["phase"], snap["finding"]), ("cancelled", None))
         self.assertTrue(finder.locate_cancelled)
-        self.assertEqual(self.relay.received_urls, [])
+        self.assertEqual(tv.launched, [])
 
     async def test_learn_only_after_a_good_check(self):
         finder = FakeFinder()

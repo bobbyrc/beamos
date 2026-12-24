@@ -169,9 +169,8 @@ class CastFromHomeTests(RokuCastTests):
         self.assertEqual(self.fake.plays, [])
         self.assertEqual(self.fake.keys, [])
         self.assertEqual(self.fake.sessions_open, 0)
-        self.assertEqual(self.relay.received_urls, [])
         self.assertIsNone(self.relay.stream_id)
-        self.assertEqual(self.relay.stop_requests, [])
+        self.assertEqual(self.relay.stop_requests, [snap["streamId"]])
 
     async def test_hdmi_input_plays(self):
         self.fake.app = HDMI_APP

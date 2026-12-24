@@ -1029,7 +1029,7 @@ def create_app(
     relay_session: aiohttp.ClientSession | None = None,
     clock: Callable[[], float] = time.monotonic,
     ready_timeout: float = 90.0,
-    poll_interval: float = 1.0,
+    poll_interval: float = 0.25,
     pairing_ttl: float = 120.0,
     health: dict[str, float] | None = None,
     prober: Prober | None = None,
