@@ -96,11 +96,14 @@ JSON. Home Assistant keeps using TCP, and so does the Apple TV, which fetches th
 | `BEAMOS_WEB_ORIGIN` | yes | Public origin the browser uses, see decision 2 |
 | `BEAMOS_WEB_PASSWORD_HASH` | yes | Output of `python -m beamos_web hash-password` (runtime secret) |
 | `BEAMOS_TVS_FILE` | no, default `/run/secrets/beamos-tvs` | JSON file listing allowed TVs (runtime secret) |
-| `BEAMOS_PLUGINS_DIR` | no, absolute path | Directory of plugins, default `/app/plugins` in the image. A missing directory means no plugins. See PLUGINS.md |
+| `BEAMOS_PLUGINS_DIR` | no, absolute path | Directory of built-in plugins, default `/app/plugins` in the image. A missing directory means no plugins. See PLUGINS.md |
+| `BEAMOS_PLUGIN_STORE` | no, absolute path | Folder of plugins installed from the Plugins tab (`installed/`, `.staging/`, `.previous/`, `plugins.json`). The relay reads `installed/` too. Unset: installing is off |
+| `BEAMOS_GITHUB_CLIENT_ID` | no, default `""` in `config.py` | Client ID of the GitHub App for private plugins. Not secret. Sign-in is offered only when it and `BEAMOS_GITHUB_APP_SLUG` are set |
+| `BEAMOS_GITHUB_APP_SLUG` | no, default `""` in `config.py` | URL name of that GitHub App, for the "choose repositories" link. Must match `[a-z0-9][a-z0-9-]{0,99}` |
 | `BEAMOS_API_KEYS_FILE` | no, default `/run/secrets/beamos-api-keys` | Project API key hashes; absent = API disabled |
 | `BEAMOS_WEB_HOST` | no, default `0.0.0.0` | Bind address inside the container |
 | `BEAMOS_WEB_PORT` | no, default `18764` | Bind port |
-| `BEAMOS_WEB_STATE_DIR` | no, absolute path | Directory for settings saved in the browser (password hash, TV list, allowed devices list). Unset: saving is refused |
+| `BEAMOS_WEB_STATE_DIR` | no, absolute path | Directory for settings saved in the browser (password hash, TV list, allowed devices list, GitHub sign-in in `github.json`). Unset: saving is refused, and sign-in is not offered |
 
 TVs file: a JSON array of 1 to 8 objects, order kept for display:
 
@@ -121,7 +124,7 @@ the bad field (never printing values) when anything is invalid.
 
 State directory (`BEAMOS_WEB_STATE_DIR`): it must be an existing directory and holds these files,
 `password-hash` (the scrypt hash and a newline), `tvs.json` (the TVs file format, credentials
-included) and `clients.json` (the allowed devices setting, see `state.py`), all mode 0600. `networks.json` (`{"networks": [...]}`, the networks the TV search covers) and `tv-ids.json` (`{"<tv id>": {"host", "id"}}`, the TVs' device ids, see `state.py`) are mode 0600 too; a missing or damaged one is read as empty and never stops startup. A missing
+included) and `clients.json` (the allowed devices setting, see `state.py`), all mode 0600. `networks.json` (`{"networks": [...]}`, the networks the TV search covers) and `tv-ids.json` (`{"<tv id>": {"host", "id"}}`, the TVs' device ids, see `state.py`) are mode 0600 too; a missing or damaged one is read as empty and never stops startup. `github.json` (`{"access", "refresh", "expiresAt", "login"}`, the GitHub sign-in for private plugins, see `github_login.py`) is mode 0600 the same way, and a damaged one counts as signed out. A missing
 `clients.json` means restrict is off. Every save writes a private temp file in the same directory, fsyncs it,
 renames it over the old file, then fsyncs the directory, so a failed save leaves the old file as it was. At startup each
 file that is missing is seeded from `BEAMOS_WEB_PASSWORD_HASH` and from the TVs file. After that
@@ -152,6 +155,7 @@ class Config:
     api_url: str; token: str; origin: str; password_hash: str   # api_url is "http://beamos" in socket mode
     tvs: tuple[TvConfig, ...]; host: str; port: int; api_socket: str | None = None
     api_keys: Mapping[str, str] | None = None; state_dir: str | None = None
+    github_client_id: str = ""; github_app_slug: str = ""    # GITHUB_CLIENT_ID / GITHUB_APP_SLUG constants, env overrides
     # repr=False on token and password_hash
 
 class ConfigError(Exception): ...
@@ -175,7 +179,7 @@ def check_password_hash(value: str, where: str) -> str   # scrypt shape check; C
 
 ```python
 PASSWORD_FILE = "password-hash"; TVS_FILE = "tvs.json"; CLIENTS_FILE = "clients.json"; CAST_FILE = "cast.json"
-NETWORKS_FILE = "networks.json"; TV_IDS_FILE = "tv-ids.json"
+NETWORKS_FILE = "networks.json"; TV_IDS_FILE = "tv-ids.json"; GITHUB_FILE = "github.json"
 
 class StateUnavailable(Exception): ...      # saving with no state directory
 def write_private(path: Path, text: str) -> None   # mode 0600 temp file in the same directory, fsync, rename,
@@ -206,6 +210,10 @@ class SavedState:
         # already owns device_id; a failed write is logged ("tv ids not saved") and never raised, memory keeps the value
     def move_tvs(self, hosts: Mapping[str, str]) -> None   # {tv id: new host}: only host replaced (dataclasses.replace), validated
         # and written like save_tvs; tvs.json FIRST, tv-ids.json SECOND; errors raised before anything changes
+    github: dict | None     # property: {"access", "refresh", "expiresAt", "login"} from github.json; None when signed out
+    def save_github(self, value: dict | None) -> None
+        # github.json as json + newline, mode 0600, atomic; None deletes the file (missing is fine). Memory changes only after the write.
+        # no state dir: StateUnavailable. A damaged file is read as None (see the state directory paragraph in Configuration)
 ```
 tv-ids.json holds `{"<tv id>": {"host", "id"}}`, mode 0600, written with `write_private`. A damaged entry (host and id must be non-empty
 strings, id at most 80 characters) is dropped alone. `save_tvs` also drops every id whose TV is gone or whose host no longer matches,
@@ -260,6 +268,8 @@ class RelayClient:
     async def put_clients(self, clients: list[str] | None) -> None   # PUT /clients {"clients": ...}; 200 required, same errors
     async def stop(self, stream_id: str) -> dict  # DELETE /streams/current?streamId=<quoted>; 200 → body;
                                                 # 409 → stream_changed
+    async def plugins(self) -> list[dict]        # GET /plugins; each {"name", "source": "built-in"|"installed", "loaded", "error"}
+    async def reload_plugins(self) -> list[dict] # POST /plugins/reload, 30 s; 409 → relay_busy
 ```
 
 Other relay statuses map as above: 401/403 → `relay_auth`, other non-listed statuses (including
@@ -281,11 +291,118 @@ def plugins_dir(env: Mapping[str, str]) -> Path           # BEAMOS_PLUGINS_DIR (
 def load_plugins(directory: Path | None, **helpers) -> list[PluginApi]   # None or a missing directory: []; name order
 class PluginApi:   # name, static; add_route, add_css, add_js; error, read_json, relay, relay_failed, RelayError
 class PluginError(ConfigError)   # one line naming the plugin; startup exits 2
-def register_routes(router, plugins, guard) -> None   # after core's routes; a clash raises PluginError
+def register_routes(router, plugins, guard, core=None) -> None   # after core's routes; a clash raises PluginError.
+                                                     # core given: clashes are checked against core's routes
 def add_tags(page: str, plugins) -> str                # plugin css and js tags for index.html
+def store_dir(env: Mapping[str, str]) -> Path | None   # BEAMOS_PLUGIN_STORE (absolute); unset or empty: None; else ConfigError
+def load_plugin(root: Path, name: str, helpers: dict) -> PluginApi | None   # one plugin; None = no web half
+class LivePlugins:       # the plugins that are running; the set is replaced whole
+    def __init__(self, core: UrlDispatcher, guard, page: str, builtin: list[PluginApi])   # show({}) at once
+    builtin: list[PluginApi]; installed: dict[str, PluginApi]; page: bytes; static: dict[str, Path]
+    def show(self, installed: dict[str, PluginApi]) -> None   # builds a separate router, then swaps everything without an await
+    async def resolve(self, request)                            # match info from the current router
 ```
 
 `app.py` passes `_guarded` as `guard`, so every plugin route gets the session, Origin and CSRF checks, and `plugin_file` serves `/plugins/{plugin}/{name}`.
+
+The web half is compiled from its source file every time it loads, never from a `__pycache__` file, so an update cannot run stale or planted bytecode. The module object is kept on the api as `_module`, and `show` puts it in `sys.modules` under its module name and removes the modules of plugins that are gone.
+
+**Why plugin routes have their own router.** aiohttp freezes an application's router when the server starts, so core's router cannot take routes later. Plugin routes live in a second router that `LivePlugins` builds and replaces in one step, with no `await` between the build and the swap. A request sees either the old set or the replacement. A middleware runs core's routes first, so core always wins, and falls back to the plugin router only when core has no route. Sessions, the cast and the relay connection are not touched by a swap.
+
+### `plugin_fetch.py`
+
+Reads a GitHub link and downloads a commit. Nothing here touches the store or the state.
+
+```python
+class PluginRefused(Exception):     # every refusal the browser sees: status, code, message (one plain sentence or two)
+@dataclass(frozen=True)
+class Link: owner: str; repo: str; ref: str | None = None; url -> str    # "https://github.com/o/r" or ".../tree/<ref>"
+def parse_link(value: object) -> Link                  # exact github.com shapes only; else PluginRefused(400, "bad_link")
+@dataclass(frozen=True)
+class Manifest: name: str; title: str; description: str
+def read_manifest(directory: Path) -> Manifest         # beamos-plugin.json (see PLUGINS.md section 1)
+def unpack(archive: Path, into: Path) -> Manifest      # sync (run in a thread): gzip tar, no links or special files,
+                                                       # one top folder dropped, 50 MB / 2000 files / 2000 folders, modes 0600 and 0700 only
+class GitHub:
+    def __init__(self, api: str = "https://api.github.com", download: str = "https://codeload.github.com", timeout: float = 120)
+    async def commit(self, link: Link, token: str | None) -> str      # the full commit id
+    async def download(self, link: Link, commit: str, token: str | None, to: Path) -> None   # 20 MB cap
+    async def login(self, token: str) -> str                          # GET /user
+```
+
+Only the API host gets `Authorization`. The download is a redirect from the API to the download host; the token is never sent there, and any other redirect target is refused. Requests send `User-Agent: beamos`, never redirect on their own, and set no cookies. Every error message is fixed text: no URL, token or GitHub text reaches the browser. GitHub answers map to codes: `repo_not_found` (404 or 422), `github_unauthorized` (401), `github_rate_limited` (429, or 403 with a rate-limit header), `github_timeout`, `github_unreachable`, `github_error`, `empty_repo` (409), `repo_moved` (301, 302, 307, 308 where not expected), `too_large` (download over 20 MB).
+
+### `plugin_store.py`
+
+The folder of installed plugins. The streaming service reads `installed/` at any time, so a plugin directory appears and disappears only by `os.rename`, never file by file.
+
+Layout under the root: `installed/`, `.staging/` and `.previous/` (all 0700), and `plugins.json` (0600, written with `write_private`):
+`{"plugins": {"<name>": {"repo", "commit", "installedAt", "private"}}, "pending": null | {"name", "had"}}`.
+A damaged `plugins.json` is read as empty for the damaged part, with a warning that never shows its contents.
+
+```python
+@dataclass(frozen=True)
+class Record: repo: str; commit: str; installed_at: str; private: bool
+class PluginStore:
+    def __init__(self, root: Path)           # makes the folders, reads plugins.json, undoes a pending change (rollback), empties .staging/ and .previous/
+    installed: Path; recovered: bool; records: dict[str, Record]
+    def names(self) -> list[str]             # valid-named real directories in installed/, sorted
+    def new_staging(self) -> Path            # an empty 0700 folder in .staging/
+    def discard(self, path: Path) -> None    # removes a folder; never raises
+    def begin(self, name: str, staged: Path | None) -> None   # journal first, old -> .previous/, staged -> installed/; None removes
+    def commit(self, record: Record | None) -> None   # record and "no change pending" in ONE write, then drops .previous/<name>
+    def rollback(self) -> None               # puts back the state before begin(); does nothing when nothing is pending
+```
+
+**Crash rule.** `begin` writes `pending` into `plugins.json` before it moves anything, and `commit` clears it in the same write as the record. If the program stops in between, the next start finds `pending` and undoes the change: the old folder comes back, or a first install is removed. Every step is safe to repeat, so a crash during the undo is undone by the next start as well.
+
+### `github_login.py`
+
+Signs in to GitHub with the device flow and keeps the token pair. No client secret is used.
+
+```python
+class GitHubLogin:
+    def __init__(self, client_id: str, slug: str, state: SavedState, github: GitHub, web: str = "https://github.com",
+                 clock = time.time, sleep = asyncio.sleep)
+    available: bool        # client id and slug set, and the state directory can save
+    signed_in: bool
+    def summary(self) -> dict            # {"available", "signedIn", "login", "chooseReposUrl"}
+    def status(self) -> dict             # {"state": "none"|"pending"|"signed_in"|"denied"|"expired"|"failed", "error"}
+    async def start(self) -> dict        # {"userCode", "verificationUri", "expiresIn"}; one poll task at a time
+    async def sign_out(self) -> None
+    async def using(self, call) -> tuple[T, str]   # call(token) with a valid token; refreshes once on 401; also returns the token used
+    async def close(self) -> None
+```
+
+The saved value is `{"access", "refresh", "expiresAt", "login"}` in `state.github`. It is checked when read, and a wrong shape counts as signed out. The poll task follows GitHub's `interval` and `slow_down`, stops at expiry, and ends in a fixed state with a fixed message. The token is refreshed before it expires; a refresh token is single use, so the pair is saved before the token is used. A refresh that GitHub refuses signs the server out locally. The `chooseReposUrl` always points at the real github.com. Logs carry fixed words only.
+
+### `plugin_admin.py`
+
+Ties the store, the live set, the relay and GitHub together for the browser routes in `app.py`.
+
+```python
+class PluginAdmin:
+    def __init__(self, *, store: PluginStore | None, live: LivePlugins, builtin_dir: Path | None, helpers: dict,
+                 relay: Callable[[], RelayClient], github: GitHub, login: GitHubLogin, secrets: tuple[str, ...],
+                 check_ttl: float = 600.0)
+    async def start(self) -> None          # on startup: a recovered store makes one relay reload (a failure is ignored)
+    async def view(self) -> dict           # GET /api/plugins body
+    async def check(self, repo: str) -> dict
+    async def check_update(self, name: str) -> dict     # {"upToDate": true} when the commit is the same
+    async def install(self, check_id: str) -> dict      # the GET body
+    async def remove(self, name: str) -> dict
+    async def close(self) -> None
+```
+
+Startup loads each installed plugin on its own. A plugin that fails is left out and its message (with paths and secrets masked, at most 300 characters) is shown in the list. A built-in name clash is refused the same way.
+
+A change (install, update, remove) takes one lock and never queues: while another change or check runs, the caller gets `409 plugins_busy` at once. A change does, in order: `store.begin`, a relay reload, the web half loaded and checked against the live set, `live.show`, `store.commit`. If any step fails, the old state is shown again, the store is rolled back and the relay reloads once more. A relay that is busy gives `409 casting` (`Something is playing. Stop it first, then try again.`). The checked link is kept only for `check_ttl` seconds and only one is kept at a time; install takes it out before it changes anything, so a check cannot expire during an install.
+
+`create_app` takes `plugin_store` (a path or None), `github`, `github_login_web` and `check_ttl`; only tests and the development server set the last three. `__main__` passes `plugin_store=store_dir(os.environ)`. A store that can't be opened is logged and the program starts without installing.
+
+### Plugin routes (`app.py`)
+
+The routes of the Plugins tab are in the Browser API table. Each answers `401` only for a missing session, or for `bad_password`. Each non-`GET` checks `Origin` and the CSRF token before its handler runs, like every other route. The install checks the password first, then whether something is playing, then installs. A wrong password or a cast keeps the checked link. `DELETE /api/plugins/{name}` checks whether something is playing before it removes.
 
 ### `tv.py`
 
@@ -1041,6 +1158,16 @@ authenticated routes; login has no session and checks Origin only).
 | `POST /api/cast` `{"tv", "url"}` or `{"tv", "choiceId"}` | session+CSRF | `202 {"cast": snapshot}`; `400 invalid_url` / `unknown_tv`; `409 cast_in_progress` |
 | `POST /api/stop` `{"streamId": string or null}` | session+CSRF | see below |
 | `POST /api/cast/move` `{"tv"}` | session+CSRF | `202 {"cast": snapshot}`; the move runs in the background (see Move under `cast.py`). `400 unknown_tv`; `409 same_tv`; `409 not_playing`. The relay is checked first, so a cast whose stream has changed reads as not playing |
+| `GET /api/plugins` | session | `200 {"canInstall", "plugins": [{"name","title","description","source","repo","commit","installedAt","private","loaded","error"}], "github": {"available","signedIn","login","chooseReposUrl"}}`. `source` is `built-in` or `installed`; `repo`, `commit` and `installedAt` are null for built-in plugins. `canInstall` is false without `BEAMOS_PLUGIN_STORE`. The relay's list is read here; when it does not answer, the `error` text says so |
+| `POST /api/plugins/check` `{"repo"}` | session+CSRF | `200 {"checkId","name","title","description","repo","commit","replaces"}`; `replaces` is null or `{"commit"}`. `400 bad_link`; `404 repo_not_found` (the answer says to sign in or choose the repository when it is private); `422` with `no_manifest`, `bad_manifest`, `bad_archive`, `not_a_plugin`, `too_large` or `empty_repo`; `409 name_taken`; `409 plugins_busy`; `502`, `503` or `504` with the GitHub codes `github_unauthorized`, `github_unreachable`, `github_error`, `github_rate_limited` or `github_timeout`; `503 store_unavailable` or `plugins_unavailable` |
+| `POST /api/plugins/{name}/check` `{}` | session+CSRF | the same `200` body, or `200 {"upToDate": true}` when the commit is the installed one. `404 unknown_plugin`; `409 no_link` (the plugin's record has no link); `409 name_changed` (the commit calls itself another name); the check codes above |
+| `POST /api/plugins/install` `{"checkId","password"}` | session+CSRF | `200` the GET body. `400 bad_request`; `401 bad_password` (the check is kept); `429 rate_limited`; `410 check_expired`; `409 casting`; `409 plugins_busy`; `422 plugin_failed` (the web half or the relay half would not start; an update keeps the old version); `502` with the relay's code when the streaming service doesn't answer; `503 store_unavailable` |
+| `DELETE /api/plugins/{name}` | session+CSRF | `200` the GET body. `404 unknown_plugin`; `409 casting`; `409 plugins_busy`; `502` with the relay's code; `503 store_unavailable` |
+| `POST /api/plugins/github` `{}` | session+CSRF | `200 {"userCode","verificationUri","expiresIn"}`, the device-flow code to enter on GitHub. `409 github_not_set_up`; `502 github_unreachable` or `github_error` |
+| `GET /api/plugins/github` | session | `200 {"state", "error"}`; `state` is one of `none`, `pending`, `signed_in`, `denied`, `expired` or `failed` |
+| `DELETE /api/plugins/github` | session+CSRF | `204`: the sign-in is deleted and the installed plugins are kept. `503 state_unavailable` when the sign-in can't be deleted, which keeps the sign-in |
+
+Plugin tab errors are `{"error": {"code", "message"}}`, the same form as every route. Install needs `BEAMOS_PLUGIN_STORE` (`503 plugins_unavailable` otherwise).
 
 Plugin routes are under `/api/`. The session is always checked, and `Origin` and CSRF for every method except `GET`, before the handler runs. Core does this; a plugin cannot skip it.
 

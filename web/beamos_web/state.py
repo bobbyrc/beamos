@@ -26,6 +26,7 @@ TVS_FILE = "tvs.json"
 CLIENTS_FILE = "clients.json"
 CAST_FILE = "cast.json"
 NETWORKS_FILE = "networks.json"
+GITHUB_FILE = "github.json"
 TV_IDS_FILE = "tv-ids.json"
 log = logging.getLogger("beamos_web")
 
@@ -62,6 +63,13 @@ def _parse_networks_file(text: str) -> tuple[str, ...]:
     return parse_networks(data["networks"])
 
 
+def _parse_github_file(text: str) -> dict:
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ConfigError("must be an object")
+    return data
+
+
 def _parse_device_ids(text: str) -> dict[str, tuple[str, str]]:
     data = json.loads(text)
     if not isinstance(data, dict):
@@ -92,6 +100,7 @@ class SavedState:
         self._cast: tuple[str, str] | None = None
         self._networks: tuple[str, ...] = ()
         self._device_ids: dict[str, tuple[str, str]] = {}
+        self._github: dict | None = None
         if self._dir is None:
             return
         if not self._dir.is_dir():
@@ -121,6 +130,7 @@ class SavedState:
 
         self._networks = self._load_optional(NETWORKS_FILE, _parse_networks_file, ())
         self._device_ids = self._load_optional(TV_IDS_FILE, _parse_device_ids, {})
+        self._github = self._load_optional(GITHUB_FILE, _parse_github_file, None)
 
         # A bad or unreadable cast file only loses the resume; it never stops startup.
         cast_path = self._dir / CAST_FILE
@@ -172,6 +182,20 @@ class SavedState:
     @property
     def networks(self) -> tuple[str, ...]:
         return self._networks
+
+    @property
+    def github(self) -> dict | None:
+        return self._github
+
+    def save_github(self, value: dict | None) -> None:
+        """Saves the GitHub sign-in (or forgets it on None)."""
+        path = self._require_dir() / GITHUB_FILE
+        if value is None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+        else:
+            write_private(path, json.dumps(value) + "\n")
+        self._github = value
 
     @property
     def saved_cast(self) -> tuple[str, str] | None:

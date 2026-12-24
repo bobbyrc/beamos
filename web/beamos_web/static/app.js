@@ -33,10 +33,13 @@
     loginSubmit: byId("login-submit"),
     appView: byId("app-view"),
     navWatch: byId("nav-watch"),
+    navPlugins: byId("nav-plugins"),
     navSettings: byId("nav-settings"),
     watchView: byId("watch-view"),
+    pluginsView: byId("plugins-view"),
     settingsView: byId("settings-view"),
     watchTitle: document.querySelector("#watch-view h1"),
+    pluginsTitle: document.querySelector("#plugins-view .page-title"),
     settingsTitle: document.querySelector("#settings-view .page-title"),
     status: byId("status"),
     statusIcon: byId("status-icon"),
@@ -149,6 +152,7 @@
     svg.appendChild(use);
     return svg;
   }
+  BW.svgIcon = svgIcon;
 
   async function request(method, path, body, signal) {
     var init = { method: method, credentials: "same-origin", cache: "no-store", headers: {} };
@@ -347,20 +351,28 @@
     }
   }
 
+  // One row per view: its fragment, the name sent in bw:view, its nav link, panel, heading and title.
+  var VIEWS = [
+    { hash: "#/", name: "watch", link: el.navWatch, panel: el.watchView, heading: el.watchTitle, title: "Beamos" },
+    { hash: "#/plugins", name: "plugins", link: el.navPlugins, panel: el.pluginsView, heading: el.pluginsTitle, title: "Plugins \u00b7 Beamos" },
+    { hash: "#/settings", name: "settings", link: el.navSettings, panel: el.settingsView, heading: el.settingsTitle, title: "Settings \u00b7 Beamos" }
+  ];
+
   function route(fromHash) {
-    var settings = location.hash === "#/settings";
-    if (!settings && location.hash !== "#/") {
+    var current = VIEWS.filter(function (v) { return v.hash === location.hash; })[0];
+    if (!current) {
       history.replaceState(null, "", "#/");
+      current = VIEWS[0];
     }
-    el.watchView.hidden = settings;
-    el.settingsView.hidden = !settings;
-    setCurrent(el.navWatch, !settings);
-    setCurrent(el.navSettings, settings);
-    document.title = settings ? "Settings \u00b7 Beamos" : "Beamos";
+    VIEWS.forEach(function (v) {
+      v.panel.hidden = v !== current;
+      setCurrent(v.link, v === current);
+    });
+    document.title = current.title;
     if (fromHash) {
-      (settings ? el.settingsTitle : el.watchTitle).focus();
+      current.heading.focus();
     }
-    emit("bw:view", { view: settings ? "settings" : "watch" });
+    emit("bw:view", { view: current.name });
   }
 
   // ---- TV picker ----

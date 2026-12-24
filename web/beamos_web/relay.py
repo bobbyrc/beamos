@@ -49,6 +49,26 @@ def _validate(body: Any) -> dict:
     return body
 
 
+_PLUGIN_SOURCES = ("built-in", "installed")
+
+
+def _plugins_body(body: Any) -> list[dict]:
+    if not isinstance(body, dict) or not isinstance(body.get("plugins"), list):
+        raise _bad_response()
+    plugins = []
+    for entry in body["plugins"]:
+        if not isinstance(entry, dict):
+            raise _bad_response()
+        name, source, loaded, error = entry.get("name"), entry.get("source"), entry.get("loaded"), entry.get("error")
+        if (not isinstance(name, str) or source not in _PLUGIN_SOURCES or not isinstance(loaded, bool)
+                or not (error is None or isinstance(error, str))):
+            raise _bad_response()
+        if error is not None:
+            error = " ".join(error.split())[:300]  # the relay's text is shown in the browser; keep it short
+        plugins.append({"name": name, "source": source, "loaded": loaded, "error": error})
+    return plugins
+
+
 def _clients_body(body: Any) -> list[str] | None:
     if not isinstance(body, dict) or "clients" not in body:
         raise _bad_response()
@@ -67,8 +87,9 @@ class RelayClient:
 
     def request(self, method: str, path: str, **kwargs: Any) -> Any:
         """One authenticated call, as an aiohttp context manager. Redirects are never followed."""
+        timeout = kwargs.pop("timeout", self._timeout)
         return self._session.request(
-            method, self._api_url + path, headers=self._headers, timeout=self._timeout,
+            method, self._api_url + path, headers=self._headers, timeout=timeout,
             allow_redirects=False, **kwargs
         )
 
@@ -99,6 +120,13 @@ class RelayClient:
 
     async def put_clients(self, clients: list[str] | None) -> None:
         await self._call("PUT", "/clients", {200}, dict(_AUTH), json={"clients": clients}, check=_clients_body)
+
+    async def plugins(self) -> list[dict]:
+        return await self._call("GET", "/plugins", {200}, dict(_AUTH), check=_plugins_body)
+
+    async def reload_plugins(self) -> list[dict]:
+        return await self._call("POST", "/plugins/reload", {200}, {**_AUTH, 409: "relay_busy"},
+                                check=_plugins_body, timeout=aiohttp.ClientTimeout(total=30))
 
     async def _call(self, method: str, path: str, ok: set[int], errors: dict[int, str],
                     check: Callable[[Any], Any] = _validate, **kwargs: Any) -> Any:

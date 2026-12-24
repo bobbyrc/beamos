@@ -16,7 +16,8 @@ class StaticMarkupTests(TestCase):
 
     def test_settings_js_looks_up_only_ids_that_exist(self):
         js = "".join((STATIC_DIR / name).read_text(encoding="utf-8")
-                     for name in ["settings.js"] + [f.relative_to(STATIC_DIR).as_posix() for f in self.device_files()])
+                     for name in ["settings.js", "plugins.js"]
+                     + [f.relative_to(STATIC_DIR).as_posix() for f in self.device_files()])
         ids = set(re.findall(r'\$\("([^"]+)"\)', js)) | set(re.findall(r'getElementById\("([^"]+)"\)', js))
         self.assertTrue(ids)
         for node_id in sorted(ids):
@@ -41,7 +42,7 @@ class StaticMarkupTests(TestCase):
         # CSP: no inline style attributes or inline script; rows are built with DOM calls, not HTML strings.
         self.assertNotIn(" style=", self.html)
         self.assertNotIn("<script>", self.html)
-        for path in [STATIC_DIR / "settings.js", STATIC_DIR / "app.js"] + self.device_files():
+        for path in [STATIC_DIR / "settings.js", STATIC_DIR / "plugins.js", STATIC_DIR / "app.js"] + self.device_files():
             js = path.read_text(encoding="utf-8")
             self.assertNotIn("innerHTML", js, path.name)
 

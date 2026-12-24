@@ -218,6 +218,67 @@ class RelayClientsTests(IsolatedAsyncioTestCase):
                 await self.assert_relay_error("relay_bad_response", None, client.get_clients())
                 await self.assert_relay_error("relay_bad_response", None, client.put_clients(None))
 
+    async def serve(self, handler):
+        app = web.Application()
+        app.router.add_route("*", "/plugins", handler)
+        app.router.add_route("*", "/plugins/reload", handler)
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        return RelayClient(str(server.make_url("/")).rstrip("/"), TOKEN, self.http, timeout=2.0)
+
+    async def test_plugins_list_and_reload_are_cut_down_to_four_fields(self):
+        body = {"plugins": [
+            {"name": "hello", "source": "installed", "loaded": True, "error": None, "extra": 1},
+            {"name": "bye", "source": "built-in", "loaded": False, "error": "line one\n\n  line   two"},
+        ]}
+        client = await self.serve(lambda request: web.json_response(body))
+        expected = [
+            {"name": "hello", "source": "installed", "loaded": True, "error": None},
+            {"name": "bye", "source": "built-in", "loaded": False, "error": "line one line two"},
+        ]
+        self.assertEqual(await client.plugins(), expected)
+        self.assertEqual(await client.reload_plugins(), expected)
+
+    async def test_plugin_error_is_cut_to_300_characters(self):
+        body = {"plugins": [{"name": "hello", "source": "installed", "loaded": False, "error": "x" * 500}]}
+        client = await self.serve(lambda request: web.json_response(body))
+        self.assertEqual(len((await client.plugins())[0]["error"]), 300)
+
+    async def test_plugins_bad_body_is_bad_response(self):
+        bad = ['{"plugins": {}}', '[]', '{"plugins": [1]}', '{"plugins": [{"name": "a", "source": "x", "loaded": true}]}',
+               '{"plugins": [{"name": "a", "source": "built-in", "loaded": 1, "error": null}]}',
+               '{"plugins": [{"name": "a", "source": "built-in", "loaded": true, "error": 5}]}', 'not json']
+        for text in bad:
+            with self.subTest(text=text):
+                client = await self.serve(lambda request, text=text: web.Response(
+                    text=text, content_type="application/json"))
+                await self.assert_relay_error("relay_bad_response", None, client.plugins())
+                await self.assert_relay_error("relay_bad_response", None, client.reload_plugins())
+
+    async def test_reload_busy_and_other_status(self):
+        client = await self.serve(lambda request: web.json_response({}, status=409))
+        await self.assert_relay_error("relay_busy", 409, client.reload_plugins())
+        await self.assert_relay_error("relay_bad_response", 409, client.plugins())
+        client = await self.serve(lambda request: web.json_response({}, status=503))
+        await self.assert_relay_error("relay_bad_response", 503, client.reload_plugins())
+
+    async def test_plugins_wrong_token_is_relay_auth(self):
+        app = web.Application()
+        app.router.add_route("*", "/plugins", lambda request: web.json_response({"plugins": []}, status=401))
+        app.router.add_route("*", "/plugins/reload", lambda request: web.json_response({}, status=403))
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        client = RelayClient(str(server.make_url("/")).rstrip("/"), TOKEN, self.http, timeout=2.0)
+        await self.assert_relay_error("relay_auth", 401, client.plugins())
+        await self.assert_relay_error("relay_auth", 403, client.reload_plugins())
+
+    async def test_plugins_offline_is_unreachable(self):
+        client = RelayClient(unused_origin(), TOKEN, self.http, timeout=2.0)
+        await self.assert_relay_error("relay_unreachable", None, client.plugins())
+        await self.assert_relay_error("relay_unreachable", None, client.reload_plugins())
+
     async def test_clients_offline_is_unreachable(self):
         client = RelayClient(unused_origin(), TOKEN, self.http, timeout=2.0)
         await self.assert_relay_error("relay_unreachable", None, client.get_clients())

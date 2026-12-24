@@ -35,7 +35,8 @@ A Chromecast is found at its saved IPv4 address, and searched for only when that
 - Login attempts are rate limited. The page sends a Content-Security-Policy header.
 - The browser never receives the playlist URL, the service token or the TV credentials.
 - Logs carry only codes and TV ids, never URLs, tokens, passwords or cookies.
-- Plugins are the operator's own code. They run with the controller's rights, are not sandboxed, and can read every secret it holds. See [PLUGINS.md](PLUGINS.md).
+- Plugins are the operator's own code. They run with the controller's rights, are not sandboxed, and can read every secret it holds. See [PLUGINS.md](PLUGINS.md). A plugin installed from the Plugins tab is the same kind of code, so the tab shows the exact commit and asks for the password first (see [Plugins tab](#plugins-tab)).
+- The GitHub sign-in for private plugins keeps its tokens only in `github.json` in the state directory, mode 0600. They never go to the plugin store, the browser or the log (see [Private plugins](#private-plugins-signing-in-to-github)).
 
 Video is protected by two layers on the relay. The first is the relay's firewall: `BEAMOS_ALLOWED_CLIENTS` in the relay's env file, or, when it is unset, any private IPv4 address (see `deploy/README.md`). The second is the allowed devices list in Settings (see [Allowed devices](#allowed-devices)): when it is on, the relay answers video requests only from the saved TVs and the addresses you list. This layer is set on the relay process itself, and the web server pushes it there.
 
@@ -62,7 +63,10 @@ When the allowed devices list is off, what protects video is the random 64-hex l
 | `BEAMOS_WEB_HOST` | no, default `0.0.0.0` | Bind address inside the container |
 | `BEAMOS_WEB_PORT` | no, default `18764` | Bind port |
 | `BEAMOS_PLUGINS_DIR` | no, absolute path | Directory of plugins, default `/app/plugins` in the image. A missing directory means no plugins. See [PLUGINS.md](PLUGINS.md). |
-| `BEAMOS_WEB_STATE_DIR` | no, absolute path | Directory for the password hash, TV list, allowed devices list, search networks and TV ids saved in the browser (see [Settings](#settings-password-and-tvs) and [Allowed devices](#allowed-devices)). Unset: the browser cannot save |
+| `BEAMOS_PLUGIN_STORE` | no, absolute path | Folder of plugins installed from the Plugins tab. The streaming service reads it too, so set it there as well. Unset: installing is off. See [Plugins tab](#plugins-tab). |
+| `BEAMOS_GITHUB_CLIENT_ID` | no | The client ID of the GitHub App people sign in with for private plugins. Unset: sign-in is not offered. See [Private plugins](#private-plugins-signing-in-to-github). |
+| `BEAMOS_GITHUB_APP_SLUG` | no | The URL name of that GitHub App, used for the link that chooses its repositories. Unset: sign-in is not offered. |
+| `BEAMOS_WEB_STATE_DIR` | no, absolute path | Directory for the password hash, TV list, allowed devices list, search networks, TV ids and the GitHub sign-in saved in the browser (see [Settings](#settings-password-and-tvs) and [Allowed devices](#allowed-devices)). Unset: the browser cannot save |
 
 Exactly one of `BEAMOS_API_SOCKET` and `BEAMOS_API_URL` must be set, never both and never neither.
 
@@ -89,7 +93,7 @@ The TVs file is a JSON array of 1 to 8 objects. The order is the order shown on 
 
 Startup fails with a message that names the bad field and never prints values.
 
-`BEAMOS_WEB_STATE_DIR` must be an existing directory. It holds `password-hash`, `tvs.json`, `clients.json` (the allowed devices list) and `cast.json`, all mode 0600. `cast.json` holds only the TV id and stream id of a cast that is playing on a TV (an Apple TV or a Chromecast), so that it can resume after a restart. Without a state directory there is no resume. A missing `clients.json` means the list is off. On first start, each missing password or TVs file is created from the password-hash secret and the TVs file. `clients.json` is never seeded from a secret. After that the files win, so a changed secret has no effect until you remove the files. The TVs file is still read and checked at every start. A saved file that is invalid stops startup, and the message names the file, never its contents.
+`BEAMOS_WEB_STATE_DIR` must be an existing directory. It holds `password-hash`, `tvs.json`, `clients.json` (the allowed devices list), `cast.json` and `github.json` (the GitHub sign-in for private plugins), all mode 0600. `cast.json` holds only the TV id and stream id of a cast that is playing on a TV (an Apple TV or a Chromecast), so that it can resume after a restart. Without a state directory there is no resume. A missing `clients.json` means the list is off. On first start, each missing password or TVs file is created from the password-hash secret and the TVs file. `clients.json` is never seeded from a secret. After that the files win, so a changed secret has no effect until you remove the files. The TVs file is still read and checked at every start. A saved file that is invalid stops startup, and the message names the file, never its contents.
 
 ## Secrets
 
@@ -341,6 +345,46 @@ An optional list of the addresses allowed to fetch video from the relay. It is o
 
 The setting is read with `GET /api/settings/clients` and changed with `PUT /api/settings/clients` (body `{"restrict": true|false, "clients": [...]}`). The reply has `restrict`, `clients` and `applied`. `applied` is `false` when the setting is saved but the relay could not be told (for example, it is offline). That is still a `200`. Saving needs `BEAMOS_WEB_STATE_DIR` (`503 state_unavailable` otherwise).
 
+## Plugins tab
+
+The Plugins tab (`#/plugins`) adds plugins from a GitHub link. Built-in plugins (from `BEAMOS_PLUGINS_DIR`) and installed ones are listed together.
+
+- **Add.** Paste a link such as `https://github.com/owner/repository`, or add `/tree/<ref>` for a branch or tag. Beamos downloads that commit and reads the plugin's description. Then a review shows the name, the description, the repository and the full commit id.
+- **Install.** Read the review, enter the Beamos password and choose Install. The plugin is saved, the streaming service reloads its plugins, and the plugin starts. There is no restart and no new sign-in.
+- **Update.** Check for update on an installed plugin. Beamos fetches the commit the link points to and shows it in the same review, next to the old commit. Only the reviewed commit is installed.
+- **Remove.** Confirm, and the plugin's routes, files and page additions go away at once.
+
+A plugin is code with full access to Beamos, including the saved TVs and every secret. Install only code you trust. See [PLUGINS.md](PLUGINS.md) for what a plugin must contain.
+
+Install, update and remove are refused while something plays: "Something is playing. Stop it first, then try again."
+
+When a plugin fails, nothing stays half-changed:
+
+- A plugin that fails to start on install is removed again, and the review says why.
+- An updated plugin that fails to start is replaced by the old version, which keeps working.
+- An installed plugin that is broken at startup never stops Beamos. It is left out, and the tab shows its error under its name. The other plugins load.
+- In the rare case that putting the old version back fails, the tab asks you to restart Beamos.
+
+Limits:
+
+- A download is at most 20 MB.
+- Unpacked, a plugin is at most 50 MB, 2000 files and 2000 folders.
+- Links and special files (symbolic links, hard links, devices, pipes) are refused.
+- One change or check runs at a time, and a second one is refused until the first ends. A check replaces an earlier one that is waiting for install. A check is kept for 10 minutes.
+- The plugin needs `beamos-plugin.json`, and `relay.cjs` or `web/plugin.py` (see [PLUGINS.md](PLUGINS.md)).
+
+Beamos contacts `api.github.com` and `codeload.github.com` to download a commit, and `github.com` for the sign-in only.
+
+### Private plugins: signing in to GitHub
+
+A private repository needs a sign-in. Beamos uses GitHub's device flow: the tab shows a short code, you open GitHub and enter it, then choose the repositories Beamos may read. No GitHub password passes through Beamos, and no client secret is used. The GitHub App has read-only access to the contents of the repositories you choose. One sign-in is kept per server, and it covers every private plugin on that server.
+
+The sign-in is a pair of tokens. Beamos renews the short-lived one itself. The pair is kept only in `github.json` in the state directory, mode 0600. It never goes to the plugin store, the browser or the log. Sign-out deletes `github.json` and keeps the installed plugins. Updating a private plugin then needs a sign-in again.
+
+Signing in needs `BEAMOS_WEB_STATE_DIR`, and it is offered only when `BEAMOS_GITHUB_CLIENT_ID` and `BEAMOS_GITHUB_APP_SLUG` are set.
+
+To use your own GitHub App, register it with device flow enabled, expiring user tokens turned on, and the permission Contents set to read-only. Set `BEAMOS_GITHUB_CLIENT_ID` to its client ID and `BEAMOS_GITHUB_APP_SLUG` to its URL name, then restart. No client secret is needed.
+
 ## Project API
 
 The Project API lets other projects (scripts and services) start, pause, resume and stop casts. It uses the same controller and the same rule as the page: one cast at a time, shared by the page, the API and every project. A project sees and controls only the casts it created. Any other cast, including the page's, returns `404`. While a project's cast is playing, new casts from the page or any project get `409 cast_in_progress` until it is paused, stopped or ends, so its owner never loses control of its stream.
@@ -461,7 +505,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-The tests are offline. They use a synthetic relay and a fake TV controller, and never contact a real device. The Fire TV tests use a fake ADB device on 127.0.0.1, so the ADB client is exercised against real ADB packets without a TV. The TV page's browser tests are Node tests in the relay (`relay-tvpage.test.cjs`, run by `npm test` in the repository root); they need the Chromium that `npx playwright install chromium` installs. The browser page tests are `node --test web/tests/page.test.cjs`, run from the repository root, and need the same Chromium.
+The tests are offline. They use a synthetic relay and a fake TV controller, and never contact a real device. The Fire TV tests use a fake ADB device on 127.0.0.1, so the ADB client is exercised against real ADB packets without a TV. The TV page's browser tests are Node tests in the relay (`relay-tvpage.test.cjs`, run by `npm test` in the repository root); they need the Chromium that `npx playwright install chromium` installs. The browser page tests are `node --test web/tests/page.test.cjs`, run from the repository root, and need the same Chromium. The Plugins tab has its own: `node --test web/tests/plugins-page.test.cjs`.
 
 To try the page without devices, run the development server. It uses the same synthetic relay and fake TVs. It loads no plugins unless you pass `--plugins ../plugins`, which loads the plugins in the repository's `plugins/` directory:
 
@@ -504,6 +548,8 @@ Scenarios (`--scenario`, default `success`):
 - `find_partial`: the search runs out of time (its limit is set to 1 s) because a device answers more slowly than that.
 - `find_moved`: Living Room does not answer at its saved address. After about 4 s it is searched for, which takes about 2.5 s, then it is found at another address and plays.
 - `find_lost`: Living Room is not found anywhere. The cast fails after about 9 s: 6 s without an answer, then a search of about 3 s.
+- `plugins`: the Plugins tab with a temporary plugin store. The fake GitHub has a public `octo/hello` and a private `octo/secret-hello`, and the fake sign-in is approved on the third poll. Writing `b`, `broken-relay` or `broken-web` into `head` in the dev state directory moves `octo/hello` to that version: `broken-relay` has a relay half that fails to start, and `broken-web` has a web half whose `setup` raises.
+- `plugins_off`: as `plugins`, without a plugin store, so installing is off.
 
 A plugin can add scenarios of its own (see [PLUGINS.md](PLUGINS.md)).
 

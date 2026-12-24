@@ -4,25 +4,58 @@ A plugin adds to the web controller without changing its core code: a route on t
 
 ## 1. What a plugin is
 
-A plugin is a directory `plugins/<name>/`. Its web half is the file `web/plugin.py` and the files in `web/static/`. A directory with no `web/` folder is ignored here.
+A plugin is a directory. Its web half is the file `web/plugin.py` and the files in `web/static/`. A directory with no `web/` folder is ignored here.
 
-The name must match `[a-z][a-z0-9-]{0,31}`: lowercase letters, digits and hyphens, starting with a letter, at most 32 characters. A directory whose name breaks this stops startup (section 4).
+There are two kinds:
+
+- A **built-in** plugin is a directory in `BEAMOS_PLUGINS_DIR` (section 3). It ships with the server's image or deployment. Its error stops startup.
+- An **installed** plugin is installed from the Plugins tab, from a GitHub link. It lives in the plugin store, in `installed/<name>/` under `BEAMOS_PLUGIN_STORE`. Its error is shown in the tab, and the program keeps running.
+
+The name must match `[a-z][a-z0-9-]{0,31}`: lowercase letters, digits and hyphens, starting with a letter, at most 32 characters. A built-in directory whose name breaks this stops startup (section 4).
+
+### The manifest
+
+An installed plugin needs `beamos-plugin.json` at the top of its folder. A built-in plugin does not need it. Example:
+
+```json
+{
+  "name": "hello",
+  "title": "Hello",
+  "description": "Says hello.",
+  "apiVersion": 1
+}
+```
+
+- `name` follows the name rule above. An update must keep the same name.
+- `title` is 1 to 40 characters and not blank. `description` is optional, at most 200 characters.
+- `title` and `description` have no control characters and no bidirectional text controls.
+- `apiVersion` must be `1`, the version in section 5.
+- Other keys are ignored.
+- The file is at most 64 KiB and must not be a symbolic link.
+
+The folder also needs `relay.cjs` (the relay half), or `web/plugin.py`, or both.
+
+A built-in plugin's name must be different from every installed plugin's name. An installed plugin with a built-in's name is not loaded.
 
 ## 2. Trust
 
-Plugins are the operator's own code. They run with the controller's rights and are not sandboxed. They can read every secret the controller has, including the password hash, the service token and the ADB key. Install only code you wrote or reviewed.
+Plugins are the operator's own code. They run with the controller's rights and are not sandboxed. They can read every secret the controller has, including the password hash, the service token and the ADB key. Install only code you wrote or reviewed. An installed plugin is the same kind of code: the Plugins tab shows the exact commit and asks for the Beamos password before it installs anything.
 
 ## 3. Where they are found
 
-Plugins are read from the directory named by `BEAMOS_PLUGINS_DIR` (an absolute path). If it is not set, the directory is `plugins/` beside the package. In the container image that is `/app/plugins`.
+Built-in plugins are read from the directory named by `BEAMOS_PLUGINS_DIR` (an absolute path). If it is not set, the directory is `plugins/` beside the package. In the container image that is `/app/plugins`.
 
-Plugins load once at startup, in name order. There is no hot reload and no setting to turn one off. A missing directory means no plugins, so a mistyped `BEAMOS_PLUGINS_DIR` starts without any. Plain files in the directory are ignored.
+Installed plugins are read from `installed/` under `BEAMOS_PLUGIN_STORE` (an absolute path). It is unset in a plain setup, and then installing from the tab is off.
+
+Built-in plugins load once at startup, in name order, and there is no setting to turn one off. A missing directory means no built-in plugins, so a mistyped `BEAMOS_PLUGINS_DIR` starts without any. Plain files in the directory are ignored.
+
+Installed plugins load at startup, after the built-in ones. From then on the tab loads, replaces and drops them while the program runs, with no restart. A built-in plugin wins a name clash. A route that clashes with core's routes or with another plugin's stops only that installed plugin, and the tab says so.
 
 ## 4. What stops startup
 
-A plugin error stops startup. The server prints one line on stderr that names the plugin, then exits with code 2. These are the cases:
+A built-in plugin's error stops startup. An installed plugin's error never does (see the last paragraph of this section). The server prints one line on stderr that names the plugin, then exits with code 2. These are the cases:
 
-- `BEAMOS_PLUGINS_DIR` is not an absolute path.
+- `BEAMOS_PLUGINS_DIR` or `BEAMOS_PLUGIN_STORE` is not an absolute path.
 - `Can't read the plugins directory`: the directory cannot be listed, for example because the path is a file.
 - `Plugin '<name>' has a bad name`: a directory name breaks the name rule.
 - `Plugin <name> has a symlink that leaves the plugins directory`: the plugin, its `web/`, its `plugin.py` or its `static/` points outside the plugins directory.
@@ -33,6 +66,8 @@ A plugin error stops startup. The server prints one line on stderr that names th
 - `Plugin <name> failed to load: <error>`: the file raised an error while it loaded or while `setup` ran. This includes a bad argument to an `api` method, which raises `ValueError`.
 - `Plugin <name>: route <METHOD> <path> clashes with <owner> <path>`: section 5 explains the clash rule.
 - `Plugin <name>: route <METHOD> <path> can't be added`.
+
+An installed plugin that fails at startup is left out. The other plugins load, and the tab shows the error under the plugin's name, without server paths or secrets. If the plugin store can't be used (for example, its folder is not writable), the program starts with installing off, and the tab says so.
 
 ## 5. The Python `api`
 
@@ -67,6 +102,8 @@ A plugin may import the standard library and aiohttp. It must not import `beamos
 
 Route clash rule: two routes clash when they have the same method and paths of the same length whose segments are equal in every position, where a `{name}` segment matches any segment. This applies to routes of the same plugin and to core's routes, so a plugin cannot replace a core route. Core's routes are added first, so a clash with them stops startup.
 
+Installed plugins are loaded, replaced and dropped while the program runs. Each install or update runs `setup` again for the updated version, and there is no close hook. So `setup` must not start anything that keeps running after the plugin is gone: no background task, timer or thread. When a plugin is replaced or removed, its routes and files stop answering at once. A request that was already running finishes with the code it started with.
+
 Example plugin, `plugins/example/web/plugin.py`:
 
 ```python
@@ -93,6 +130,8 @@ The browser calls it with `BW.request("POST", "/api/example/hello", { name: "x" 
 Files in `web/static/` of a plugin are served at `/plugins/<name>/<file>`. Their names and extensions follow the same rules as core's `/static/`: `.js`, `.css`, `.svg`, `.png`, `.webp` and `.woff2` only, a regular file directly inside `static/`, and no `..`. They need no session. Other extensions give `404`.
 
 On the page, plugin stylesheets come after core's stylesheet. Plugin scripts come after `app.js` and the TV kinds' device files in `/static/devices/`, and before `settings.js`, in load order and then the order of `add_js` calls. Scripts use `defer`. The device files are core's, not a plugin's, and this does not change the plugin contract.
+
+After an install, update or removal from the Plugins tab, the page reloads, so the scripts and styles it loads are the ones of the plugins that are installed. A script that was already running cannot be unloaded, which is why the reload is needed.
 
 The Content Security Policy is unchanged: no inline script or style, and no outside hosts.
 
@@ -128,7 +167,7 @@ Document events, dispatched on `document`:
 
 - `bw:signedin`: the session started.
 - `bw:signedout`: the session ended. Everything a plugin shows must be cleared here.
-- `bw:view`: `detail.view` is `"watch"` or `"settings"`.
+- `bw:view`: `detail.view` is `"watch"`, `"settings"` or `"plugins"`.
 - `bw:tvs`: the saved TV list changed.
 - `bw:cast`: `detail.active` is true or false.
 

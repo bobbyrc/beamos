@@ -7,6 +7,7 @@ import secrets
 import socket
 import tempfile
 import time
+from pathlib import Path
 
 from aiohttp import web
 
@@ -44,7 +45,9 @@ class SyntheticRelay:
     """Implements the service contract. Controls: ready_after, fail_with, start_status,
     replace_after, fail_polls (GET polls answered 500), next_response ((status, text) for the next call),
     clients / clients_status / clients_puts (GET and PUT /clients: the allowed-devices list),
-    player (a dict the GET /streams/current body reports as `player`, None for none)."""
+    player (a dict the GET /streams/current body reports as `player`, None for none).
+    Plugins: plugin_store (its installed/ folders with relay.cjs are the stream halves), plugin_errors
+    (name -> error), reloads (accepted reloads), builtin_plugins (names)."""
 
     def __init__(self, token: str = TOKEN, live_clock=time.monotonic, segment_seconds: float = 2.0):
         self.token = token
@@ -67,6 +70,11 @@ class SyntheticRelay:
         self.clients_puts: list = []  # the clients value of each PUT /clients body
         self.player: dict | None = None
         self.playlists: list[str] = []
+        self.plugin_store: Path | None = None
+        self.plugin_errors: dict[str, str] = {}
+        self.reloads = 0
+        self.builtin_plugins: list[str] = []
+        self._loaded: list[dict] | None = None  # the loaded set; changes only at a reload
         self.stream_id: str | None = None
         self._state = "idle"
         self._error: str | None = None
@@ -92,7 +100,40 @@ class SyntheticRelay:
         app.router.add_delete("/streams/current", self._delete)
         app.router.add_get("/clients", self._get_clients)
         app.router.add_put("/clients", self._put_clients)
+        app.router.add_get("/plugins", self._plugins)
+        app.router.add_post("/plugins/reload", self._reload)
         return app
+
+    def _scan(self) -> list[dict]:
+        entries = [{"name": name, "source": "built-in", "loaded": True, "error": None}
+                   for name in self.builtin_plugins]
+        installed = self.plugin_store / "installed" if self.plugin_store is not None else None
+        if installed is not None and installed.is_dir():
+            for folder in sorted(installed.iterdir()):
+                relay = folder / "relay.cjs"
+                if not relay.is_file():
+                    continue
+                error = self.plugin_errors.get(folder.name)
+                if error is None and "THROW" in relay.read_text(encoding="utf-8"):
+                    error = "Error: hello can't start"
+                entries.append({"name": folder.name, "source": "installed", "loaded": error is None, "error": error})
+        return entries
+
+    async def _plugins(self, request: web.Request) -> web.Response:
+        if (denied := self._gate(request)) is not None:
+            return denied
+        if self._loaded is None:
+            self._loaded = self._scan()
+        return web.json_response({"plugins": self._loaded})
+
+    async def _reload(self, request: web.Request) -> web.Response:
+        if (denied := self._gate(request)) is not None:
+            return denied
+        if self._state not in ("idle", "failed"):
+            return web.json_response({"error": "busy"}, status=409)
+        self.reloads += 1
+        self._loaded = self._scan()
+        return web.json_response({"plugins": self._loaded})
 
     async def _get_clients(self, request: web.Request) -> web.Response:
         if (denied := self._gate(request)) is not None:

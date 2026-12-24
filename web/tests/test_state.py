@@ -12,6 +12,7 @@ from beamos_web.config import ConfigError, TvConfig, parse_tvs, tvs_to_json
 from beamos_web.state import (
     CAST_FILE,
     CLIENTS_FILE,
+    GITHUB_FILE,
     NETWORKS_FILE,
     PASSWORD_FILE,
     TV_IDS_FILE,
@@ -29,6 +30,51 @@ CAST = ("living-room", "stream-1")
 TV_AP = TvConfig("kitchen", "Kitchen", "192.0.2.12", "id-k", "cred-k", 49154, "appletv", "air-k")
 CC_DEN = TvConfig("den", "Den", "192.0.2.20", "", "", kind="chromecast")
 CC_HALL = TvConfig("hall", "Hall", "192.0.2.21", "", "", kind="chromecast")
+
+
+class GitHubStateTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def test_save_round_trips_privately_and_none_forgets(self):
+        state_dir = self.dir / "state"
+        state_dir.mkdir()
+        state = SavedState(str(state_dir), HASH, TVS)
+        self.assertIsNone(state.github)
+        state.save_github({"token": "ghu_fake_access_1", "login": "octo"})
+        self.assertEqual(state.github, {"token": "ghu_fake_access_1", "login": "octo"})
+        self.assertEqual(stat.S_IMODE(os.stat(state_dir / GITHUB_FILE).st_mode), 0o600)
+        self.assertEqual(SavedState(str(state_dir), HASH, TVS).github, {"token": "ghu_fake_access_1", "login": "octo"})
+
+        state.save_github(None)
+        self.assertIsNone(state.github)
+        self.assertFalse((state_dir / GITHUB_FILE).exists())
+        state.save_github(None)  # forgetting twice is fine
+        self.assertIsNone(SavedState(str(state_dir), HASH, TVS).github)
+
+    def test_damaged_file_counts_as_signed_out(self):
+        state_dir = self.dir / "state"
+        state_dir.mkdir()
+        (state_dir / GITHUB_FILE).write_text('["not", "an", "object"]', encoding="utf-8")
+        self.assertIsNone(SavedState(str(state_dir), HASH, TVS).github)
+
+    def test_failed_write_keeps_the_old_value_and_raises(self):
+        state_dir = self.dir / "state"
+        state_dir.mkdir()
+        state = SavedState(str(state_dir), HASH, TVS)
+        state.save_github({"login": "octo"})
+        with mock.patch.object(state_module, "write_private", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                state.save_github({"login": "other"})
+        self.assertEqual(state.github, {"login": "octo"})
+
+    def test_no_directory_cannot_save(self):
+        state = SavedState(None, HASH, TVS)
+        self.assertIsNone(state.github)
+        with self.assertRaises(StateUnavailable):
+            state.save_github({"login": "octo"})
 
 
 class SavedStateTests(unittest.TestCase):
