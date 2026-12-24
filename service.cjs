@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const nodePath = require('node:path');
-const { makePlaylist, SEGMENT_LIMIT } = require('./relay.cjs');
+const { makePlaylist, playlistStart, SEGMENT_LIMIT, OLDER_LIMIT } = require('./relay.cjs');
 const relayTvPlayer = require('./relay-tvplayer.cjs');
 const { pluginRoutes, matches, loadPlugins, createCore } = require('./relay-plugins.cjs');
 
@@ -13,6 +13,7 @@ const KNOWN_CODES = new Set(['startup_timeout', 'stream_stale', 'source_error', 
 const DEFAULT_TIMINGS = { startupMs: 75000, readySegments: 3, segmentGapMs: 20000, staleMs: 20000, recoveryMs: 45000, idleMs: 180000, maxLifetimeMs: 3 * 3600 * 1000 };
 const CLOSE_HANDLE_MS = 5000;
 const DEFAULT_DURATION = 4.096;
+const STORE_BYTES = 256 * 1024 * 1024; // the browser shares the container's 2 GB
 const BODY_LIMIT = 4096;
 const CLIENT_LIMIT = 64;
 // Chromecast's receiver fetches HLS cross-origin; the 64-hex path is the media's only secret, so * adds no access.
@@ -206,7 +207,7 @@ function createService(options) {
   function begin(source, choice, plugin) {
     currentId = crypto.randomBytes(12).toString('hex');
     stream = {
-      gen: 0, hlsToken: crypto.randomBytes(32).toString('hex'), source, choice, plugin, handle: null, abort: null, segments: [], seen: new Set(), held: [], seq: 0, dsn: 0,
+      gen: 0, hlsToken: crypto.randomBytes(32).toString('hex'), source, choice, plugin, handle: null, abort: null, segments: [], bytes: 0, seen: new Set(), held: [], seq: 0, dsn: 0,
       startedAt: now(), lastSegmentAt: 0, run: 0, lastViewerAt: 0, recoverStartedAt: 0, pendingDiscontinuity: false,
     };
     setState('starting');
@@ -244,7 +245,10 @@ function createService(options) {
     if (disc) s.dsn++;
     s.segments.push({ id, seq: ++s.seq, bytes, duration, discontinuity: disc, dsn: s.dsn });
     s.seen.add(id);
-    while (s.segments.length > SEGMENT_LIMIT) s.seen.delete(s.segments.shift().id);
+    s.bytes += bytes.length;
+    // Only the newest segments count as a replay, so a source that repeats itself later than that is not taken for a frozen one.
+    if (s.segments.length > SEGMENT_LIMIT) s.seen.delete(s.segments.at(-1 - SEGMENT_LIMIT).id);
+    while (s.segments.length > SEGMENT_LIMIT && (s.bytes > STORE_BYTES || playlistStart(s.segments, DEFAULT_DURATION) > OLDER_LIMIT)) s.bytes -= s.segments.shift().bytes.length;
     s.run++; // segments of this run in the playlist, backlog included
   }
 

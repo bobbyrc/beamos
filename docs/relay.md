@@ -92,6 +92,10 @@ Each stream gets its own playlist at `<BEAMOS_BASE_URL>/<random>/live.m3u8`. Seg
 
 Playlist and segment responses send `access-control-allow-origin: *`, because the Chromecast receiver fetches them cross-origin. API responses do not send it. The Fire TV page is on the same origin as its playlist, so it needs no CORS header, and its routes send none.
 
+The playlist lists the newest segments that together cover at least 120 seconds, or all of them while there are fewer, and never fewer than 6 when 6 are stored. The window is this long because an Apple TV refuses to pause a live stream with a short one: measured on a real Apple TV, 60 seconds was refused and 90 seconds was accepted. The relay starts each stream with an empty playlist, so pausing on an Apple TV works only once about 90 seconds have been streamed. Players still start near the live edge, at the end of the window.
+
+The relay stores what the playlist lists plus 6 older segments, for a player that read the previous playlist. Stored segments take at most 256 MiB. Above that the oldest are dropped and the window gets shorter, but the 12 newest are always kept (6 listed and 6 older). At a high bitrate the window can therefore be too short to pause.
+
 ## Lifecycle
 
 - Readiness needs at least 3 segments in the playlist, at least one of them new. Segments already in the source's playlist when the stream started (the backlog) count towards the 3, but only a new one proves the feed is live, so the backlog is held until then. Backlog before a break in the media is dropped, so playback does not start with a hole. Repeated segments are ignored. So a page that loads but never produces video, or a frozen playlist, never reports ready. If a new segment comes more than 20 seconds after the previous new one, the count starts again.
@@ -137,7 +141,7 @@ These run inside the process. They are not a substitute for the container isolat
 
 - Node fetcher: HTTPS on port 443 only. URLs may not carry credentials. The fetcher resolves DNS itself and refuses private, loopback, link-local (including 169.254.169.254), CGNAT, multicast, reserved and IPv6 ULA or link-local addresses, including IPv4-mapped forms. It connects only to the address it checked. Each redirect is checked again, up to 3 redirects. Size caps: playlist 1 MiB, segment 12 MiB. Timeout 10 seconds.
 - Chromium: the bundled build, or Google Chrome in the opt-in Chrome image, runs with its sandbox on and the same flags; neither image changes the user agent. It starts with an allowlisted environment (PATH, HOME, temp, locale, time zone, fontconfig and XDG variables), so it never sees `BEAMOS_TOKEN` or other secrets. Every request and WebSocket goes through the same address rules. Service workers, downloads and popups are blocked. QUIC and non-proxied WebRTC are disabled. A plugin can limit main-frame navigation to named hosts.
-- HTTP server: 4 KiB request body cap, header and request timeouts, at most 64 connections, and a segment window of 12.
+- HTTP server: 4 KiB request body cap, header and request timeouts, at most 64 connections, and at most 256 MiB of stored segments (see [Playlist](#playlist)).
 
 ## Residual risks and isolation requirements
 

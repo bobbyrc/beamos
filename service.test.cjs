@@ -491,6 +491,93 @@ test('backlog held by a recovery that drops again is never served', () => withSe
   assert.match(pl, /6\.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4\.096,\n7\.ts\n#EXTINF:4\.096,\n8\.ts\n#EXTINF:4\.096,\n9\.ts/);
 }));
 
+// Feeds a ready stream and reads back what it lists and serves.
+async function windowed(h) {
+  await post(h);
+  const s = h.src.opened[0];
+  const get = name => h.api('GET', h.service.playlistPath().replace('live.m3u8', name), { auth: false });
+  return {
+    s,
+    feed: (bytes, duration, over) => { h.advance(1000); s.onSegment({ bytes, duration, discontinuity: false, ...over }); },
+    list: async () => { const { text } = await get('live.m3u8'); return { text, seqs: text.match(/\d+(?=\.ts)/g).map(Number) }; },
+    status: async n => (await get(`${n}.ts`)).status,
+  };
+}
+const unique = n => { const b = ts(0); b.writeUInt32BE(n, 1); return b; };
+
+test('the service lists 120 seconds and still serves the 6 segments before them, no more', () => withService(async h => {
+  const w = await windowed(h);
+  for (let i = 1; i <= 50; i++) {
+    w.feed(unique(i), 4);
+    const { seqs } = await w.list();
+    assert.deepEqual([seqs[0], seqs.at(-1)], [Math.max(1, i - 29), i]);
+    assert.equal(await w.status(Math.max(1, seqs[0] - 6)), 200);
+    if (seqs[0] > 7) assert.equal(await w.status(seqs[0] - 7), 404);
+  }
+}));
+
+test('a long run of mixed lengths never moves the playlist back or drops what the last playlist listed', () => withService(async h => {
+  const w = await windowed(h);
+  let before = [1];
+  for (let i = 1; i <= 150; i++) {
+    w.feed(unique(i), [1, 9, 2.5, 6, 0.5, 12][(i * i) % 6]);
+    const { seqs } = await w.list();
+    assert.ok(seqs[0] >= before[0]);
+    assert.equal(await w.status(before[0]), 200, `segment ${before[0]} after ${i}`);
+    before = seqs;
+  }
+}));
+
+test('above 256 MiB the oldest segments are dropped, also from the playlist, with 6 older ones still served', () => withService(async h => {
+  const w = await windowed(h);
+  const MiB = 1024 * 1024;
+  const pool = crypto.randomBytes(12 * MiB + 100); // overlapping views: distinct bytes without the memory
+  for (let i = 1; i <= 21; i++) w.feed(pool.subarray(i, i + 12 * MiB), 4);
+  assert.equal((await w.list()).seqs.length, 21); // 252 MiB
+  for (let i = 22; i <= 30; i++) w.feed(pool.subarray(i, i + 12 * MiB), 4);
+  assert.deepEqual((await w.list()).seqs, Array.from({ length: 15 }, (_, i) => 16 + i));
+  assert.equal(await w.status(10), 200);
+  assert.equal(await w.status(9), 404);
+}));
+
+test('the 12 newest segments are kept however large they are', () => withService(async h => {
+  const w = await windowed(h);
+  const MiB = 1024 * 1024;
+  const pool = crypto.randomBytes(30 * MiB + 100);
+  for (let i = 1; i <= 15; i++) w.feed(pool.subarray(i, i + 30 * MiB), 4);
+  assert.deepEqual((await w.list()).seqs, [10, 11, 12, 13, 14, 15]);
+  assert.equal(await w.status(4), 200);
+  assert.equal(await w.status(3), 404);
+}));
+
+test('the discontinuity sequence counts a break only once it has left the 120 second window', () => withService(async h => {
+  const w = await windowed(h);
+  const sequence = text => Number(text.match(/#EXT-X-DISCONTINUITY-SEQUENCE:(\d+)/)[1]);
+  const tags = text => (text.match(/#EXT-X-DISCONTINUITY\n/g) ?? []).length;
+  for (let i = 1; i <= 60; i++) {
+    w.feed(unique(i), 4, { discontinuity: i === 5 || i === 20 });
+    const { text, seqs } = await w.list();
+    const gone = [5, 20].filter(n => n < seqs[0]).length;
+    assert.deepEqual([sequence(text), tags(text)], [gone, [5, 20].filter(n => n <= i).length - gone], `after ${i}`);
+  }
+}));
+
+test('a held backlog still keeps only the 12 newest', () => withService(async h => {
+  const w = await windowed(h);
+  for (let i = 1; i <= 20; i++) w.feed(unique(i), 4, { backlog: true });
+  w.feed(unique(21), 4);
+  assert.equal((await w.list()).seqs.length, 13);
+}));
+
+test('bytes repeated within 12 segments are a replay, later ones are new media', () => withService(async h => {
+  const w = await windowed(h);
+  for (let i = 1; i <= 20; i++) w.feed(unique(i), 4);
+  w.feed(unique(9), 4);
+  assert.equal((await w.list()).seqs.at(-1), 20);
+  w.feed(unique(8), 4);
+  assert.equal((await w.list()).seqs.at(-1), 21);
+}));
+
 test('a frozen source repeating the same bytes stays starting with one segment', () => withService(async h => {
   await post(h);
   const s = h.src.opened[0];

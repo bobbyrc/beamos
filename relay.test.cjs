@@ -2,11 +2,30 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { makePlaylist } = require('./relay.cjs');
 
-test('rolling window keeps the last six plain segments', () => {
-  const segments = Array.from({ length: 13 }, (_, i) => ({ seq: i + 1 }));
-  assert.match(makePlaylist(segments, 4.096), /#EXT-X-MEDIA-SEQUENCE:8\n/);
-  segments.push({ seq: 14 });
-  assert.match(makePlaylist(segments, 4.096), /#EXT-X-MEDIA-SEQUENCE:9\n/);
+const list = (durations, first = 1) => durations.map((duration, i) => ({ seq: first + i, duration }));
+const listed = segments => makePlaylist(segments, 4.096).match(/\d+(?=\.ts)/g).map(Number);
+
+test('the playlist lists the newest segments that cover at least 120 seconds', () => {
+  const plain = Array.from({ length: 40 }, (_, i) => ({ seq: i + 1 })); // 30 of the default 4.096 s
+  assert.deepEqual([listed(plain)[0], listed(plain).length], [11, 30]);
+  assert.equal(listed(list(Array(200).fill(1))).length, 120);
+  assert.equal(listed(list(Array(30).fill(10))).length, 12);
+  // From the end: 5 of 2 s, 10 of 6 s and 5 of 10 s make 120 s; the 30 s one before them is not needed.
+  const mixed = [30, ...Array(5).fill(10), ...Array(10).fill(6), ...Array(5).fill(2)];
+  assert.deepEqual([listed(list(mixed))[0], listed(list(mixed)).length], [2, 20]);
+  assert.equal(listed(list([30, 30, ...mixed.slice(2)]))[0], 2, 'a segment that crosses 120 s is listed whole');
+});
+
+test('the playlist lists all there is below 120 seconds, and at least 6 however long they are', () => {
+  assert.deepEqual(listed(list([4, 4, 4])), [1, 2, 3]);
+  assert.equal(listed(list(Array(29).fill(4))).length, 29);
+  assert.deepEqual(listed(list(Array(9).fill(60))), [4, 5, 6, 7, 8, 9]);
+});
+
+test('once segments were dropped, the 6 oldest held are not listed, but 6 always are', () => {
+  assert.deepEqual(listed(list(Array(15).fill(4), 8)), [14, 15, 16, 17, 18, 19, 20, 21, 22]);
+  assert.deepEqual(listed(list(Array(12).fill(4), 8)), [14, 15, 16, 17, 18, 19]);
+  assert.equal(listed(list(Array(8).fill(4), 8)).length, 6);
 });
 
 test('per-segment durations drive EXTINF and TARGETDURATION rounds the max up', () => {

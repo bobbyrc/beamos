@@ -21,7 +21,7 @@ after(async () => {
 });
 
 // Starts the real service on 127.0.0.1 and feeds it fixture media at one second per segment.
-async function startRelay({ garbage = false } = {}) {
+async function startRelay({ garbage = false, prefill = 6 } = {}) {
   const sink = {};
   let idx = -1;
   let feeding = true;
@@ -56,7 +56,7 @@ async function startRelay({ garbage = false } = {}) {
     async start() {
       assert.equal((await api('POST', '/streams')).status, 202);
       await until(() => sink.onSegment, 5000, 'source opened');
-      for (let i = 0; i < 6; i++) feedOne();
+      for (let i = 0; i < prefill; i++) feedOne();
       timer = setInterval(() => { if (feeding) feedOne(); }, 1000);
       await until(async () => (await relay.snapshot()).state === 'ready', 10000, 'ready');
       return relay;
@@ -139,6 +139,25 @@ async function openTv(relay, { url, clock = false, init, touch = false } = {}) {
 const playing = async relay => (await relay.current())?.state === 'playing' && (await relay.current()).position > 0;
 
 describe('relay-tvpage', { concurrency: 5 }, () => {
+  test('0 with a full 120 s window the page starts near the live edge, not at its start', async t => {
+    const relay = await (await startRelay({ prefill: 130 })).start();
+    t.after(() => relay.stop());
+    const text = await (await fetch(relay.base + relay.service.playlistPath())).text();
+    assert.ok(text.match(/\.ts/g).length >= 120);
+    const oldest = Number(text.match(/(\d+)\.ts/)[1]);
+    const tv = await openTv(relay);
+    t.after(() => tv.close());
+    await until(() => playing(relay), 20000, 'playing');
+    const at = await tv.page.evaluate(() => {
+      const v = document.querySelector('video');
+      return { behind: v.seekable.end(0) - v.currentTime, window: v.seekable.end(0) - v.seekable.start(0) };
+    });
+    assert.ok(at.window > 100, `window ${at.window}`);
+    assert.ok(at.behind < 12, `behind ${at.behind}`);
+    const asked = await tv.page.evaluate(() => performance.getEntriesByType('resource').flatMap(e => e.name.match(/(\d+)\.ts$/)?.[1] ?? []).map(Number));
+    assert.ok(asked.length > 0 && Math.min(...asked) > oldest + 100, `oldest listed ${oldest}, asked ${asked}`);
+  });
+
   test('1 starts muted, reports playing, position advances, video decodes, no CSP or page errors', async t => {
     const relay = await (await startRelay()).start();
     t.after(() => relay.stop());
