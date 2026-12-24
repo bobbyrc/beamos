@@ -7,7 +7,9 @@
 #   STREAM_URL      https link a plugin claims, containing the slug cvsmoke; its host must be in STREAM_HOSTS.
 #                   Empty = a core image without plugins. All three are enforced before any podman call.
 #   STREAM_HOSTS    space separated host names pointed at the bystander.
-#   EXPECT_CATALOG  wanted status of GET /catalog with BEAMOS_PUBLIC_HTTPS=1 (default 404).
+#   PLUGIN_GET      path a plugin in the image serves in public mode (default empty: an unknown path must give 404).
+#                   Only [A-Za-z0-9/_.-], starting with /. Default mode must give 404 for it.
+#   PLUGIN_GET_STATUS  wanted status of PLUGIN_GET with BEAMOS_PUBLIC_HTTPS=1 (three digits, default 200).
 #                   With STREAM_URL empty, the image must have no /app/plugins (checked before anything is created).
 set -euo pipefail
 
@@ -25,12 +27,16 @@ VERIFY_NO_CPU_LIMIT=${VERIFY_NO_CPU_LIMIT:-}
 EXPECT_CHROME_VERSION=${EXPECT_CHROME_VERSION:-}
 STREAM_URL=${STREAM_URL:-}
 STREAM_HOSTS=${STREAM_HOSTS:-}
-EXPECT_CATALOG=${EXPECT_CATALOG:-404}
+PLUGIN_GET=${PLUGIN_GET:-}
+PLUGIN_GET_STATUS=${PLUGIN_GET_STATUS:-200}
 
 case "$RUN_ID" in ""|*[!A-Za-z0-9_-]*) echo "RUN_ID must match [A-Za-z0-9_-]+" >&2; exit 2 ;; esac
 for h in $STREAM_HOSTS; do
   case "$h" in *[!a-z0-9.-]*) echo "STREAM_HOSTS word must match [a-z0-9.-]+: $h" >&2; exit 2 ;; esac
 done
+case "$PLUGIN_GET" in ""|/*) ;; *) echo "PLUGIN_GET must be empty or start with /: $PLUGIN_GET" >&2; exit 2 ;; esac
+case "$PLUGIN_GET" in *[!A-Za-z0-9/_.-]*) echo "PLUGIN_GET may contain only A-Za-z0-9/_.-: $PLUGIN_GET" >&2; exit 2 ;; esac
+case "$PLUGIN_GET_STATUS" in [0-9][0-9][0-9]) ;; *) echo "PLUGIN_GET_STATUS must be three digits: $PLUGIN_GET_STATUS" >&2; exit 2 ;; esac
 if [ -n "$STREAM_URL" ]; then
   stream_host=${STREAM_URL#https://}; stream_host=${stream_host%%/*}
   stream_listed=0
@@ -83,7 +89,7 @@ trap cleanup EXIT
 ip_of() { pm inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$1" 2>/dev/null || true; }
 need_ip() { if [ -z "$2" ]; then echo "SETUP FAILED: no IP for $1" >&2; exit 1; fi; }
 
-# An image with a plugin would contact its real sites on the public-mode GET /catalog, so refuse it before anything is created.
+# An image with a plugin would contact its real sites on a public-mode plugin route, so refuse it before anything is created.
 if [ -z "$STREAM_URL" ] && ! pm run --rm --network none --entrypoint sh "$IMAGE" -c 'test ! -e /app/plugins' >/dev/null 2>&1; then
   echo "$IMAGE contains a plugin (or could not be started); run that plugin's own verify/service-smoke.sh instead" >&2
   exit 2
@@ -218,11 +224,14 @@ api_checks() {
   req GET "/$ZEROS/live.m3u8" "" noauth
   expect api-hls-unknown-404 404
 
-  req GET /catalog "" auth
+  # A plugin route: default mode never serves it. Public mode serves PLUGIN_GET; empty means an unknown path, which must give 404.
+  req GET "${PLUGIN_GET:-/hello}" "" auth
   if [ "$mode" = default ]; then
-    expect api-catalog-default-404 404
+    expect api-plugin-get-default-404 404
+  elif [ -n "$PLUGIN_GET" ]; then
+    expect api-plugin-get-public "$PLUGIN_GET_STATUS"
   else
-    expect api-catalog-public "$EXPECT_CATALOG"
+    expect api-plugin-get-public 404
   fi
 }
 

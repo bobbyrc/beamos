@@ -11,7 +11,7 @@ RUN pip install --require-hashes -r requirements.txt
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin beamos
 
 # Podman copies this directory's owner and mode into a new empty named volume on first mount.
-RUN install -d -m 0700 -o 10001 -g 10001 /var/lib/beamos-web
+RUN install -d -m 0700 -o 10001 -g 10001 /var/lib/beamos-web /var/lib/beamos-plugins
 
 COPY beamos_web ./beamos_web
 

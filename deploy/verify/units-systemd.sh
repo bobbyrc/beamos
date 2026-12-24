@@ -26,6 +26,7 @@ secs=$(podman secret ls --format '{{.Name}}') || abort "podman secret ls failed"
 for n in beamos beamos-web; do grep -qxF "$n" <<<"$names" && abort "container $n exists"; done
 grep -qxF beamos-control <<<"$vols" && abort "volume beamos-control exists"
 grep -qxF beamos-web-state <<<"$vols" && abort "volume beamos-web-state exists"
+grep -qxF beamos-plugins <<<"$vols" && abort "volume beamos-plugins exists"
 for n in $SECRETS; do grep -qxF "$n" <<<"$secs" && abort "secret $n exists"; done
 # Everything below is created by this run; cleanup removes only what was recorded here.
 OWN_PATHS=(); OWN_SECRETS=(); OWN_RUNTIME=0; UNITS_WRITTEN=0
@@ -39,6 +40,7 @@ cleanup(){
     systemctl --user reset-failed $UNITS 2>/dev/null
     podman rm -f beamos beamos-web >/dev/null 2>&1
     podman volume rm beamos-control beamos-web-state >/dev/null 2>&1
+    podman volume rm beamos-plugins >/dev/null 2>&1
   fi
   for s in "${OWN_SECRETS[@]}"; do podman secret rm "$s" >/dev/null 2>&1; done
 }
@@ -117,6 +119,28 @@ class C(http.client.HTTPConnection):
         self.sock=socket.socket(socket.AF_UNIX); self.sock.connect('/run/beamos/api.sock')
 c=C('x'); c.request('GET','/streams/current',headers={'Authorization':'Bearer '+open('/run/secrets/beamos-token').read().strip()}); r=c.getresponse(); print(r.status, r.read().decode())")
 case "$code" in '200 '*idle*) ok web-socket-auth;; *) bad web-socket-auth "$code";; esac
+# plugins-perms: the image's plugin directory (700, uid and gid 10001) as the web container sees it.
+got=$(podman exec beamos-web stat -c '%a %u %g' /var/lib/beamos-plugins 2>&1); [ "$got" = "700 10001 10001" ] && ok plugins-perms || bad plugins-perms "$got"
+# relay-plugins-ro: the relay mounts the store read-only, so a write fails with EROFS rather than a permission error.
+ro=$(podman exec --user 10001:10001 beamos touch /var/lib/beamos-plugins/x 2>&1); ro_rc=$?
+case "$ro" in *"Read-only file system"*) [ "$ro_rc" != 0 ] && ok relay-plugins-ro || bad relay-plugins-ro "$ro" ;; *) bad relay-plugins-ro "exit $ro_rc: $ro" ;; esac
+# plugins-reload: the web container installs a synthetic hello plugin, the relay reloads and serves it, then it is removed and reloaded.
+HELLO_JS="module.exports = { apiVersion: 1, create: () => ({ routes: [{ method: 'GET', path: '/hello', handler: () => ({ json: { hello: 1 } }) }] }) };"
+PLUG_PY='import http.client,os,shutil,socket,sys
+class C(http.client.HTTPConnection):
+    def connect(self):
+        self.sock=socket.socket(socket.AF_UNIX); self.sock.connect("/run/beamos/api.sock")
+def call(m,p):
+    c=C("x"); c.request(m,p,headers={"Authorization":"Bearer "+open("/run/secrets/beamos-token").read().strip()}); r=c.getresponse(); return r.status, r.read().decode()
+d="/var/lib/beamos-plugins/installed/hello"
+os.makedirs(d,exist_ok=True)
+open(d+"/relay.cjs","w").write(sys.argv[1])
+rs,rb=call("POST","/plugins/reload"); g1=call("GET","/hello")[0]
+shutil.rmtree(d)
+rs2,rb2=call("POST","/plugins/reload"); g2=call("GET","/hello")[0]
+print(rs, "\"name\":\"hello\"" in rb, g1, rs2, "\"hello\"" in rb2, g2)'
+plug=$(podman exec beamos-web python -c "$PLUG_PY" "$HELLO_JS" 2>&1)
+case "$plug" in "200 True 200 200 False 404") ok plugins-reload ;; *) bad plugins-reload "$plug" ;; esac
 # 2 API key drop-in
 mksecret beamos-api-keys $T/keys1
 mkdir -p $U/beamos-web.service.d

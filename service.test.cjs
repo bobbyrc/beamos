@@ -1110,7 +1110,7 @@ test('no start_failed line without a browser capture, on stop, or after ready', 
   }, { openSource: arg => src.openSource(arg).then(rec => Object.assign(rec, { diag: arg.diag })) });
 });
 
-test('a catalog choice logs its provider, eventName and server on both lines, cut and cleaned', async () => {
+test("a plugin's choice logs its provider, eventName and server on both lines, cut and cleaned", async () => {
   const source = { kind: 'public', url: 'https://ok.example/c', provider: 'Example TV', event: `A\u0007 to\u2028 B ${'x'.repeat(100)}`, server: 'HD https://cdn.example/k' };
   const logged = { provider: 'Example TV', eventName: `A to B ${'x'.repeat(73)}`, server: 'HD ' };
   await withService(async h => {
@@ -1231,10 +1231,27 @@ test('plugin routes: auth, GET json, RegExp match, Buffer body, 405 with allow, 
   }, { plugins });
 });
 
-test('with no plugins the catalog paths are plain 404s', () => withService(async h => {
-  assert.equal((await h.api('GET', '/catalog')).status, 404);
-  assert.equal((await h.api('POST', '/catalog/refresh', { json: {} })).status, 404);
+test('with no plugins an unknown path is a plain 404', () => withService(async h => {
+  assert.equal((await h.api('GET', '/hello')).status, 404);
+  assert.equal((await h.api('POST', '/hello/refresh', { json: {} })).status, 404);
 }));
+
+test('reload replaces the installed set: a new plugin answers, a removed one is 404', () => {
+  let installed = [];
+  const hello = { name: 'hello', instance: { routes: [{ method: 'GET', path: '/hello', handler: () => ({ json: { hi: 1 } }) }] } };
+  return withService(async h => {
+    let r = await h.api('GET', '/plugins');
+    assert.deepEqual(r.body, { plugins: [] });
+    installed = [hello];
+    r = await h.api('POST', '/plugins/reload');
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, { plugins: [{ name: 'hello', source: 'installed', loaded: true, error: null }] });
+    assert.deepEqual((await h.api('GET', '/hello')).body, { hi: 1 });
+    installed = [];
+    assert.equal((await h.api('POST', '/plugins/reload')).status, 200);
+    assert.equal((await h.api('GET', '/hello')).status, 404);
+  }, { loadInstalled: () => installed.map(p => ({ ...p })) });
+});
 
 test('close() closes plugin instances, and a plugin close that throws does not stop the others', async () => {
   const closed = [];

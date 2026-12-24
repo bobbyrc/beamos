@@ -1,4 +1,4 @@
-# Opt-in amd64 variant of the relay image that runs Google Chrome stable instead of Playwright's bundled Chromium.
+# Opt-in amd64 variant of the relay image that runs Google Chrome stable instead of Playwright's bundled Chromium, plus Playwright's Firefox.
 # Layers on an already built relay image; the default Containerfile and its Chromium (including ARM) are unchanged.
 #   podman build --platform linux/amd64 -f Containerfile.chrome --build-arg BASE_IMAGE=localhost/beamos:<tag> -t localhost/beamos:<tag>-chrome .
 ARG BASE_IMAGE=localhost/beamos:latest
@@ -32,3 +32,7 @@ RUN test "$(dpkg --print-architecture)" = amd64 \
 
 # Read by relay-browser.cjs and the verify probe: Playwright's "chrome" channel launches /opt/google/chrome/chrome.
 ENV BEAMOS_BROWSER_CHANNEL=chrome
+
+# A second browser for plugins, which cannot install programs themselves; a plugin finds Firefox by checking that core.playwright().firefox.executablePath() exists.
+RUN npx playwright install --with-deps firefox && npm cache clean --force && rm -rf /var/lib/apt/lists/* /tmp/* && chmod -R a+rX,go-w /opt/ms-playwright \
+ && node -e 'if (!require("fs").existsSync(require("playwright").firefox.executablePath())) process.exit(1)'
