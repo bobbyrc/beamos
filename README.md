@@ -73,7 +73,7 @@ The published images run under Docker Compose. You need a Linux host with Docker
 2. Edit `.env`:
    - `BEAMOS_LAN_IP` is this host's own fixed LAN IPv4 address. The TVs fetch the video from `http://<that address>:18763`, so do not use `127.0.0.1` or a container address.
    - `BEAMOS_WEB_ORIGIN` is the `https://` address you will open in the browser. Your own TLS proxy on this host serves it and forwards to `http://127.0.0.1:18764`. Sign-in needs HTTPS.
-   - `BEAMOS_VERSION` is `latest` for the newest release, or `edge` for the newest `main`. Use `edge` if there is no release yet.
+   - `BEAMOS_VERSION` is `latest` for the last published release, or `edge` for the newest `main`. Use `edge` if there is no release yet.
 
 3. Run the setup once:
 

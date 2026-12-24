@@ -4,7 +4,7 @@
 
 This directory packages two containers as rootless Podman containers on a Linux host. Each runs under its own systemd user unit. No root daemon is involved after setup. Docker Compose is section 13.
 
-The images are published as `ghcr.io/bobbyrc/beamos` and `ghcr.io/bobbyrc/beamos-web`, for linux/amd64 and linux/arm64. Each version has the same tags from the same commit: `X.Y.Z` for a release, `latest` for the newest release and `edge` for the newest `main`. The units run them under the local names `localhost/beamos` and `localhost/beamos-web`, which section 4 sets up. You can build them from this repo instead.
+The images are published as `ghcr.io/bobbyrc/beamos` and `ghcr.io/bobbyrc/beamos-web`, for linux/amd64 and linux/arm64. Each version has the same tags from the same commit: `X.Y.Z` for a release, `latest` for the last published release (a patch to an older version moves it too) and `edge` for the newest `main`. The units run them under the local names `localhost/beamos` and `localhost/beamos-web`, which section 4 sets up. You can build them from this repo instead.
 
 - **Relay** (`beamos.service`, image `localhost/beamos:latest`): the Beamos HLS relay (`service.cjs`). It listens on port 18763. It is published as `ghcr.io/bobbyrc/beamos`, or built from this repo's `Containerfile`.
 - **Web controller** (`beamos-web.service`, image `localhost/beamos-web:latest`): the web controller. It is published as `ghcr.io/bobbyrc/beamos-web`, or built from this repo's `web/` directory, which has its own Containerfile. It listens on port 18764, published only on `127.0.0.1`. A private TLS proxy that you already run fronts it. The proxy is a prerequisite and is not configured here. Do not change what already listens on port 443, or the proxy configuration.
@@ -203,6 +203,8 @@ Update the relay:
    ```
 
 Update the web controller the same way, with `localhost/beamos-web`. Keep `localhost/beamos-web:previous` as the rollback target. Restarting the web controller signs browser sessions out. When updating both, update the relay first and web controller second while idle, then smoke-check the pair. Roll back the web image first, then the relay image, if the pair fails verification.
+
+From the first published version on, a relay with `BEAMOS_ALLOWED_CLIENTS` unset also refuses connections that arrive from its own address, the one in `BEAMOS_BASE_URL`. If a program on the relay host itself, such as Home Assistant, can no longer reach it after the update, list that address and every TV in `BEAMOS_ALLOWED_CLIENTS`.
 
 Running the update twice overwrites `:previous`, so roll back before updating again if the current image is bad.
 
@@ -538,7 +540,7 @@ The host-local refusal through a published port in the unset mode is therefore n
 - Base images are pinned by tag, not by digest.
 - The unset-mode published-port check (`published-private-denied-local`, with `PUBLISHED_NETWORK` set) has not run on a production host. Until it passes there, the refusal of host-local connections through a published port in unset mode is unverified.
 - The first-mount ownership of `beamos-plugins` (0700, uid 10001) was tested on Podman 6.1.4 only, not on Podman 3.4. After the first start, check it with `podman exec beamos stat -c '%a %u %g' /var/lib/beamos-plugins`, which must print `700 10001 10001`.
-- The Chrome image with Firefox is not yet built on amd64. Its Firefox step ran on arm64, layered on the default image, where Firefox started as uid 10001.
+- The Chrome image is built on amd64 in CI, where `verify.sh` starts Chrome in its sandbox. Its Firefox has only been started on arm64, as uid 10001.
 - Chromecast playback without the cross-origin header (`access-control-allow-origin: *`) was never tried, so it is not known whether the Chromecast needs that header.
 
 ## 12. Moving from Castaway
@@ -602,6 +604,7 @@ Docker Compose runs the same two published images, with the same protections whe
 - **Network.** The relay is on Docker's default bridge, because on its own networks Docker answers DNS on loopback, which the firewall blocks. So with `BEAMOS_ALLOWED_CLIENTS` unset, other containers on the default bridge can open a connection to port 18763. Set the list if you run containers there that you do not trust. Containers on other networks and programs on the host are refused, as on Podman. If a program on the host itself, such as Home Assistant, must call the relay, list `BEAMOS_LAN_IP` and every TV in `BEAMOS_ALLOWED_CLIENTS`.
 - **Ports.** Docker opens published ports past `ufw` and `firewalld`. Engine 28 or newer is required: older versions let neighbours on the LAN reach ports published on `127.0.0.1`.
 - **Client addresses.** Docker Desktop and rootless Docker's default port forwarder hide client addresses: every TV arrives as the gateway and is dropped. Use Docker Engine on Linux.
+- **Logs.** Podman's units log to the journal, which limits its own size. Docker's default log driver never rotates. To limit it, set `log-opts` (`max-size`, `max-file`) in Docker's `daemon.json`, above all if you use `BEAMOS_HLS_LOG`.
 
 ### Optional: noexec for the plugin store
 
