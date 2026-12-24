@@ -6,6 +6,8 @@
 # Docker (Linux, passwordless sudo):  ENGINE=docker VERSION=<tag> bash deploy/verify/compose-smoke.sh
 # Podman (Mac):                       ENGINE=podman VERSION=<tag> LAN_CLIENT=0 bash deploy/verify/compose-smoke.sh
 set -euo pipefail
+# Inherited values would win over the test's own .env.
+unset COMPOSE_FILE COMPOSE_PROFILES ${!BEAMOS_@}
 
 ENGINE=${ENGINE:-docker}
 VERSION=${VERSION:-}
@@ -57,6 +59,11 @@ command -v "$ENGINE" >/dev/null 2>&1 || die "$ENGINE is not installed"
 "$ENGINE" compose version >/dev/null 2>&1 || die "$ENGINE compose is not available"
 for img in "$RELAY_IMG" "$WEB_IMG"; do
   "$ENGINE" image inspect "$img" >/dev/null 2>&1 || die "$img is not local; this script never pulls or builds images"
+done
+# cleanup removes this project's volumes, so a project that already exists must never be reused.
+for kind in "ps -a" "volume ls"; do
+  # shellcheck disable=SC2086
+  [ -z "$("$ENGINE" $kind -q --filter "label=com.docker.compose.project=$RUN_ID")" ] || die "a compose project named $RUN_ID already exists"
 done
 if (exec 3<>/dev/tcp/127.0.0.1/18764) 2>/dev/null; then
   die "127.0.0.1:18764 is already answering; stop that listener first"
@@ -371,12 +378,14 @@ if [ "$rc" = 0 ]; then pass egress-probe; else fail egress-probe "probe exit $rc
 # Step 10: the live relay firewall: default drop in both chains, and the input drop names the host's address.
 GW=$("$ENGINE" exec "$R" ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1)}' | head -n 1 || true)
 nft_in=$("$ENGINE" exec --user 0:0 "$R" nft list chain inet beamos input 2>&1 || true)
+nft_drop=$(printf '%s' "$nft_in" | tr '\n\t' '  ' | grep -oE 'ip saddr \{[^}]*\} drop' || true)
+nft_drop=$(printf '%s' "$nft_drop" | tr ',' ' ')
 nft_out=$("$ENGINE" exec --user 0:0 "$R" nft list chain inet beamos output 2>&1 || true)
 case "$nft_in" in *"policy drop"*) in_policy=1 ;; *) in_policy=0 ;; esac
 case "$nft_out" in *"policy drop"*) out_policy=1 ;; *) out_policy=0 ;; esac
 if [ "$in_policy" = 1 ] && [ "$out_policy" = 1 ]; then pass relay-firewall-policy-drop; else fail relay-firewall-policy-drop "input $in_policy, output $out_policy"; fi
-case "$nft_in" in *"$LAN_IP"*) lan_named=1 ;; *) lan_named=0 ;; esac
-case "$nft_in" in *"$GW"*) gw_named=1 ;; *) gw_named=0 ;; esac
+case "$nft_drop" in *" $LAN_IP "*) lan_named=1 ;; *) lan_named=0 ;; esac
+case "$nft_drop" in *" $GW "*) gw_named=1 ;; *) gw_named=0 ;; esac
 if [ -n "$GW" ] && [ "$lan_named" = 1 ] && [ "$gw_named" = 1 ]; then
   pass relay-firewall-input-drop
 else

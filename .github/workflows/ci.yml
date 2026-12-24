@@ -185,7 +185,7 @@ jobs:
           sudo podman load -i images/beamos.tar
           sudo podman build -f Containerfile.chrome --build-arg BASE_IMAGE=ghcr.io/bobbyrc/beamos:ci -t localhost/beamos:ci-chrome .
       - run: |
-          version=$(sed -n 's/.*Google Chrome \([0-9.]*\).*/\1/p' Containerfile.chrome)
+          version=$(sed -n 's/.*Google Chrome \([0-9][0-9.]*\).*/\1/p' Containerfile.chrome)
           EXPECT_CHROME_VERSION="$version" bash deploy/verify/verify.sh
         env:
           PODMAN: sudo podman
@@ -212,6 +212,10 @@ jobs:
     # No status function: the implicit success() still applies, so a failed job blocks publishing.
     if: github.event_name == 'push'
     needs: [relay-tests, page-tests, web-tests, build, compose, podman, manifest]
+    # One release at a time, so that latest never mixes two versions. A running publish is never cancelled.
+    concurrency:
+      group: publish-${{ github.ref_type }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

@@ -143,7 +143,9 @@ async function browserChecks(allowRaw) {
     if (allowUrl !== 'skip' && allowRaw !== 'skip') {
       const page = await browser.newPage();
       try {
-        const r = await page.goto(allowUrl, { timeout: 10000 });
+        const visit = () => page.goto(allowUrl, { timeout: 10000 });
+        // A new container's interface may still be settling; only that one error is retried, and only for an allowed URL.
+        const r = await visit().catch(e => { if (!/ERR_NETWORK_CHANGED/.test(e.message)) throw e; return visit(); });
         const status = r ? r.status() : 'no response';
         report(`browser-allow ${allowUrl}`, 'allow', r && r.status() < 400, status);
       } catch (e) {
