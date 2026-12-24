@@ -72,6 +72,7 @@
     linkCastLabel: byId("link-cast-label"),
     linkReason: byId("link-reason"),
     linkError: byId("link-error"),
+    watchSources: byId("watch-sources"),
     watchTabs: byId("watch-tabs"),
     tabLink: byId("tab-link"),
     watchPanels: byId("watch-panels")
@@ -321,7 +322,7 @@
     el.watchPanels.appendChild(panel);
     tabs.push({ id: source.id, hash: hash, link: link, panel: panel, readyHint: typeof source.readyHint === "string" ? source.readyHint : "" });
     el.watchView.classList.add("has-sources");
-    el.watchTabs.hidden = false;
+    el.watchSources.hidden = false;
   };
 
   // ---- views and routing ----
