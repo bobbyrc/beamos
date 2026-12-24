@@ -418,7 +418,7 @@
     el.linkCastLabel.textContent = tv ? "Cast to " + tv.name : "Cast";
   }
 
-  // One entry per TV kind, registered by static/devices/<kind>.js (see DEVICES.md). The first is the fallback.
+  // One entry per TV kind, registered by static/devices/<kind>.js (see DEVICES.md).
   BW.devices = [];
   BW.registerDevice = function (device) { BW.devices.push(device); };
   BW.device = function (kind) {
@@ -428,7 +428,10 @@
     var device = BW.device(tv.kind);
     return device ? device.label : "TV";
   };
-  BW.kindIcon = function (tv) { return (BW.device(tv.kind) || BW.devices[0]).icon; };
+  BW.kindIcon = function (tv) {
+    var device = BW.device(tv.kind);
+    return device ? device.icon : "tv";
+  };
   // People look for a TV by its name ("the bedroom one"), so lists are by name, not by kind.
   BW.byName = function (list) {
     return list.slice().sort(function (a, b) {

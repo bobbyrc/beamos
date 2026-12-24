@@ -93,7 +93,8 @@ BW.registerDevice({ kind, label, icon, playing, setup })
   Without `resume`, the kind is added, not paired (Chromecast is added by address).
 - `ui.pinPanel({ title, steps, hostHelp, note, body, unreachable })` builds the PIN panel that Apple TV and Roku share.
 
-Panel markup and icon symbols stay in `index.html`. The first registered device is the fallback for an unknown kind.
+Panel markup and icon symbols stay in `index.html`. An unknown kind shows the
+plain TV symbol `i-tv` and the `playing` sentence of the first registered device.
 
 Plugins cannot add a TV kind. There is no plugin hook for TV kinds.
 

@@ -21,7 +21,7 @@ after(async () => {
 });
 
 // One plugin script at /plugins/demo/demo.js. Its body may call window.BW.registerSource.
-function serve(plugin) {
+function serve(plugin, tvs = [{ id: 'a', name: 'Den', kind: 'appletv' }]) {
   return async route => {
     const p = new URL(route.request().url()).pathname;
     const json = (status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -40,7 +40,7 @@ function serve(plugin) {
       if (plugin.delayMs) await sleep(plugin.delayMs);
       return route.fulfill({ status: 200, contentType: 'application/javascript', body: plugin.script });
     }
-    if (p === '/api/session') return json(200, { authenticated: true, csrfToken: 'x', tvs: [{ id: 'a', name: 'Den', kind: 'appletv' }], canSave: false });
+    if (p === '/api/session') return json(200, { authenticated: true, csrfToken: 'x', tvs, canSave: false });
     if (p === '/api/status') return json(200, { cast: { phase: 'idle' }, relay: { reachable: true, state: 'idle', streamId: null, error: null } });
     return json(404, { error: 'not_found' });
   };
@@ -48,14 +48,14 @@ function serve(plugin) {
 
 // Opens the page at the given width and address and waits until it has signed in and shows Ready.
 // init runs in the page before its own scripts; saved is the last tab stored by an earlier visit.
-async function open({ plugin = null, width = 1280, hash = '', init, saved } = {}) {
+async function open({ plugin = null, tvs, width = 1280, hash = '', init, saved } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 900 } });
   const page = await context.newPage();
   if (init) await page.addInitScript(init);
   if (saved !== undefined) {
     await page.addInitScript(id => { if (!localStorage.length) localStorage.setItem('beamos.watchTab', id); }, saved);
   }
-  await page.route('http://beamos.test/**', serve(plugin));
+  await page.route('http://beamos.test/**', serve(plugin, tvs));
   await page.goto('http://beamos.test/' + hash);
   await page.waitForFunction(() => document.getElementById('status-title')?.textContent === 'Ready');
   return { page, context };
@@ -455,6 +455,32 @@ describe('device files', () => {
       assert.equal(d.setup, 'function', d.kind);
       assert.equal(d.symbol, true, d.kind);
     }
+  }));
+
+  const kinds = { appletv: 'Apple TV', chromecast: 'Chromecast', firetv: 'Fire TV', roku: 'Roku', other: 'TV' };
+  const tvs = Object.keys(kinds).map(kind => ({ id: kind, name: 'My ' + kind, kind }));
+
+  test('each kind shows its own icon beside its words, and an unknown kind shows the plain TV', () => withPage({ tvs }, async page => {
+    for (const [kind, words] of Object.entries(kinds)) {
+      const icon = '#i-' + (kind === 'other' ? 'tv' : kind);
+      await page.locator('#tv-target-button').click();
+      const option = page.locator(`#picker-list [data-id="${kind}"]`);
+      assert.equal(await option.locator('.tv-kind-icon use').getAttribute('href'), icon, kind);
+      assert.equal(await option.locator('.tv-kind-icon').getAttribute('aria-hidden'), 'true', kind);
+      assert.equal((await option.locator('.tv-kind').textContent()).split(' \u00b7 ')[0], words);
+      await option.click();
+      assert.equal(await page.locator('#tv-target-icon').getAttribute('href'), icon, kind);
+      assert.equal(await page.locator('#tv-target-kind').textContent(), words);
+    }
+    assert.deepEqual(await page.locator('.kind-option .tv-kind-icon use').evaluateAll(uses => uses.map(u => u.getAttribute('href'))),
+      ['#i-appletv', '#i-chromecast', '#i-firetv', '#i-roku']);
+  }));
+
+  test('every kind icon is as wide as the others, so the names line up', () => withPage({ tvs }, async page => {
+    await page.locator('#tv-target-button').click();
+    const lefts = await page.locator('.picker-option-name').evaluateAll(names => names.map(n => n.getBoundingClientRect().left));
+    assert.equal(lefts.length, tvs.length);
+    assert.equal(new Set(lefts).size, 1, lefts.join(', '));
   }));
 });
 
