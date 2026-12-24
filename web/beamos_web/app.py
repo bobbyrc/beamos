@@ -32,7 +32,7 @@ COOKIE = "__Host-beamos"
 STATIC = Path(__file__).parent / "static"
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-    "img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    "img-src 'self'; font-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 )
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
@@ -213,6 +213,13 @@ class RelayStatus:
 def _asset(data: bytes, content_type: str) -> Callable[[web.Request], Any]:
     async def handler(request: web.Request) -> web.Response:
         return web.Response(body=data, content_type=content_type, charset="utf-8")
+
+    return handler
+
+
+def _raw_asset(data: bytes, content_type: str) -> Callable[[web.Request], Any]:
+    async def handler(request: web.Request) -> web.Response:
+        return web.Response(body=data, content_type=content_type)
 
     return handler
 
@@ -987,6 +994,9 @@ def create_app(
 
     index = add_tags((STATIC / "index.html").read_text(encoding="utf-8"), plugins).encode("utf-8")
     app.router.add_get("/", _asset(index, "text/html"))
+    app.router.add_get("/favicon.ico", _raw_asset((STATIC / "favicon.ico").read_bytes(), "image/x-icon"))
+    app.router.add_get("/static/manifest.webmanifest",
+                       _raw_asset((STATIC / "manifest.webmanifest").read_bytes(), "application/manifest+json"))
     app.router.add_get("/static/{name}", static_file)
     app.router.add_get("/static/devices/{name}", device_file)
     app.router.add_get("/plugins/{plugin}/{name}", plugin_file)

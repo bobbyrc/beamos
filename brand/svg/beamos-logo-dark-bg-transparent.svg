@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <g transform="translate(24, -18) scale(0.86)">
+
+  <path d="M 294.45 124.00 A 64.00 64.00 0 1 0 294.45 152.00 L 262.98 152.00 A 34.00 34.00 0 1 1 262.98 124.00 Z" fill="#1A7880" />
+  <circle cx="232" cy="138" r="18" fill="#F03243" />
+  <rect x="232" y="132" width="196" height="12" rx="6" fill="#F03243" />
+  <path d="M 186.00 197.24 A 75.00 75.00 0 0 0 278.00 197.24 L 286.00 244.00 L 178.00 244.00 Z" fill="#E39F03" />
+  <path d="M 176 258 L 288 258 L 316 428 L 148 428 Z" fill="#1A7880" />
+
+  </g>
+  <text x="256" y="446" text-anchor="middle" font-family="Montserrat, Inter, 'Helvetica Neue', Arial, sans-serif" font-weight="800" font-size="68" letter-spacing="8" fill="#FFFFFF">BEAMOS</text>
+</svg>

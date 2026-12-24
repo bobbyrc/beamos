@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Beamos</title>
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0e15">
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="preload" href="/static/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/montserrat.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/app.js" defer></script>
   <script src="/static/devices/appletv.js" defer></script>
@@ -74,7 +81,7 @@
 
   <div id="login-view" class="login" hidden>
     <main class="login-card">
-      <h1 class="app-name">Beamos</h1>
+      <h1 class="app-name app-name-large"><img class="app-icon" src="/static/beamos-icon-top.svg" alt="" width="44" height="44"><span class="wordmark">Beamos</span></h1>
       <form id="login-form" class="stack" novalidate>
         <div class="field">
           <label class="field-label" for="password">Password</label>
@@ -89,7 +96,7 @@
   <div id="app-view" hidden>
     <header class="app-header">
       <div class="app-header-inner">
-        <span class="app-name">Beamos</span>
+        <span class="app-name"><img class="app-icon" src="/static/beamos-icon-top.svg" alt="" width="36" height="36"><span class="wordmark">Beamos</span></span>
         <nav class="app-nav" aria-label="Views">
           <a id="nav-watch" class="nav-link" href="#/">Watch</a>
           <a id="nav-settings" class="nav-link" href="#/settings">Settings</a>

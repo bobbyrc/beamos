@@ -52,10 +52,10 @@ give working Back, bookmarks and deep links for free with no server change.
 bottom of the phone screen (two destinations do not justify permanent chrome that covers the
 list).
 
-**Header**, on every view: `Beamos` on the left, then two links, `Watch` and `Settings`, as a
+**Header**, on every view: the compact icon and the name in the wordmark style on the left, then two links, `Watch` and `Settings`, as a
 small text navigation with the current one marked (`aria-current="page"`, bold text and a 2 px
 underline). Sign out lives in Settings: it is rare, and keeping it out of the header leaves room
-on a 320 px screen.
+on a 320 px screen. The compact icon is used here because the brand guidelines require it below 48 px.
 
 **Source.** A plugin can register a *source*: a second way to choose what to cast, with its own
 main part and side part on Watch. Without a source the page is the stream-link form alone. The
@@ -419,7 +419,7 @@ Signing out (or the session expiring) clears everything the page holds: the stre
 carry a token), the pairing fields, password fields, any plugin state, timers, and the next sign-in
 starts on Watch.
 
-A centred card on the plain background: `Beamos`, `Password` field, `Sign in`. Errors under
+A centred card on the plain background: the compact icon and the name, larger than in the header (see Type), `Password` field, `Sign in`. Errors under
 the field: `Wrong password.`, `Too many attempts. Try again in 5 min.`
 
 ## Accessibility
@@ -448,53 +448,53 @@ CSS custom properties in `app.css`, light by default and dark through `prefers-c
 
 ### Colour
 
-Neutrals do almost all the work; one blue accent marks the primary action, the chosen TV ring
+Neutrals do almost all the work; one teal accent marks the primary action, the chosen TV ring
 and focus; status colours only mean status.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `--bg` | `#f5f6f8` | `#101216` | Page |
-| `--surface` | `#ffffff` | `#191c21` | Cards, rows |
-| `--sunken` | `#eceef2` | `#0b0d10` | Inputs' track, segmented control track |
+| `--bg` | `#f5f6f8` | `#0b0e15` | Page |
+| `--surface` | `#ffffff` | `#151a24` | Cards, rows |
+| `--sunken` | `#eceef2` | `#06080d` | Inputs' track, segmented control track |
 | `--text` | `#16191d` | `#eceef1` | Body text |
 | `--text-2` | `#535b66` | `#a3abb6` | Secondary text |
-| `--line` | `#dde1e6` | `#2c3139` | Dividers (decorative) |
+| `--line` | `#dde1e6` | `#2a313d` | Dividers (decorative) |
 | `--line-strong` | `#868e99` | `#6c7480` | Input and control borders (3:1) |
-| `--accent` | `#1f56d0` | `#7aa2ff` | Primary button, focus, chosen ring |
-| `--on-accent` | `#ffffff` | `#0b1530` | Text on the primary button |
+| `--accent` | `#1a7880` | `#53bdc6` | Primary button, focus, chosen ring |
+| `--on-accent` | `#ffffff` | `#04191c` | Text on the primary button |
 | `--success` | `#17793a` | `#4fcf7f` | Playing |
 | `--warning` | `#8f5300` | `#f0b348` | Stale, stream elsewhere, move failed |
 | `--danger` | `#bf1f2b` | `#ff7a7a` | Failed, offline, unavailable, destructive text |
 
-*Why these:* dark mode uses dark grey, not black, with raised surfaces lighter than the page,
-so layers read without shadows. The dark accent is lighter so it keeps contrast, and the text on
-it turns dark. *Rejected:* a brand colour per source (colour would then mean "source", competing with
-status), red for primary buttons (red means danger here).
+*Why these:* the accent is Monolith Teal, the brand's primary colour (`brand/BRAND_GUIDELINES.md`). On the dark page and cards that exact teal has a contrast of only 3.7 and 3.4, so dark mode uses a lighter teal of the same hue; the logo keeps the exact brand colours in both modes. The dark page is Deep Navy, the brand background, with raised surfaces lighter than the page, so layers read without shadows. The text on the dark accent is dark. Teal is near the green for `Playing`, so a state is always told by its icon and words too, never by colour alone. *Rejected:* Laser Red and Sentinel Gold in the page. Red already means an error here and gold is close to the warning colour, so both stay inside the logo. Also rejected: the exact brand teal in dark mode (too little contrast), a brand colour per source (colour would then mean "source", competing with status), and red for primary buttons (red means danger here).
 
 Measured contrast (WCAG ratio, 4.5 needed for text, 3 for control borders):
 
 | Pair | Light | Dark |
 |---|---|---|
-| text on surface | 17.6 | 14.7 |
-| text-2 on surface / on bg | 6.9 / 6.4 | 7.4 / 8.1 |
-| accent on surface | 6.4 | 6.9 |
-| on-accent on accent | 6.4 | 7.3 |
-| success on surface | 5.5 | 8.6 |
-| warning on surface | 6.2 | 9.2 |
-| danger on surface | 6.1 | 6.8 |
+| text on surface | 17.6 | 14.9 |
+| text-2 on surface / on bg | 6.8 / 6.3 | 7.5 / 8.3 |
+| text-2 on sunken | 5.9 | 8.6 |
+| accent on surface | 5.2 | 7.8 |
+| accent on bg | 4.8 | 8.7 |
+| on-accent on accent | 5.2 | 8.1 |
+| on-accent-danger on danger | 6.0 | 7.5 |
+| success on surface | 5.4 | 8.7 |
+| warning on surface | 6.1 | 9.3 |
+| danger on surface | 6.0 | 6.9 |
+| danger on bg | 5.6 | 7.6 |
 | line-strong on surface (borders) | 3.3 | 3.6 |
-| text on accent-soft (current TV in the picker) | 15.0 | 12.3 |
-| text-2 on accent-soft (its kind line) | 5.9 | 6.1 |
-| accent on accent-soft (its check mark) | 5.4 | 5.7 |
-| line-strong on bg (kind choice borders inside the add panel) | 3.1 | 4.0 |
+| text on accent-soft (current TV in the picker) | 15.5 | 11.4 |
+| text-2 on accent-soft (its kind line) | 6.0 | 5.7 |
+| accent on accent-soft (its check mark) | 4.5 | 6.0 |
+| line-strong on bg (kind choice borders inside the add panel) | 3.0 | 4.0 |
 
 Colour tokens for a plugin's own parts are listed in
 that plugin's README.
 
 ### Type
 
-The system font stack (`system-ui`): fast, native, no font files to fetch (the security policy
-also forbids external fonts). Two weights, 400 and 600.
+Montserrat for headings and the name, Inter for everything else, as the brand guidelines ask. Both are served by Beamos itself as woff2 subsets (Latin, about 58 KB together), with their licence files beside them: the page makes no request to a font service, and the security policy allows fonts from its own origin only. Characters outside the subset fall back to the system font. Inter is used in two weights, 400 and 600; Montserrat in 700 for headings and 800 for the name, which is set in capitals with wide spacing. *Rejected:* the system font stack: fast, but it does not carry the brand.
 
 | Token | Size / line height | Use |
 |---|---|---|
@@ -502,7 +502,9 @@ also forbids external fonts). Two weights, 400 and 600.
 | `--t-meta` | 14 / 20 px | Secondary text, help, errors |
 | `--t-body` | 16 / 24 px | Body, inputs (16 px stops iOS zooming into fields) |
 | `--t-title` | 18 / 24 px | Status title, section headings |
-| `--t-h1` | 20 / 28 px | App name |
+| `--t-h1` | 20 / 28 px | Page title |
+| `--t-mark` | 18 / 24 px | App name in the header (Montserrat 800) |
+| `--t-mark-lg` | 24 / 32 px | App name on the sign-in card (Montserrat 800) |
 
 Times use tabular figures so digits line up.
 

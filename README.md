@@ -1,4 +1,9 @@
-# Beamos
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/derived/beamos-logo-dark-bg-transparent.svg">
+    <img src="brand/derived/beamos-logo-light-bg.svg" alt="Beamos" width="280" height="280">
+  </picture>
+</h1>
 
 Beamos is a self-hosted relay and web page that play a live web stream on the TV you choose. The relay turns the stream into one HLS playlist on your own network. The web page lets you choose the TV, starts the playlist on it and controls the cast.
 
@@ -23,7 +28,7 @@ It does not bypass DRM, logins or paywalls.
 | Chromecast and Google TV | Google's Default Media Receiver | By address or search, no pairing |
 | Fire TV | Its Silk browser, from a small player page the relay serves | ADB Debugging on, approved on the TV, no PIN |
 
-The Apple TV, Fire TV and Roku are partly checked on real devices. The Chromecast is covered by offline tests only. See the [known gaps](web/README.md#known-gaps) for what has and has not been checked.
+The Apple TV and Fire TV are partly checked on real devices. For the Roku, some behaviour of a real one was measured, but Beamos itself has only cast to a simulated Roku: a full cast from this code to a real one has not been run. The Chromecast is covered by offline tests only. See the [known gaps](web/README.md#known-gaps) for what has and has not been checked.
 
 ## How it fits together
 
@@ -116,5 +121,6 @@ node --test web/tests/page.test.cjs
 | [web/DEVICES.md](web/DEVICES.md) | How a TV kind is found, paired and played, and what a new kind needs |
 | [web/SPEC.md](web/SPEC.md) | Web controller specification: cast phases, rules and error codes |
 | [web/DESIGN.md](web/DESIGN.md) | Why the web page looks and behaves as it does |
+| [brand/README.md](brand/README.md) | Logo files, colours and fonts |
 | [web/openapi.yaml](web/openapi.yaml) | OpenAPI description of the project API under `/api/v1` |
 | [home-assistant/README.md](home-assistant/README.md) | Home Assistant package: a script that starts a cast and plays it |

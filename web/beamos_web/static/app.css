@@ -1,5 +1,8 @@
 /* Beamos web UI. Tokens and rules follow web/DESIGN.md. */
 
+@font-face { font-family: "Inter"; src: url("/static/inter.woff2") format("woff2"); font-weight: 400 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Montserrat"; src: url("/static/montserrat.woff2") format("woff2"); font-weight: 700 800; font-style: normal; font-display: swap; }
+
 :root {
   color-scheme: light dark;
 
@@ -11,23 +14,26 @@
   --text-2: #535b66;
   --line: #dde1e6;
   --line-strong: #868e99;
-  --accent: #1f56d0;
+  --accent: #1a7880;
   --on-accent: #ffffff;
   --on-accent-danger: #ffffff;
   --success: #17793a;
   --warning: #8f5300;
   --danger: #bf1f2b;
-  --accent-soft: #e6edfb;
+  --accent-soft: #e8f3f4;
   --warning-soft: #fbf0de;
   --danger-soft: #fbe6e7;
   --card-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
 
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-heading: "Montserrat", "Inter", system-ui, sans-serif;
   --t-small: 13px/18px;
   --t-meta: 14px/20px;
   --t-body: 16px/24px;
   --t-title: 18px/24px;
   --t-h1: 20px/28px;
+  --t-mark: 18px/24px;
+  --t-mark-lg: 24px/32px;
 
   --s1: 4px;
   --s2: 8px;
@@ -53,21 +59,21 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #101216;
-    --surface: #191c21;
-    --sunken: #0b0d10;
-    --hover: #22262c;
+    --bg: #0b0e15;
+    --surface: #151a24;
+    --sunken: #06080d;
+    --hover: #1f2633;
     --text: #eceef1;
     --text-2: #a3abb6;
-    --line: #2c3139;
+    --line: #2a313d;
     --line-strong: #6c7480;
-    --accent: #7aa2ff;
-    --on-accent: #0b1530;
+    --accent: #53bdc6;
+    --on-accent: #04191c;
     --on-accent-danger: #1a0b0c;
     --success: #4fcf7f;
     --warning: #f0b348;
     --danger: #ff7a7a;
-    --accent-soft: #1d2a47;
+    --accent-soft: #12343a;
     --warning-soft: #33280f;
     --danger-soft: #3a1c1f;
     --card-shadow: none;
@@ -380,17 +386,17 @@ input.pin-input {
 
 .section-title {
   margin: 0 0 var(--s3);
-  font: 600 var(--t-title) var(--font);
+  font: 700 var(--t-title) var(--font-heading);
 }
 
 .page-title {
   margin: 0 0 var(--s4);
-  font: 600 var(--t-h1) var(--font);
+  font: 700 var(--t-h1) var(--font-heading);
 }
 
 .sub-title {
   margin: 0;
-  font: 600 var(--t-body) var(--font);
+  font: 700 var(--t-body) var(--font-heading);
 }
 
 .step-count {
@@ -400,8 +406,28 @@ input.pin-input {
 }
 
 .app-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
   margin: 0;
-  font: 600 var(--t-h1) var(--font);
+  color: var(--text);
+}
+
+.app-icon {
+  display: block;
+  flex: none;
+  margin-left: -6px; /* the emblem has empty space on its left */
+}
+
+.wordmark {
+  font: 800 var(--t-mark) var(--font-heading);
+  letter-spacing: 0.1em;
+  margin-right: -0.1em;
+  text-transform: uppercase;
+}
+
+.app-name-large .wordmark {
+  font: 800 var(--t-mark-lg) var(--font-heading);
 }
 
 /* Header and login */
@@ -449,6 +475,19 @@ input.pin-input {
 .nav-link[aria-current="page"] {
   color: var(--text);
   border-bottom-color: var(--text);
+}
+
+@media (max-width: 479.98px) {
+  .app-header-inner {
+    gap: var(--s2);
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 359.98px) {
+  .nav-link {
+    padding: 0 var(--s2);
+  }
 }
 
 .login {
@@ -606,7 +645,7 @@ input.pin-input {
 
 .status-title {
   margin: 0;
-  font: 600 var(--t-title) var(--font);
+  font: 700 var(--t-title) var(--font-heading);
 }
 
 .status-seconds {

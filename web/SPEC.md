@@ -1000,7 +1000,7 @@ All responses: `Cache-Control: no-store` (a plugin route may set its own),
 `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin`,
 `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self';
-img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`, and
+img-src 'self'; font-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`, and
 `Strict-Transport-Security: max-age=31536000` when the origin is https. No aiohttp access log.
 Request bodies over 16 KiB are rejected. Errors are `{"error": {"code", "message"}}`.
 
@@ -1015,6 +1015,8 @@ authenticated routes; login has no session and checks Origin only).
 | Route | Auth | Result |
 |---|---|---|
 | `GET /` | no | `static/index.html` with the plugins' stylesheet and script tags (see `plugins.py`) |
+| `GET /favicon.ico` | no | `static/favicon.ico` as `image/x-icon`; read at startup |
+| `GET /static/manifest.webmanifest` | no | `static/manifest.webmanifest` as `application/manifest+json`; read at startup. Exact routes, not part of the extension list below |
 | `GET /static/{name}` | no | files in `static/` with extensions `.js` `.css` `.svg` `.png` `.webp` `.woff2` (text types as utf-8). The name must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, contain no `..`, and be a regular file directly in `static/`; else `404` |
 | `GET /static/devices/{name}` | no | the TV kinds' browser files in `static/devices/`, same checks as `/static/{name}`; else `404` |
 | `GET /plugins/{plugin}/{name}` | no | files in `static/` of an installed plugin, same checks as `/static/`; `404` for an unknown plugin |

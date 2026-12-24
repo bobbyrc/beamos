@@ -2,6 +2,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -15,7 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 
 from beamos_web import auth
-from beamos_web.app import CAST, RELAY_STATUS, create_app
+from beamos_web.app import CAST, RELAY_STATUS, STATIC, create_app
 from beamos_web.config import Config, TvConfig, tvs_to_json
 from beamos_web.devices import KINDS
 from beamos_web.tv import PairError, Playback, TvState
@@ -26,7 +27,8 @@ ORIGIN = "http://127.0.0.1:8080"
 PASSWORD = "correct horse battery"
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-    "img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    "img-src 'self'; font-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; "
+    "frame-ancestors 'none'"
 )
 TVS = (
     TvConfig("living-room", "Living Room", "192.0.2.10", "id-lr", "cred-lr", airplay_credentials="ap-lr"),
@@ -132,6 +134,31 @@ class AppTests(IsolatedAsyncioTestCase):
         css = await client.get("/static/app.css")
         self.assertEqual(css.headers["Content-Type"], "text/css; charset=utf-8")
         self.assertEqual((await client.get("/static/")).status, 404)
+
+    async def test_favicon_and_manifest_are_open_and_match_their_files(self):
+        client = await self.start(FakeTv([TvState.IDLE]))
+        icon = await client.get("/favicon.ico")
+        self.assertEqual(icon.status, 200)
+        self.assertEqual(icon.headers["Content-Type"], "image/x-icon")
+        self.assertEqual(await icon.read(), (STATIC / "favicon.ico").read_bytes())
+        manifest = await client.get("/static/manifest.webmanifest")
+        self.assertEqual(manifest.status, 200)
+        self.assertEqual(manifest.headers["Content-Type"], "application/manifest+json")
+        data = json.loads(await manifest.text())
+        self.assertEqual(data["name"], "Beamos")
+        self.assertTrue(data["icons"])
+        for entry in data["icons"]:
+            resp = await client.get(entry["src"])
+            self.assertEqual((resp.status, resp.headers["Content-Type"]), (200, "image/png"), entry["src"])
+
+    async def test_every_asset_named_by_the_page_and_stylesheet_answers(self):
+        client = await self.start(FakeTv([TvState.IDLE]))
+        text = (STATIC / "index.html").read_text(encoding="utf-8") + (STATIC / "app.css").read_text(encoding="utf-8")
+        urls = sorted(set(re.findall(r"/static/[\w./-]+|/favicon\.ico", text)))
+        self.assertIn("/static/inter.woff2", urls)
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertEqual((await client.get(url)).status, 200)
 
     async def test_device_files_are_served_with_static_headers(self):
         client = await self.start(FakeTv([TvState.IDLE]))

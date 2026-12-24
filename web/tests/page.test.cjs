@@ -5,6 +5,9 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const STATIC = path.join(__dirname, '..', 'beamos_web', 'static');
+// The policy the real server sends, so these tests run under it.
+const CSP = fs.readFileSync(path.join(__dirname, '..', 'beamos_web', 'app.py'), 'utf8')
+  .match(/^CSP = \(\n([\s\S]*?)^\)/m)[1].match(/"[^"]*"/g).map(part => part.slice(1, -1)).join('');
 const SETTINGS_TAG = '<script src="/static/settings.js" defer></script>';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const TYPES = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css' };
@@ -26,7 +29,7 @@ function serve(plugin) {
       let html = fs.readFileSync(path.join(STATIC, 'index.html'), 'utf8');
       // As the server does: plugin scripts go after the device files, just before settings.js.
       if (plugin) html = html.replace(SETTINGS_TAG, '<script src="/plugins/demo/demo.js" defer></script>\n  ' + SETTINGS_TAG);
-      return route.fulfill({ status: 200, contentType: 'text/html', body: html });
+      return route.fulfill({ status: 200, contentType: 'text/html', headers: { 'Content-Security-Policy': CSP }, body: html });
     }
     if (p.startsWith('/static/')) {
       const file = path.join(STATIC, p.slice('/static/'.length));
@@ -192,4 +195,39 @@ describe('device files', () => {
       assert.equal(d.symbol, true, d.kind);
     }
   }));
+});
+
+describe('brand', () => {
+  test('the brand fonts load from Beamos itself, with no other origin and no CSP message', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    const origins = new Set();
+    const messages = [];
+    page.on('request', request => origins.add(new URL(request.url()).origin));
+    page.on('console', message => messages.push(message.text()));
+    await page.route('http://beamos.test/**', serve(null));
+    try {
+      await page.goto('http://beamos.test/');
+      await page.waitForFunction(() => document.getElementById('status-title')?.textContent === 'Ready');
+      await page.evaluate(() => document.fonts.ready);
+      assert.equal(await page.evaluate(() => document.fonts.check('400 16px Inter')), true);
+      assert.equal(await page.evaluate(() => document.fonts.check('800 18px Montserrat')), true);
+      const faces = await page.evaluate(() => [...document.fonts].map(f => f.family + ' ' + f.status));
+      assert.ok(faces.includes('Inter loaded') && faces.includes('Montserrat loaded'), faces.join(', '));
+      assert.deepEqual([...origins], ['http://beamos.test']);
+      assert.equal(messages.some(text => text.includes('Content Security Policy')), false);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('at 320 and 390 wide the header fits the screen', async () => {
+    for (const width of [320, 390]) {
+      await withPage({ width }, async page => {
+        assert.equal(await page.locator('.app-header').isVisible(), true, `${width} header`);
+        const scroll = await page.evaluate(() => document.documentElement.scrollWidth);
+        assert.ok(scroll <= width, `${width}: scrollWidth ${scroll}`);
+      });
+    }
+  });
 });
