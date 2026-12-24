@@ -137,14 +137,16 @@ The Content Security Policy is unchanged: no inline script or style, and no outs
 
 ## 7. Browser
 
-A plugin adds a choice beside "Paste a stream link" with `BW.registerSource({ id, label, readyHint, mount(side, main) })`. Call it while the script loads.
+A plugin adds a tab to the Watch page, after "Stream link", with `BW.registerSource({ id, label, readyHint, mount(side, main) })`. Call it while the script loads.
 
 - `id` matches `[a-z][a-z0-9-]*`, must be unique, and cannot be `link`. A bad id throws an error.
 - `mount(side, main)` runs at once, before the two containers are in the page. Keep the node references it is given. Do not use `getElementById` for them. If `mount` throws, nothing is added.
-- The first registered source is the default choice.
-- Under 1024 px the switch shows one choice at a time. From 1024 px all sources show at once, with the link form.
+- `label` is the tab's text. Tabs are in registration order. A long label wraps in the sidebar (1024 px and wider) and makes the row scroll below that width.
+- Only the selected tab shows, at every width. Both containers are in the source's own panel: `side` first and `main` under it, each as wide as the panel. An empty container leaves no gap. The panel is hidden, not rebuilt, when another tab is chosen.
+- The panel and everything around it are not scroll containers, so `position: sticky` works against the page. The page header covers the top 56 px.
+- The tab's address is `#/watch/<id>`. `#/` opens the last tab used in this browser, else the first registered source.
 - `readyHint` is optional. The idle status card reads "`<readyHint>` or paste a stream link." When no source gives one, it reads "Paste a stream link." The first source in registration order that gives one wins. A missing, empty or non-string `readyHint` counts as not given. It is shown as text, never as HTML.
-- Without any source there is one column and no switch.
+- Without any source there is one column and no tab list.
 
 Other members of `BW` that a plugin may use, from `app.js`:
 
@@ -167,7 +169,7 @@ Document events, dispatched on `document`:
 
 - `bw:signedin`: the session started.
 - `bw:signedout`: the session ended. Everything a plugin shows must be cleared here.
-- `bw:view`: `detail.view` is `"watch"`, `"settings"` or `"plugins"`.
+- `bw:view`: `detail.view` is `"watch"`, `"settings"` or `"plugins"`. For `"watch"`, `detail.tab` is the selected tab: a source's id, or `"link"`. It also fires, with `"watch"`, each time the tab changes.
 - `bw:tvs`: the saved TV list changed.
 - `bw:cast`: `detail.active` is true or false.
 

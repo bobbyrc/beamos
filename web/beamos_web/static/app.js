@@ -18,6 +18,7 @@
   var MSG_NETWORK = "Couldn't reach Beamos. Check your connection.";
   // A cast refused because the allowed devices list could not be applied: say where it is set.
   var CLIENTS_HINT = " Try again in a moment, or turn off the list in Settings \u203a Who can play streams.";
+  var TAB_KEY = "beamos.watchTab";
   var SVG_NS = "http://www.w3.org/2000/svg";
 
   function byId(id) {
@@ -71,13 +72,12 @@
     linkCastLabel: byId("link-cast-label"),
     linkReason: byId("link-reason"),
     linkError: byId("link-error"),
-    watchSide: document.querySelector(".watch-side"),
-    modeSwitch: byId("mode-switch"),
-    modeLink: byId("mode-link"),
-    sourceMain: byId("source-main")
+    watchTabs: byId("watch-tabs"),
+    tabLink: byId("tab-link"),
+    watchPanels: byId("watch-panels")
   };
 
-  // In-memory state only: nothing is written to storage or the URL.
+  // In-memory state only. The one thing written to storage is the id of the last Watch tab (TAB_KEY).
   var csrf = null;
   var appShown = false;
   var lastData = null; // {cast, relay} from the last render
@@ -248,30 +248,56 @@
 
   // ---- sources ----
 
-  // A plugin adds one choice beside "Stream link" (PLUGINS.md). The first one registered is the default.
-  var sources = []; // {id, side, main}
+  // The tabs of Watch: "Stream link", then one per plugin source in registration order (PLUGINS.md).
+  var tabs = [{ id: "link", hash: "#/watch/link", link: el.tabLink, panel: el.linkForm, readyHint: "" }];
+  var shownTab = null;
 
-  function setMode(id) {
-    byId("mode-" + id).checked = true;
-    el.watchView.setAttribute("data-mode", id);
-    sources.forEach(function (s) {
-      s.side.classList.toggle("is-active", s.id === id);
-      s.main.classList.toggle("is-active", s.id === id);
+  function findTab(id) {
+    return tabs.filter(function (t) { return t.id === id; })[0] || null;
+  }
+
+  // The last tab used in this browser, else the first source, else the link form. Storage may be blocked;
+  // the tab then lasts until the page is closed.
+  function lastTab() {
+    var saved = null;
+    try {
+      saved = localStorage.getItem(TAB_KEY);
+    } catch (err) { /* blocked */ }
+    return findTab(saved) || shownTab || tabs[1] || tabs[0];
+  }
+
+  // The tabs scroll sideways in one row on a narrow screen. Setting scrollLeft never scrolls the page.
+  function revealTab(link) {
+    el.watchTabs.scrollLeft = Math.min(link.offsetLeft, link.offsetLeft - (el.watchTabs.clientWidth - link.offsetWidth) / 2);
+  }
+
+  function showTab(tab) {
+    shownTab = tab;
+    tabs.forEach(function (t) {
+      t.panel.hidden = t !== tab;
+      setCurrent(t.link, t === tab);
     });
+    if (tabs.length < 2) {
+      return; // no tab list: keep the stored tab for when its plugin is back
+    }
+    try {
+      localStorage.setItem(TAB_KEY, tab.id);
+    } catch (err) { /* blocked */ }
+    revealTab(tab.link);
+    // Back can hide the panel that has the focus.
+    if (document.activeElement && document.activeElement.closest("#watch-panels > [hidden]")) {
+      tab.link.focus();
+    }
   }
 
   // The first source that gives a readyHint names what to pick; the page shows it as text.
   function readyText() {
-    var hint = sources.map(function (s) { return s.readyHint; }).filter(Boolean)[0];
+    var hint = tabs.map(function (t) { return t.readyHint; }).filter(Boolean)[0];
     return hint ? hint + " or paste a stream link." : "Paste a stream link.";
   }
 
-  function resetMode() {
-    setMode(sources.length ? sources[0].id : "link");
-  }
-
   BW.registerSource = function (source) {
-    if (typeof source.id !== "string" || !/^[a-z][a-z0-9-]*$/.test(source.id) || byId("mode-" + source.id)) {
+    if (typeof source.id !== "string" || !/^[a-z][a-z0-9-]*$/.test(source.id) || findTab(source.id)) {
       throw new Error("Bad source id: " + source.id);
     }
     var side = document.createElement("div");
@@ -280,26 +306,22 @@
     main.className = "pane-main";
     source.mount(side, main);
 
-    var radio = document.createElement("input");
-    radio.className = "seg-radio";
-    radio.type = "radio";
-    radio.id = "mode-" + source.id;
-    radio.name = "mode";
-    radio.value = source.id;
-    radio.addEventListener("change", function () { setMode(source.id); });
-    var label = document.createElement("label");
-    label.htmlFor = radio.id;
-    label.textContent = source.label;
-    el.modeLink.parentNode.insertBefore(radio, el.modeLink);
-    el.modeLink.parentNode.insertBefore(label, el.modeLink);
+    var hash = "#/watch/" + source.id;
+    var link = document.createElement("a");
+    link.className = "watch-tab";
+    link.href = hash;
+    link.textContent = source.label;
+    var panel = document.createElement("div");
+    panel.className = "watch-panel";
+    panel.hidden = true;
+    panel.appendChild(side);
+    panel.appendChild(main);
 
-    el.watchSide.appendChild(side);
-    el.sourceMain.appendChild(main);
-    sources.push({ id: source.id, side: side, main: main, readyHint: typeof source.readyHint === "string" ? source.readyHint : "" });
+    el.watchTabs.appendChild(link);
+    el.watchPanels.appendChild(panel);
+    tabs.push({ id: source.id, hash: hash, link: link, panel: panel, readyHint: typeof source.readyHint === "string" ? source.readyHint : "" });
     el.watchView.classList.add("has-sources");
-    el.modeSwitch.hidden = false;
-    el.sourceMain.hidden = false;
-    resetMode();
+    el.watchTabs.hidden = false;
   };
 
   // ---- views and routing ----
@@ -321,8 +343,10 @@
     el.url.value = "";
     BW.setError(el.urlError, el.url, "");
     BW.setError(el.linkError, null, "");
-    resetMode();
-    history.replaceState(null, "", "#/");
+    // The next sign-in starts on Watch; a tab's address is kept, so a bookmarked tab opens after it.
+    if (location.hash.indexOf("#/watch/") !== 0) {
+      history.replaceState(null, "", "#/");
+    }
     el.password.value = "";
     BW.setError(el.loginError, el.password, message);
     el.appView.hidden = true;
@@ -351,7 +375,7 @@
     }
   }
 
-  // One row per view: its fragment, the name sent in bw:view, its nav link, panel, heading and title.
+  // One row per view; Watch also has an address per tab. Each has its fragment, the name sent in bw:view, its nav link, panel, heading and title.
   var VIEWS = [
     { hash: "#/", name: "watch", link: el.navWatch, panel: el.watchView, heading: el.watchTitle, title: "Beamos" },
     { hash: "#/plugins", name: "plugins", link: el.navPlugins, panel: el.pluginsView, heading: el.pluginsTitle, title: "Plugins \u00b7 Beamos" },
@@ -359,20 +383,32 @@
   ];
 
   function route(fromHash) {
-    var current = VIEWS.filter(function (v) { return v.hash === location.hash; })[0];
-    if (!current) {
-      history.replaceState(null, "", "#/");
-      current = VIEWS[0];
-    }
+    var current = VIEWS.filter(function (v) { return v.hash === location.hash; })[0] || VIEWS[0];
+    var entered = current.panel.hidden;
+    var detail = { view: current.name };
     VIEWS.forEach(function (v) {
       v.panel.hidden = v !== current;
       setCurrent(v.link, v === current);
     });
     document.title = current.title;
-    if (fromHash) {
+    if (current === VIEWS[0]) {
+      var tab = tabs.filter(function (t) { return t.hash === location.hash; })[0] || lastTab();
+      var hash = tabs.length > 1 ? tab.hash : "#/";
+      if (location.hash !== hash) {
+        history.replaceState(null, "", hash);
+      }
+      showTab(tab);
+      detail.tab = tab.id;
+      // A tab chosen from far down a long one starts at its top, not at the old scroll position.
+      if (fromHash && !entered && tab.panel.getBoundingClientRect().top < 0) {
+        tab.panel.scrollIntoView();
+      }
+    }
+    // A tab link keeps the focus; only a change of view moves it to the heading.
+    if (fromHash && entered) {
       current.heading.focus();
     }
-    emit("bw:view", { view: current.name });
+    emit("bw:view", detail);
   }
 
   // ---- TV picker ----
@@ -1100,8 +1136,23 @@
       BW.setError(el.urlError, el.url, "");
     }
   });
-  el.modeLink.addEventListener("change", function () {
-    setMode("link");
+  // On Watch already, the header link has nowhere to go: keep the tab and add no history entry.
+  el.navWatch.addEventListener("click", function (e) {
+    if (!el.watchView.hidden && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+    }
+  });
+  window.addEventListener("resize", function () {
+    if (shownTab) {
+      revealTab(shownTab.link);
+    }
+  });
+  // The browser leaves a half-visible tab as it is when it gets the focus. Keyboard focus only: moving
+  // the row under a pressed pointer would lose the click.
+  el.watchTabs.addEventListener("focusin", function (e) {
+    if (e.target.matches(":focus-visible")) {
+      revealTab(e.target);
+    }
   });
   window.addEventListener("hashchange", function () {
     if (appShown) {
