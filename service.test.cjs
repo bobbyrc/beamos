@@ -1423,6 +1423,8 @@ test('two reloads at once never overlap and both answer 200', () => {
 });
 
 test('a close that throws or never settles does not block a reload', { timeout: 15000 }, () => {
+  // The service's close timer is unref'd, so without this Node 20 ends the file early and cancels the tests after it.
+  const hold = setInterval(() => {}, 1000);
   const current = [
     { name: 'a-throws', instance: { close: () => { throw new Error('boom'); } } },
     { name: 'b-hangs', instance: { close: () => new Promise(() => {}) } },
@@ -1433,7 +1435,7 @@ test('a close that throws or never settles does not block a reload', { timeout: 
     assert.equal(r.status, 200);
     assert.ok(Date.now() - t0 < 8000);
     assert.equal(r.body.plugins.length, 2);
-  }, { loadInstalled: () => current });
+  }, { loadInstalled: () => current }).finally(() => clearInterval(hold));
 });
 
 test('a stream posted while a reload waits on a close is handled by the new plugin set', () => {
