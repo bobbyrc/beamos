@@ -1067,11 +1067,17 @@ input.pin-input {
 
 /* Device picker: the target control, the dialog, and the kind shown as icon plus text */
 
+/* Wider than tall for the Roku name. Every kind gets the same box, so the text beside the icons lines up. */
 .tv-kind-icon {
   flex: none;
-  width: 20px;
+  width: 28px;
   height: 20px;
   color: var(--text-2);
+}
+
+/* The Roku name is wider than the square that the icons are drawn in. */
+#i-roku {
+  overflow: visible;
 }
 
 .tv-kind {
@@ -1184,7 +1190,7 @@ input.pin-input {
 }
 
 .tv-host .tv-kind-icon {
-  width: 16px;
+  width: 22px;
   height: 16px;
   margin-right: var(--s1);
   vertical-align: -3px;
