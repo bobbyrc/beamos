@@ -28,6 +28,8 @@ jobs:
           node-version: 20
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      # Ubuntu 24.04 blocks the user namespaces that Chromium's sandbox needs, and these tests keep the sandbox on.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm test
 
   page-tests:
