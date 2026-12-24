@@ -111,7 +111,7 @@ def _blank(phase: str) -> dict[str, Any]:
             "cancel_requested": False, "castId": None, "owner": None, "source": None, "created": None,
             "pausedAt": None, "resume": False, "stopped": False, "moveError": None, "moveTarget": None,
             "playlist": None, "heal_since": None, "heal_delay": None, "healed_at": None, "heal_starts": [], "reading": None,
-            "finding": None, "found": None, "found_at": None, "leftOpen": None}
+            "finding": None, "found": None, "found_at": None, "leftOpen": None, "began": None, "times": {}}
 
 
 def _now() -> str:
@@ -222,6 +222,9 @@ class CastManager:
                 return
             self._note(st, tv, pb)
             now = self._clock()
+            if pb.state == "playing" and st["began"] is not None and "picture" not in st["times"]:
+                self._mark(st, "picture")
+                log.info("cast tv=%s picture elapsed=%.1f within=%.0f", tv.id, st["times"]["picture"], self._monitor_interval)
             if pb.state == "stopped":
                 log.info("cast tv=%s viewer_stopped", tv.id)
                 self._end(st, on_tv=False)  # the viewer left: only a Fire TV's own controller may still close our page
@@ -700,10 +703,20 @@ class CastManager:
         self._state["source"] = None
         self._cancel_timer()
 
+    def _mark(self, st: dict, name: str) -> None:
+        """When a step of the start was first reached, in seconds since the job began."""
+        st["times"].setdefault(name, self._clock() - st["began"])
+
+    def _log_times(self, st: dict, result: str) -> None:
+        times = " ".join(f"{name}={at:.1f}" for name, at in st["times"].items())
+        log.info("cast tv=%s start_times result=%s %s total=%.1f", st["tv"]["id"], result, times, self._clock() - st["began"])
+
     async def _run(self, st: dict, tv: TvConfig, url: str | dict[str, str]) -> None:
+        st["began"] = self._clock()
         try:
             await self._job(st, tv, url)
         except _Failed as failure:
+            self._log_times(st, failure.code)
             if st["resume"]:
                 await self._back_to_paused(st, failure.code, failure.detail)
             else:
@@ -763,10 +776,13 @@ class CastManager:
         if check.state is TvState.ASLEEP:
             if st["resume"]:
                 raise self._tv_failure(st, "tv_asleep")
+            self._mark(st, "tv_checked")
             await self._wake(st, tv)
+            self._mark(st, "tv_woken")
             check = await self._tv_call(st, self._check_tv(tv), "tv_unknown")
         if check.state is not TvState.IDLE:
             raise self._tv_failure(st, _NOT_LAUNCHED[check.state])
+        self._mark(st, "tv_ready")
 
         # 2. Ask the relay for a stream.
         if st["resume"]:
@@ -778,6 +794,7 @@ class CastManager:
         except RelayError as err:
             raise _Failed(err.code)
         st["streamId"] = body.get("streamId")
+        self._mark(st, "accepted")
         if st["cancel_requested"]:
             await self._stop_own(st)
             self._cancelled(st)
@@ -809,6 +826,8 @@ class CastManager:
                     break
             await asyncio.sleep(self._poll_interval)
 
+        self._mark(st, "stream_ready")
+
         # 4. Hand the playlist to the TV, waking it once if it went to sleep.
         playlist = body.get("playlistUrl")
         if not _playlist_ok(playlist):
@@ -818,6 +837,7 @@ class CastManager:
         st["phase"] = "launching"
         if not await self._clients_applied():
             raise _Failed("clients_not_applied", stop=True)
+        self._mark(st, "launching")
         check = await self._tv_call(st, self._launch(tv, playlist), "launch_failed")
         if check.state is TvState.ASLEEP:
             if st["resume"]:
@@ -835,6 +855,7 @@ class CastManager:
         self._arm_timer(st)
         self._start_monitor(st, tv)
         log.info("cast tv=%s phase=playing", tv.id)
+        self._log_times(st, "playing")
 
     def _check_lifetime(self, st: dict) -> None:
         """A resume past the cast's lifetime stops before any new stream or launch, releasing its own stream."""

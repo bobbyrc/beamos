@@ -42,7 +42,7 @@ function cancellable(handle, signal) {
 
 // Relays one candidate privately until it proves live: `need` distinct fresh (non-backlog) segments.
 // Only then are its held segments handed on; a candidate that errors, stalls or repeats bytes is closed and none of its media is forwarded.
-function tryCandidate({ url, fetch, onSegment, onError, signal, need, stallMs, relay }) {
+function tryCandidate({ url, fetch, onSegment, onError, signal, need, stallMs, relay, diag }) {
   return new Promise((resolve, reject) => {
     const held = [], hashes = new Set();
     let handle, timer, done = false, committed = false, fresh = 0;
@@ -63,11 +63,13 @@ function tryCandidate({ url, fetch, onSegment, onError, signal, need, stallMs, r
         if (hashes.has(id)) return; // a new sequence number with repeated bytes is not fresh media
         hashes.add(id);
         held.push(seg);
+        diag?.mark?.('segment');
         if (seg.backlog) return;
         arm();
         if (++fresh < need) return;
         finish();
         committed = true;
+        diag?.mark?.('accepted');
         for (const s of held.splice(0)) onSegment(s);
         resolve(handle);
       },
@@ -80,21 +82,22 @@ function tryCandidate({ url, fetch, onSegment, onError, signal, need, stallMs, r
 }
 
 // Loads one page in the guarded browser and returns its playlist URLs that pass the static check, best first.
-async function findCandidates({ url, chromium, discover = discoverCandidates, signal, timeoutMs }) {
+async function findCandidates({ url, chromium, discover = discoverCandidates, signal, timeoutMs, diag }) {
   chromium ??= require('playwright').chromium;
-  const found = await discover({ url, chromium, signal, ...(timeoutMs !== undefined && { timeoutMs }) });
+  const found = await discover({ url, chromium, signal, diag, ...(timeoutMs !== undefined && { timeoutMs }) });
   if (signal?.aborted) throw coded('source_error');
+  diag?.mark?.('candidates');
   return [...new Set([].concat(found ?? []))].filter(u => typeof u === 'string' && checkUrl(u) === null).slice(0, VALIDATE.candidates);
 }
 
-async function relayCandidates({ candidates, fetch = createFetcher(), onSegment, onError, signal, stallMs = VALIDATE.stallMs, relay = relayHls }) {
+async function relayCandidates({ candidates, fetch = createFetcher(), onSegment, onError, signal, stallMs = VALIDATE.stallMs, relay = relayHls, diag }) {
   if (!candidates.length) throw coded('no_stream_found');
   let firstError;
   for (const [i, url] of candidates.entries()) {
     // The last candidate has no alternative, so it is handed on at its first fresh segment and the service judges readiness.
     const need = i === candidates.length - 1 ? 1 : VALIDATE.freshSegments;
     try {
-      return cancellable(await tryCandidate({ url, fetch, onSegment, onError, signal, need, stallMs, relay }), signal);
+      return cancellable(await tryCandidate({ url, fetch, onSegment, onError, signal, need, stallMs, relay, diag }), signal);
     } catch (e) {
       if (signal?.aborted) throw coded('source_error');
       firstError ??= e.code;
@@ -103,7 +106,7 @@ async function relayCandidates({ candidates, fetch = createFetcher(), onSegment,
   throw coded(firstError);
 }
 
-async function openSource({ source, onSegment, onError, fetch = createFetcher(), chromium, discover, signal, stallMs = VALIDATE.stallMs, relay = relayHls }) {
+async function openSource({ source, onSegment, onError, fetch = createFetcher(), chromium, discover, signal, stallMs = VALIDATE.stallMs, relay = relayHls, diag }) {
   if (source.kind !== 'public') throw coded('source_error');
   if (signal?.aborted) throw coded('source_error');
   let res = null;
@@ -114,11 +117,13 @@ async function openSource({ source, onSegment, onError, fetch = createFetcher(),
     if (e.code !== 'too_large') throw coded('source_unavailable');
   }
   if (signal?.aborted) throw coded('source_error');
+  diag?.mark?.('fetched');
   if (res && looksLikeHls(res.body)) {
+    diag?.mark?.('playlist');
     return cancellable(relay({ url: res.url, fetch, onSegment, onError, firstBody: res.body }), signal);
   }
-  const candidates = await findCandidates({ url: source.url, chromium, discover, signal });
-  return relayCandidates({ candidates, fetch, onSegment, onError, signal, stallMs, relay });
+  const candidates = await findCandidates({ url: source.url, chromium, discover, signal, diag });
+  return relayCandidates({ candidates, fetch, onSegment, onError, signal, stallMs, relay, diag });
 }
 
 module.exports = { parseSource, checkInput, openSource, findCandidates, relayCandidates, cancellable, looksLikeHls, VALIDATE };

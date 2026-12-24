@@ -219,8 +219,10 @@ class AirPlayController:
         """Play over AirPlay on its own connection; returns once the TV has taken the play commands."""
         loop = asyncio.get_running_loop()
         await self._stop_play(tv.id)
+        began = loop.time()
         try:
             conf = await config(tv.host, scan=scan)
+            located = loop.time()
             if conf is None:
                 raise TvUnreachable("airplay service not found")
             if not conf.set_credentials(Protocol.AirPlay, tv.airplay_credentials):
@@ -229,6 +231,7 @@ class AirPlayController:
         except (*PYATV_ERRORS, OSError, asyncio.TimeoutError):
             raise TvUnreachable("airplay connect failed") from None
 
+        connected = loop.time()
         watch = Watch()
         task: asyncio.Task | None = None
         try:
@@ -259,7 +262,8 @@ class AirPlayController:
         play = _Play(task, atv, watch)
         self._plays[tv.id] = play
         task.add_done_callback(lambda _: self._play_done(tv.id, tv.host, play))
-        log.info("tv=%s airplay=playing", tv.id)
+        log.info("tv=%s airplay=playing locate=%.1f connect=%.1f accept=%.1f", tv.id,
+                 located - began, connected - located, loop.time() - connected)
 
     async def _abandon(self, task: asyncio.Task | None, atv: Any) -> None:
         if task is not None:
