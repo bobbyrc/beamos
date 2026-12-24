@@ -70,7 +70,8 @@ JSON. Home Assistant keeps using TCP, and so does the Apple TV, which fetches th
   different id. Idempotent when nothing is running.
 - Status body: `{"state": "idle"|"starting"|"ready"|"recovering"|"failed", "error": null|string,
   "streamId": string (every non-idle state, stable through recovery), "playlistUrl": string (only
-  when ready)}`, plus `player` only when a page has reported (see below).
+  when ready), "earlyPlaylistUrl": string (only when starting: the same playlist, which shows the starting screen),
+  "screen": "starting"|"reconnecting" (only while that screen is in the playlist)}`, plus `player` only when a page has reported (see below).
 - `player`: `{"peer", "page", "state", "position", "muted", "visible", "fullscreen", "recoveries", "ageMs"}`.
   `page` is the page load time (`performance.timeOrigin`, rounded), so a newer page load has a larger number. `state` is
   `loading`, `playing`, `buffering`, `paused`, `error` or `left`. `position` is seconds into the stream, `recoveries` the
@@ -832,7 +833,8 @@ class CastManager:
 ```
 
 Snapshot: `{"phase", "tv": {"id","name","kind"}|null, "streamId": str|null, "error": null|{"code","message"}, "leftOpen": str|null (the TV's name when `end` returned True, set in the background after a Stop, so it may appear a few seconds later; not in the project API's cast view),
-"startedAt": ISO-8601 UTC|null, "waitedSeconds": int|null, "moveError": null|{"code","message"}, "finding": str|null, "found": str|null}`. `finding` is the name of the TV being
+"startedAt": ISO-8601 UTC|null, "waitedSeconds": int|null, "moveError": null|{"code","message"}, "finding": str|null, "found": str|null, "screen": str|null}`. `screen` is the relay's `screen` at the monitor's last reading, so
+`"reconnecting"` while a `playing` cast shows that screen instead of the picture; it is not in the project API's cast view. `finding` is the name of the TV being
 searched for while a search runs; `found` is the name of a TV that was found at a new address, shown for 60 s.
 
 `moveError` is the reason the last move did not happen (see Move below); it is cleared by the next move
@@ -878,6 +880,13 @@ Job steps (the server owns everything; closing the browser changes nothing):
      ASLEEP → `tv_wake_failed`). BUSY → `tv_busy`; UNKNOWN → `tv_unknown`; `TvUnreachable` or timeout →
      `tv_unreachable`; `TvNeedsPairing` (a Fire TV whose key is missing or refused) → `tv_needs_pairing`.
      Each failure also stops the cast's own stream (scoped), and nothing was played on the TV.
+   - Early launch, right after the TV proved `IDLE`: when the kind's `early_launch` is on and the relay's body for this
+     stream has an `earlyPlaylistUrl`, the TV gets that playlist now, as in step 4, and shows the relay's starting screen
+     until the stream is ready. The phase is `launching`, then `waiting_for_stream`. A relay without that field, or a stream
+     that is ready first, means a launch in step 4.
+   - Once launched early, the TV is read with `playback` every `monitor_interval`. `stopped` (the viewer closed the player):
+     log `viewer_stopped`, the cast becomes `ended`, its own stream is stopped (scoped) and the TV is sent nothing.
+     Every failure and a cancel call `end` on the TV, which closes only Beamos's own player.
    - The stream (`_wait_for_both`): poll `relay.current()` every `poll_interval`. Body `streamId` absent
      or different → `stream_replaced` (do not touch the relay). `failed` → `stream_failed`. `idle` →
      `stream_stopped`. Poll errors are tolerated until the deadline, `ready_timeout` after the 202: a
@@ -885,7 +894,7 @@ Job steps (the server owns everything; closing the browser changes nothing):
      while the stream is ready, so a slow TV does not use it up; each TV call has its own timeout.
 3. `waiting_for_stream`: only while the TV is ready and the stream is not. The step ends with a reading
    taken after the TV became ready, so a stream lost meanwhile is never launched.
-4. `launching`: `playlistUrl` must be an `http`/`https` URL ending in `/live.m3u8` (else `stream_failed`
+4. `launching`, unless the TV was launched early: `playlistUrl` must be an `http`/`https` URL ending in `/live.m3u8` (else `stream_failed`
    and scoped stop of own stream). Then the allowed devices hook runs (`clients_not_applied` and
    scoped stop of own stream if it fails while restrict is on), then `launch_if_idle(tv, playlistUrl)`.
    The controller starts playback on the TV (AirPlay for an Apple TV).
@@ -899,13 +908,15 @@ Resume (`resume`) runs the same job steps, except that it never wakes a TV, so t
 its launch too. A resume of a Chromecast starts the player again.
 
 Ending playback: after a pause, a stop of a playing cast, or a browser stop of its stream, the cast
-calls `end` on its TV in the background (`_end_on_tv`). The reply does not wait for it, failures are
+calls `end` on its TV in the background (`_end_on_tv`), once for each stream unless it failed. The reply does not wait for it, failures are
 logged as `end_failed` only, and `close()` awaits these calls. A pause on a Chromecast therefore closes
 its player, and on a Fire TV sends Home, which closes the page; resume starts it again. When a stream ends on its own (the relay stream ended or was replaced, or a
 paused cast expired), the same `end` call runs on its TV, best effort. When `end` returns True (a Roku left on its AirPlay screen), the cast sets `leftOpen` to the TV's name in the background (a None answer, nothing ended on a Roku, leaves `leftOpen` as it was); the page then shows the sentence "<TV> stays on its AirPlay screen until you press Home on its remote." It is not set after a move or a pause.
 
 Playback monitor (every TV kind, phase `playing`): while a cast plays, a monitor task (separate from the job task, so a
-new cast or a stop is never blocked) reads its TV with `playback` every `monitor_interval` (5 s). Each reading:
+new cast or a stop is never blocked) reads the relay and its TV with `playback` every `monitor_interval` (5 s). The relay first:
+idle or another stream ends the cast (`ended`, `end` on the TV), and `failed` fails it with `stream_failed`, `end` on the TV and a
+scoped stop, although the TV may still be playing the screen or its buffer. A relay error changes nothing. Then each reading of the TV:
 - Unreadable (`TvUnreachable` or timeout): log `monitor=unknown` and do nothing. A Chromecast keeps playing without
   Beamos, so a lost connection is never a reason to replay.
 - `stopped` (the viewer ended it, or another app or media took over): log `viewer_stopped`, the cast becomes `ended`
@@ -924,7 +935,8 @@ Heal (one policy for every TV kind; phase `reconnecting`, page "Reconnecting to 
 give-up limit, `recover_timeout` (120 s), measures time spent continuously failing to get the picture back, with a
 backoff of `recover_first` 2 s doubling to `recover_max_delay` 15 s. Both carry over from one heal to the next until the
 monitor confirms the picture is back: a reading with the position advancing more than 0.5 s since the last one, or, for
-a reading with no position (or `paused`), `confirm_after` (15 s) after the heal ended (log `recovery confirmed`). Then
+a reading with no position (or `paused`), `confirm_after` (15 s) after the heal ended (log `recovery confirmed`). While the relay
+shows a screen nothing is confirmed: a moving screen is not the picture. Then
 the next heal starts a fresh clock and backoff. Flap bound: a heal that is the 11th (`flap_heals` 10) to start within
 `flap_window` (600 s) gives up, however the earlier ones ended. Each round sleeps the backoff (not before the first
 check of a heal that starts already past the limit or flapping), then:
@@ -948,7 +960,7 @@ check of a heal that starts already past the limit or flapping), then:
 - Back to `playing` starts a new monitor. The project API reports `reconnecting` as `launching`.
 
 Restart (every TV kind): `persist` receives `(tv_id, stream_id)` while a page cast is `playing` or `reconnecting` on any
-TV, and `None` otherwise. The server writes that to `cast.json` (see `state.py`). `restore(tv_id, stream_id)` (called
+TV, or was launched early on one, and `None` otherwise. The server writes that to `cast.json` (see `state.py`). `restore(tv_id, stream_id)` (called
 once at startup) starts a heal at step `attach` with the restored flag. Its relay check is the one above: no ready stream
 with that id clears the saved cast, nothing is played and nothing runs. Then one reading decides:
 - `playing`, `buffering` or `paused`: the cast is re-attached (phase `playing`, monitor started, log
@@ -968,7 +980,7 @@ while a previous job's task is still running its cleanup. An unexpected error fa
 Shutdown (`close()`, called from the app's cleanup) reuses cancel: during `starting_stream` it waits
 for the start reply (bounded by the relay client timeout) and the job stops its own new stream;
 during `checking_tv`, `waking_tv` and `waiting_for_stream` it cancels and then stops the job's own
-stream, scoped, so a replacement gets `409` and keeps running; during `launching` and after `playing` nothing is stopped, because the TV may be playing it (the TV controller's `close()` ends its AirPlay sessions). A
+stream, scoped, so a replacement gets `409` and keeps running; once the TV was launched early, during `launching` and after `playing` nothing is stopped, because the TV may be playing it (the TV controller's `close()` ends its AirPlay sessions). A
 finished job still running its own cleanup is awaited, not cancelled. Each stream is stopped at
 most once. Scoped-stop failures during cleanup are logged by code only and never change the
 reported error.
@@ -990,8 +1002,8 @@ Error messages (exact copy, `<TV>` is the TV name):
 | `relay_bad_response` | `The Beamos service sent an unexpected reply.` |
 | `stream_failed` | `The stream failed to start.` + (` ` + the fixed text for the relay's error code, when it is a known code; raw service text is never shown) |
 | `stream_stopped` | `The stream stopped before it was ready.` |
-| `stream_replaced` | `Another stream replaced this one before it was ready. Nothing was sent to <TV>.` |
-| `stream_timeout` | `The stream wasn't ready after 90 seconds. Nothing was sent to <TV>.` |
+| `stream_replaced` | `Another stream replaced this one before it was ready.` |
+| `stream_timeout` | `The stream wasn't ready after 90 seconds.` |
 | `stream_not_ready` | `The stream isn't ready right now. Try again in a moment.` (move only) |
 | `tv_needs_pairing` | `<TV> needs to be paired again before it can play. Open Settings and choose Pair again.` (raised at once for an Apple TV without `airplay_credentials`; nothing is started, woken or sent) |
 | `tv_lost` | `Lost the connection to <TV> and couldn't get the video back on it.` (recovery gave up; the relay stream is stopped) |
@@ -1214,8 +1226,10 @@ configured id (`unknown_tv`, `Choose a TV from the list.`). Provider checks belo
 Logging: one line per event with codes and TV ids only, for example `cast tv=living-room
 phase=failed code=tv_busy`. Each cast that starts playing or fails also logs `cast tv=<id> start_times
 result=<playing|code>` with the seconds from the request to each step it reached: `accepted` (the relay's 202), `tv_checked` and
-`tv_woken` (only for a TV that was asleep), `tv_ready`, `stream_ready`, `launching` and `total`. The first reading that says the TV plays
+`tv_woken` (only for a TV that was asleep), `tv_ready`, `launching`, `screen` (the TV accepted an early launch), `stream_ready` and `total`.
+After a cast without an early launch, the first reading that says the TV plays
 logs `cast tv=<id> picture elapsed=<s> within=5`: the TV is read every 5 seconds, so the picture came up to 5 seconds earlier.
+After an early launch the TV plays the screen first, so no such line is logged.
 AirPlay logs the parts of its launch: `tv=<id> airplay=playing locate=<s> connect=<s> accept=<s>`. Never URLs, playlist URLs, tokens, passwords, credentials or cookies.
 Settings events log a fixed name and, for TVs, the TV id only (`pairing started`, `pairing finished
 tv=<id>`, `tv paired tv=<id>`, `tv paired tv=<id> protocol=adb` for a Fire TV, `tv removed tv=<id>`, `password changed`).
@@ -1320,6 +1334,7 @@ records launches). Scenarios: success; service offline; busy relay (409); TV bus
 TV unreachable (own stream stopped, scoped, in each of these); a refused cast never touches a sleeping TV;
 TV asleep then woken, with the stream ready before or after it; stream failed, replaced or stopped while the TV
 is checked or woken (the wake is cancelled); stop, cancel and shutdown at each of these steps; TV becomes busy before launch (own stream stopped, scoped);
+an early launch (once, never on a busy TV, off for a kind, and its screen closed after every failure and a cancel but not after a shutdown);
 ready timeout (own stream stopped, scoped); stream replaced during wait (relay not touched);
 stream failed; cast while a cast is active (409); stop during wait (scoped stop); stop with stale
 `streamId` (409, nothing stopped); browser gone (job finishes with no client polling); auth (no

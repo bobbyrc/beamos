@@ -4,3 +4,4 @@
 !*.cjs
 *.test.cjs
 !deploy/entrypoint.sh
+!screens/*.ts

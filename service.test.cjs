@@ -12,7 +12,7 @@ const { createCore, loadInstalled } = require('./relay-plugins.cjs');
 const TOKEN = 'x'.repeat(40);
 const OK = 'https://ok.example/watch/1';
 
-const noId = ({ streamId, ...rest }) => rest;
+const noId = ({ streamId, earlyPlaylistUrl, ...rest }) => rest;
 
 function ts(n) {
   const b = Buffer.alloc(188 * 2, n);
@@ -500,7 +500,7 @@ async function windowed(h) {
   const s = h.src.opened[0];
   const get = name => h.api('GET', h.service.playlistPath().replace('live.m3u8', name), { auth: false });
   return {
-    s,
+    s, get,
     feed: (bytes, duration, over) => { h.advance(1000); s.onSegment({ bytes, duration, discontinuity: false, ...over }); },
     list: async () => { const { text } = await get('live.m3u8'); return { text, seqs: text.match(/\d+(?=\.ts)/g).map(Number) }; },
     status: async n => (await get(`${n}.ts`)).status,
@@ -512,6 +512,7 @@ test('the service lists 120 seconds and still serves the 6 segments before them,
   const w = await windowed(h);
   for (let i = 1; i <= 50; i++) {
     w.feed(unique(i), 4);
+    if (i < 3) continue; // still starting: a request would bring up the screen
     const { seqs } = await w.list();
     assert.deepEqual([seqs[0], seqs.at(-1)], [Math.max(1, i - 29), i]);
     assert.equal(await w.status(Math.max(1, seqs[0] - 6)), 200);
@@ -559,6 +560,7 @@ test('the discontinuity sequence counts a break only once it has left the 120 se
   const tags = text => (text.match(/#EXT-X-DISCONTINUITY\n/g) ?? []).length;
   for (let i = 1; i <= 60; i++) {
     w.feed(unique(i), 4, { discontinuity: i === 5 || i === 20 });
+    if (i < 3) continue; // still starting: a request would bring up the screen
     const { text, seqs } = await w.list();
     const gone = [5, 20].filter(n => n < seqs[0]).length;
     assert.deepEqual([sequence(text), tags(text)], [gone, [5, 20].filter(n => n <= i).length - gone], `after ${i}`);
@@ -581,6 +583,160 @@ test('bytes repeated within 12 segments are a replay, later ones are new media',
   assert.equal((await w.list()).seqs.at(-1), 21);
 }));
 
+const entries = text => [...text.matchAll(/(#EXT-X-DISCONTINUITY\n)?#EXTINF:([\d.]+),\n(\d+)\.ts/g)].map(m => `${m[1] ? '| ' : ''}${Number(m[2])}`);
+
+test('a viewer during the start gets the starting screen, then a fade out and all real video that waited', () => withService(async h => {
+  const w = await windowed(h);
+  const current = async () => noId((await h.api('GET', '/streams/current')).body);
+  const early = (await h.api('GET', '/streams/current')).body.earlyPlaylistUrl;
+  assert.equal(new URL(early).pathname, h.service.playlistPath());
+  w.feed(unique(1), 4); // arrived before the first viewer: it must not play before the screen
+  assert.deepEqual(entries((await w.list()).text), ['1.92', '1.92', '1.92']);
+  assert.deepEqual(await current(), { state: 'starting', error: null, screen: 'starting' });
+  w.feed(unique(2), 4);
+  h.advance(920);
+  h.service.tick();
+  assert.deepEqual(entries((await w.list()).text), ['1.92', '1.92', '1.92', '1.92']);
+  w.feed(unique(3), 4);
+  const { text } = await w.list();
+  assert.deepEqual(entries(text), ['1.92', '1.92', '1.92', '1.92', '0.64', '| 4', '4', '4']);
+  assert.ok((await w.get('6.ts')).buffer.equals(unique(1)));
+  assert.equal((await current()).state, 'ready');
+  assert.equal((await current()).screen, undefined);
+  assert.equal((await h.api('GET', '/streams/current')).body.earlyPlaylistUrl, undefined);
+}));
+
+test('a start that nobody watches never shows a screen', () => withService(async h => {
+  const w = await windowed(h);
+  for (let i = 1; i <= 3; i++) w.feed(unique(i), 4);
+  assert.deepEqual(entries((await w.list()).text), ['4', '4', '4']);
+}));
+
+test('the starting screen is no evidence of a live feed: the start still times out and its playlist is gone', () => withService(async h => {
+  const w = await windowed(h);
+  const path = h.service.playlistPath();
+  await w.list();
+  for (let i = 0; i < 76; i++) { h.advance(1000); h.service.tick(); }
+  assert.deepEqual(noId((await h.api('GET', '/streams/current')).body), { state: 'failed', error: 'startup_timeout' });
+  assert.equal((await h.api('GET', path, { auth: false })).status, 404);
+}));
+
+// Runs the clock while a playlist reply is held: `pass` moves it by 100 ms.
+async function answered(request, pass) {
+  let done = false;
+  const reply = request.finally(() => { done = true; });
+  for (let i = 0; !done && i < 400; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (!done) pass(100);
+  }
+  return reply;
+}
+
+// A viewer that starts at the first of three segments, takes every segment and asks as hls.js does: after half a target
+// duration when nothing is new. Returns the seconds from the last segment to the screen, or null.
+async function outage(h, w, { seconds, takes = true, until = 60 }) {
+  for (let i = 1; i <= 3; i++) w.feed(unique(i), seconds);
+  let taken = 0, clock = 0, last = 0, n = 3;
+  const arrivals = [];
+  const pass = ms => {
+    for (; ms > 0; ms -= 100) {
+      h.advance(100);
+      clock += 100;
+      if (clock >= arrivals[0]) {
+        last = arrivals.shift();
+        w.s.onSegment({ bytes: unique(++n), duration: seconds, discontinuity: false });
+      }
+      h.service.tick();
+    }
+  };
+  const view = async () => {
+    const { seqs } = await answered(w.list(), pass);
+    if (takes) for (const q of seqs.filter(q => q > taken)) await w.get(`${taken = q}.ts`);
+    return (await h.api('GET', '/streams/current')).body.screen;
+  };
+  await view();
+  for (let i = 0, at = 0; i < 6; i++) { // healthy, some segments as late as the longest gap measured
+    const late = Math.min(seconds * 1.05 + 2.3, seconds * 2 - 0.2);
+    arrivals.push(at += Math.round([late, seconds * 2 - late, seconds][i % 3] * 10) * 100);
+  }
+  while (arrivals.length) {
+    pass(seconds * 500);
+    assert.equal(await view(), undefined, 'healthy');
+  }
+  while (clock - last < until * 1000) {
+    if (await view()) return (clock - last) / 1000;
+    pass(seconds * 500);
+  }
+  return null;
+}
+
+test('the reconnecting screen starts at the last request before the viewer runs out of video, never while the stream is healthy', async () => {
+  for (const seconds of [2, 4, 6, 8]) await withService(async h => {
+    const w = await windowed(h);
+    const at = await outage(h, w, { seconds });
+    // It holds three segments when the last one arrives.
+    assert.ok(at >= seconds * 1.1 + 3.2 && at <= 3 * seconds, `${seconds} s segments: ${at}`);
+  });
+});
+
+test('a viewer whose position is unknown gets the screen after three target durations and 2 s, at least 12 s', async () => {
+  for (const [seconds, limit] of [[2, 12], [6, 20]]) await withService(async h => {
+    const at = await outage(h, await windowed(h), { seconds, takes: false });
+    assert.ok(at > limit && at <= limit + seconds / 2 + 1, `${seconds} s segments: ${at}`);
+  });
+});
+
+test('a recovery during the reconnecting screen adds no second break, and the screen ends when the relay is ready again', () => withService(async h => {
+  const w = await windowed(h);
+  assert.ok(await outage(h, w, { seconds: 4 }));
+  h.advance(20001);
+  h.service.tick();
+  assert.deepEqual(noId((await h.api('GET', '/streams/current')).body), { state: 'recovering', error: null, screen: 'reconnecting' });
+  const again = h.src.opened.at(-1);
+  for (let i = 8; i <= 9; i++) again.onSegment({ ...seg(1), bytes: unique(i), duration: 4 }); // seen before the outage: a replay
+  for (let i = 50; i <= 52; i++) {
+    assert.equal((await h.api('GET', '/streams/current')).body.screen, 'reconnecting');
+    again.onSegment({ bytes: unique(i), duration: 4, discontinuity: false });
+  }
+  assert.deepEqual(noId((await h.api('GET', '/streams/current')).body).screen, undefined);
+  const listed = entries((await w.list()).text);
+  assert.equal(listed.filter(e => e.startsWith('|')).length, 2, listed.join(' '));
+  assert.deepEqual(listed.slice(-4), ['0.64', '| 4', '4', '4']);
+}));
+
+test('a held playlist reply is answered as soon as the stream stops or the service closes', async () => {
+  for (const how of ['stop', 'close']) await withService(async h => {
+    const w = await windowed(h);
+    for (let i = 1; i <= 3; i++) w.feed(unique(i), 2);
+    await w.list();
+    await w.get('1.ts');
+    h.advance(4000); // it runs out soon, but the source is not silent for long enough yet
+    const held = w.get('live.m3u8');
+    assert.equal(await Promise.race([held, new Promise(resolve => setTimeout(resolve, 200, 'held'))]), 'held');
+    if (how === 'stop') await h.api('DELETE', '/streams/current');
+    else await h.service.close();
+    assert.equal((await held).status, 404, how);
+  });
+});
+
+test('an 11th reconnecting screen within 10 minutes ends the stream', () => withService(async h => {
+  const w = await windowed(h);
+  let n = 100;
+  for (let i = 1; i <= 3; i++) w.feed(unique(i), 2);
+  for (let shown = 1; shown <= 11; shown++) {
+    let last;
+    for (let i = 0; i < 25; i++) {
+      h.advance(1000);
+      last = await answered(w.get('live.m3u8'), ms => { h.advance(ms); h.service.tick(); });
+      if (last.status !== 200 || (await h.api('GET', '/streams/current')).body.screen) break;
+    }
+    const { state, screen, error } = (await h.api('GET', '/streams/current')).body;
+    if (shown === 11) assert.deepEqual([last.status, state, error], [404, 'failed', 'stream_stale']);
+    else assert.deepEqual([state, screen], ['ready', 'reconnecting'], `screen ${shown}`);
+    w.feed(unique(++n), 2);
+  }
+}));
+
 test('a frozen source repeating the same bytes stays starting with one segment', () => withService(async h => {
   await post(h);
   const s = h.src.opened[0];
@@ -591,7 +747,7 @@ test('a frozen source repeating the same bytes stays starting with one segment',
   const cur = await h.api('GET', '/streams/current');
   assert.deepEqual(noId(cur.body), { state: 'starting', error: null });
   const pl = await h.api('GET', h.service.playlistPath(), { auth: false });
-  assert.deepEqual(pl.text.match(/\d+\.ts/g), ['1.ts']);
+  assert.match(pl.text, /#EXTINF:1\.920,\n3\.ts\n$/); // the starting screen, not the frozen picture
 }));
 
 test('recovery replaying known media stays recovering until recoveryMs, then fails as stream_stale', () => withService(async h => {

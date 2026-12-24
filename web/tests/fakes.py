@@ -45,6 +45,7 @@ class SyntheticRelay:
     """Implements the service contract. Controls: ready_after, fail_with, start_status,
     replace_after, fail_polls (GET polls answered 500), next_response ((status, text) for the next call),
     clients / clients_status / clients_puts (GET and PUT /clients: the allowed-devices list),
+    early (a starting stream has an earlyPlaylistUrl), screen (the `screen` of GET /streams/current),
     player (a dict the GET /streams/current body reports as `player`, None for none).
     Plugins: plugin_store (its installed/ folders with relay.cjs are the stream halves), plugin_errors
     (name -> error), reloads (accepted reloads), builtin_plugins (names)."""
@@ -69,6 +70,8 @@ class SyntheticRelay:
         self.clients_status: int | None = None  # forced status for both /clients methods
         self.clients_puts: list = []  # the clients value of each PUT /clients body
         self.player: dict | None = None
+        self.early = False
+        self.screen: str | None = None
         self.playlists: list[str] = []
         self.plugin_store: Path | None = None
         self.plugin_errors: dict[str, str] = {}
@@ -167,6 +170,10 @@ class SyntheticRelay:
             body["streamId"] = self.stream_id
         if state == "ready":
             body["playlistUrl"] = self._playlist
+        if state == "starting" and self.early:
+            body["earlyPlaylistUrl"] = self._playlist
+        if self.screen is not None:
+            body["screen"] = self.screen
         if self.player is not None:
             body["player"] = self.player
         return body

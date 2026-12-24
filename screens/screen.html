@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- The picture of both screens, 1920 x 1080. make.sh fills in the logo and the text, then draws one frame at a time. -->
+<html lang="en"><head><meta charset="utf-8"><title>Beamos screen</title>
+<style>
+@font-face { font-family: Montserrat; font-weight: 700 800; src: url(../web/beamos_web/static/montserrat.woff2) format("woff2"); }
+html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #0B0E15; }
+body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+svg { width: 520px; height: 520px; }
+p { margin: 24px 0 0; color: #fff; font: 700 76px/1.2 Montserrat, sans-serif; }
+#track { position: relative; overflow: hidden; width: 360px; height: 14px; margin-top: 42px; border-radius: 7px; background: rgba(240, 50, 67, .25); }
+#track i { position: absolute; width: 120px; height: 14px; border-radius: 7px; background: #F03243; }
+</style></head>
+<body><div id="logo"></div><p></p><div id="track"><i></i><i></i></div>
+<script>
+const TRACK = 360, BEAM = 196; // the beam's length in the logo's own units
+const clamp = x => Math.min(1, Math.max(0, x));
+// u runs from 0 to 1 over one loop, and the picture at 1 is the picture at 0.
+function draw(u) {
+  // The segment leaves on the right while it enters on the left, so the track is never without it.
+  document.querySelectorAll('#track i').forEach((part, i) => { part.style.left = `${(u - i) * TRACK}px`; });
+  // The beam's tip shoots out of the eye and slows down at full length, then the tail speeds up after it.
+  const tip = 1 - (1 - clamp(u / 0.5)) ** 2, tail = clamp((u - 0.5) / 0.5) ** 2;
+  const beam = document.querySelector('#logo rect');
+  beam.setAttribute('x', 232 + BEAM * tail);
+  beam.setAttribute('width', BEAM * (tip - tail));
+}
+</script></body></html>

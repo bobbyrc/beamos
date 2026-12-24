@@ -2,13 +2,14 @@ import asyncio
 import contextlib
 import time
 from types import SimpleNamespace
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, mock
 
 import aiohttp
 from aiohttp.test_utils import TestServer
 
 from beamos_web.cast import ACTIVE, MESSAGES, CastBusy, CastConflict, CastManager, CastNotFound
 from beamos_web.config import TvConfig
+from beamos_web.devices.appletv import AppleTv
 from beamos_web.relay import RelayClient, RelayError
 from beamos_web.tv import Playback, TvCommandFailed, TvState, TvUnreachable, TvWakeRefused
 from tests.fakes import TOKEN, FakeTv, SyntheticRelay, unused_origin
@@ -133,7 +134,7 @@ class CastTests(IsolatedAsyncioTestCase):
         self.assertEqual(final["phase"], "playing")
         self.assertIsNone(final["error"])
         self.assertTrue(final["startedAt"].endswith("Z"))
-        self.assertEqual(set(final), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "leftOpen"})
+        self.assertEqual(set(final), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "screen", "leftOpen"})
         self.assertEqual(final["streamId"], self.relay.stream_id)
         self.assertEqual(self.relay.received_urls, [URL])
         self.assertEqual(tv.launched, [("living-room", playlist)])
@@ -280,7 +281,7 @@ class CastTests(IsolatedAsyncioTestCase):
         with self.assertLogs("beamos_web", level="INFO") as logs:
             snap = await self.cast(m)
         self.assert_failed(snap, "stream_timeout",
-                           "The stream wasn't ready after 90 seconds. Nothing was sent to Living Room.")
+                           "The stream wasn't ready after 90 seconds.")
         self.assertEqual(self.relay.stop_requests, [snap["streamId"]])
         self.assertEqual(tv.launched, [])
         self.assert_no_secrets(logs.output, self.relay.playlists[-1])
@@ -290,7 +291,7 @@ class CastTests(IsolatedAsyncioTestCase):
         self.relay.replace_after = 1
         snap = await self.cast(self.manager(FakeTv([TvState.IDLE])))
         self.assert_failed(snap, "stream_replaced",
-                           "Another stream replaced this one before it was ready. Nothing was sent to Living Room.")
+                           "Another stream replaced this one before it was ready.")
         self.assertEqual(self.relay.stop_requests, [])
 
     async def test_stream_failed_known_code_uses_fixed_text(self):
@@ -675,7 +676,7 @@ class CastTests(IsolatedAsyncioTestCase):
             m.view("nope", self.OWNER)
         await settle(m)
         self.assertEqual(m.view(cid, self.OWNER)["phase"], "playing")
-        self.assertEqual(set(m.snapshot()), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "leftOpen"})
+        self.assertEqual(set(m.snapshot()), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "screen", "leftOpen"})
 
     async def test_page_cast_is_never_visible(self):
         m = self.manager(FakeTv([TvState.IDLE]))
@@ -1060,6 +1061,24 @@ class CastTests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.relay.stream_id)
         self.assertEqual(len(tv.launched), 1)
 
+    async def test_resume_expiring_before_the_early_launch_never_launches(self):
+        now = [0.0]
+        tv = FakeTv([TvState.IDLE])
+        m, cid, first = await self.paused_cast(tv, clock=lambda: now[0], cast_lifetime=100, ready_timeout=NEVER)
+        self.relay.early, self.relay.ready_after = True, NEVER
+        check = tv.check
+
+        async def check_then_expire(target):
+            now[0] = 150.0
+            return await check(target)
+
+        tv.check = check_then_expire
+        m.resume(cid, self.OWNER)
+        await settle(m)
+        self.assertEqual(m._state["error"]["code"], "cast_expired")
+        self.assertEqual(len(tv.launched), 1)
+        self.assertEqual(len(self.relay.stop_requests), 2)
+
     async def test_resume_expiring_once_ready_never_launches(self):
         now = [0.0]
         tv = FakeTv([TvState.IDLE])
@@ -1351,6 +1370,29 @@ class CastTests(IsolatedAsyncioTestCase):
         m.release_tv(m.stream_id)
         await m.close()
         self.assertEqual(tv.ended, ["living-room"])
+        m.release_tv(m.stream_id)  # a second end of the same stream: nothing more is sent
+        await m.close()
+        self.assertEqual(tv.ended, ["living-room"])
+
+    async def test_each_pause_of_a_cast_ends_playback_on_the_tv(self):
+        tv = FakeTv([TvState.IDLE])
+        m, cid = await self.api_cast(tv)
+        for ends in (1, 2):
+            await m.pause(cid, self.OWNER)
+            await self._until(lambda: len(tv.ended) == ends)
+            m.resume(cid, self.OWNER)
+            self.assertEqual((await settle(m))["phase"], "playing")
+
+    async def test_a_failed_end_can_be_tried_again(self):
+        tv = FakeTv([TvState.IDLE])
+        m = await self.playing(tv)
+        tv.unreachable = True
+        m.release_tv(m.stream_id)
+        await m.close()
+        tv.unreachable = False
+        m.release_tv(m.stream_id)
+        await m.close()
+        self.assertEqual(tv.ended, ["living-room"])
 
     async def test_end_failure_does_not_break_pause(self):
         tv = FakeTv([TvState.IDLE])
@@ -1442,7 +1484,7 @@ class CastTests(IsolatedAsyncioTestCase):
         self.assertEqual(snap["phase"], "playing")
         self.assertEqual(snap["tv"], {"id": "office", "name": "Office", "kind": "appletv"})
         self.assertIsNone(snap["moveError"])
-        self.assertEqual(set(snap), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "leftOpen"})
+        self.assertEqual(set(snap), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "screen", "leftOpen"})
         self.assertEqual(tv.launched, [("living-room", first_url), ("office", first_url)])
         self.assertEqual(tv.homed, ["living-room"])
         self.assertEqual(self.relay.stop_requests, [])
@@ -2296,3 +2338,119 @@ class CastTests(IsolatedAsyncioTestCase):
         tv.playbacks = []
         self.assertEqual(tv.launch_calls, 1)  # replayed on the open session, never relaunched
         self.assertTrue(any("heal step=replay result=sent" in line for line in logs.output))
+
+    # The player is opened while the stream still starts, so the TV shows the starting screen.
+
+    async def launched_early(self, tv, saved=None, **overrides):
+        self.relay.early, self.relay.ready_after = True, NEVER
+        options = {"ready_timeout": 5.0, "monitor_interval": 0.02} | overrides
+        if saved is not None:
+            options["persist"] = saved.append
+        m = self.manager(tv, **options)
+        m.start("living-room", URL)
+        await self._until(lambda: tv.launched and m.snapshot()["phase"] == "waiting_for_stream")
+        self.assertEqual(tv.launched, [("living-room", self.relay.playlists[0])])
+        return m
+
+    async def test_the_player_opens_once_before_the_stream_is_ready(self):
+        tv, saved = FakeTv([TvState.IDLE]), []
+        with self.assertLogs("beamos_web", "INFO") as logs:
+            m = await self.launched_early(tv, saved)
+            self.assertEqual(saved[-1], ("living-room", self.relay.stream_id))
+            self.relay.ready_after = 0
+            self.assertEqual((await settle(m))["phase"], "playing")
+            await self._until(lambda: tv.readings > 3)
+        self.assertEqual(tv.launch_calls, 1)
+        self.assertEqual(tv.ended, [])
+        self.assertTrue(any(" screen=" in line for line in logs.output), logs.output)
+        self.assertFalse(any("picture" in line for line in logs.output), logs.output)  # the TV plays, but maybe the screen
+
+    async def test_a_kind_can_turn_it_off(self):
+        self.relay.early, self.relay.ready_after = True, NEVER
+        tv = FakeTv([TvState.IDLE])
+        with mock.patch.object(AppleTv, "early_launch", False):
+            m = self.manager(tv, ready_timeout=5.0)
+            m.start("living-room", URL)
+            await self._until(lambda: self.relay._polls > 5)
+            self.assertEqual(tv.launched, [])
+            self.relay.ready_after = 0
+            self.assertEqual((await settle(m))["phase"], "playing")
+        self.assertEqual(tv.launch_calls, 1)
+
+    async def test_a_busy_tv_is_never_interrupted(self):
+        self.relay.early, self.relay.ready_after = True, NEVER
+        for states in ([TvState.BUSY], [TvState.IDLE, TvState.BUSY]):  # the second: it became busy after the check
+            with self.subTest(states):
+                tv = FakeTv(states)
+                self.assertEqual((await self.cast(self.manager(tv)))["error"]["code"], "tv_busy")
+                self.assertEqual(tv.launched, [])
+                self.assertIsNone(self.relay.stream_id)
+
+    async def test_every_failure_clears_the_screen_and_stops_only_this_stream(self):
+        async def fails():
+            self.relay.fail_with = "source_error"
+
+        async def is_replaced():
+            self.relay.replace_after = 0
+
+        async def is_stopped():
+            self.relay._state, self.relay.stream_id = "idle", None
+
+        for change, code in ((fails, "stream_failed"), (is_replaced, "stream_replaced"), (is_stopped, "stream_stopped"),
+                             (None, "stream_timeout")):
+            with self.subTest(code):
+                await self.start_relay()
+                tv, saved = FakeTv([TvState.IDLE]), []
+                m = await self.launched_early(tv, saved, ready_timeout=5.0 if change else 0.2)
+                own = m.snapshot()["streamId"]
+                if change:
+                    await change()
+                self.assertEqual((await settle(m))["error"]["code"], code)
+                await self._until(lambda: tv.ended == ["living-room"])
+                self.assertEqual(set(self.relay.stop_requests) - {own}, set())
+                self.assertIsNone(saved[-1])
+                if code == "stream_replaced":
+                    self.assertIsNotNone(self.relay.stream_id)
+
+    async def test_cancel_clears_the_screen(self):
+        tv = FakeTv([TvState.IDLE])
+        m = await self.launched_early(tv)
+        await m.cancel()  # its caller stops the stream
+        self.assertEqual(m.snapshot()["phase"], "cancelled")
+        m.release_tv(m.stream_id)  # as the page's Stop does next
+        await self._until(lambda: tv.ended)
+        await m.close()
+        self.assertEqual(tv.ended, ["living-room"])
+
+    async def test_a_viewer_who_closes_the_player_ends_the_start(self):
+        tv = FakeTv([TvState.IDLE])
+        m = await self.launched_early(tv)
+        own = m.snapshot()["streamId"]
+        tv.playbacks = [Playback("stopped")]
+        self.assertEqual((await settle(m))["phase"], "ended")
+        self.assertEqual(self.relay.stop_requests, [own])
+        self.assertEqual(tv.ended, [])  # another app may be open by now
+
+    async def test_a_shutdown_leaves_the_screen_and_the_saved_cast_for_the_next_start(self):
+        tv, saved = FakeTv([TvState.IDLE]), []
+        m = await self.launched_early(tv, saved)
+        own = self.relay.stream_id
+        await m.close()
+        self.assertEqual(saved[-1], ("living-room", own))
+        self.assertEqual((tv.ended, self.relay.stop_requests), ([], []))
+
+    async def test_the_relay_is_followed_while_playing(self):
+        for change, phase in (("failed", "failed"), ("idle", "ended")):
+            with self.subTest(change):
+                await self.start_relay()
+                tv = FakeTv([TvState.IDLE])
+                m = self.manager(tv, monitor_interval=0.02)
+                await self.cast(m)
+                self.relay.screen = "reconnecting"
+                await self._until(lambda: m.snapshot()["screen"] == "reconnecting")
+                self.assertEqual(m.snapshot()["phase"], "playing")
+                self.relay.screen = None
+                await self._until(lambda: m.snapshot()["screen"] is None)
+                self.relay._state, self.relay._error = change, "stream_stale"
+                await self._until(lambda: m.snapshot()["phase"] == phase and tv.ended == ["living-room"])
+                self.assertEqual(tv.replays, [])

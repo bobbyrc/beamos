@@ -34,7 +34,9 @@ The service logs JSON lines to stdout. `stream_requested` carries `kind`; for a 
 {"event":"start_failed","error":"no_stream_found","stage":"media","elapsedMs":45210,"playlists":{"200":4},"media":{"403":6},"backlog":0,"fresh":0,"provider":"Example TV","eventName":"Evening News","server":"HD","video":{"paused":true,"readyState":0,"currentTime":0}}
 ```
 
-Every start that becomes ready or fails also logs one `start_timing` line: `result` (`ready` or the error code), `kind`, and `ms`, the milliseconds from the accepted request to the first time each step was reached. A start that is stopped logs none, and neither does a recovery. The steps are `fetched` (the link was read), `browser` (the browser is open), `page` (the page's document is loaded), `playlist` (the first playlist was seen), `candidates` (the page search is over), `segment` (the first segment, which may be from a candidate that is not used), `accepted` (a candidate was chosen) and `total`. A direct playlist link has only `fetched`, `playlist`, `segment` and `total`. A plugin may add steps of its own (see [PLUGINS.md](../PLUGINS.md#open)). Example line:
+A `screen` line follows each change of the [screen](#screens): `screen` is `starting`, `reconnecting` or `null`.
+
+Every start that becomes ready or fails also logs one `start_timing` line: `result` (`ready` or the error code), `kind`, and `ms`, the milliseconds from the accepted request to the first time each step was reached. A start that is stopped logs none, and neither does a recovery. The steps are `fetched` (the link was read), `browser` (the browser is open), `page` (the page's document is loaded), `playlist` (the first playlist was seen), `candidates` (the page search is over), `segment` (the first segment, which may be from a candidate that is not used), `accepted` (a candidate was chosen), `screen` (a viewer asked for the playlist and got the starting screen) and `total`. A direct playlist link has only `fetched`, `playlist`, `segment`, `screen` and `total`. A plugin may add steps of its own (see [PLUGINS.md](../PLUGINS.md#open)). Example line:
 
 ```json
 {"event":"start_timing","result":"ready","kind":"public","ms":{"fetched":410,"browser":520,"page":1010,"playlist":1900,"segment":3400,"candidates":5600,"accepted":5610,"total":8000}}
@@ -68,7 +70,7 @@ A plugin, built in or installed, can add more authenticated routes, and it suppl
 {"state": "ready", "error": null, "streamId": "3f9c2a1e7b04d8a6c5e91f20", "playlistUrl": "http://192.168.1.20:18763/<token>/live.m3u8"}
 ```
 
-`state` is `idle`, `starting`, `ready`, `recovering` or `failed`. `streamId` is present in every non-idle state and stays the same through recovery. `playlistUrl` appears only when `state` is `ready`. `player` appears only after a Fire TV page has reported, and clears when the stream ends or changes. It holds `peer`, `page`, `state` (`loading`, `playing`, `buffering`, `paused`, `error` or `left`), `position`, `muted`, `visible`, `fullscreen`, `recoveries` and `ageMs`. The web controller reads it; the browser never receives it.
+`state` is `idle`, `starting`, `ready`, `recovering` or `failed`. `streamId` is present in every non-idle state and stays the same through recovery. `playlistUrl` appears only when `state` is `ready`. `earlyPlaylistUrl` appears only while `state` is `starting`: it is the same playlist, for a client that wants to open its player before the stream is ready and show the [starting screen](#screens). `screen` is `starting` or `reconnecting` while that screen is in the playlist instead of the source's video, and absent otherwise. `player` appears only after a Fire TV page has reported, and clears when the stream ends or changes. It holds `peer`, `page`, `state` (`loading`, `playing`, `buffering`, `paused`, `error` or `left`), `position`, `muted`, `visible`, `fullscreen`, `recoveries` and `ageMs`. The web controller reads it; the browser never receives it.
 
 **Fire TV player page.** The relay serves the page a Fire TV opens, on its TCP listener only, at `/<token>/player`, with its script at `/<token>/player.js`, hls.js at `/<token>/hls.js`, and a report route, `POST /<token>/player/status`. The token is the stream's own link token, so these need no bearer token. The routes check in order: a client outside the allowed list gets 403, a wrong method 405, and a token that is not the live stream's 404. The report is JSON of at most 512 bytes with exactly the keys above; anything else gets 400, and a success gets 204. A report is ignored (still with 204) when the stored report comes from the same address, has a larger page load time, and arrived under 15 seconds ago, so an old tab cannot speak over the page that replaced it. Every one of the four responses has `cache-control: no-store`, `x-content-type-options: nosniff` and `referrer-policy: no-referrer`, and none has a CORS header. The page also has a `content-security-policy`.
 
@@ -85,7 +87,7 @@ curl -s http://192.168.1.20:18763/streams/current -H "Authorization: Bearer $BEA
 Error codes, set in `error` when `state` is `failed`:
 
 - `startup_timeout`: no readiness within 75 seconds.
-- `stream_stale`: segments stopped and recovery did not bring them back.
+- `stream_stale`: segments stopped and recovery did not bring them back, or they stopped too often (see [Screens](#screens)).
 - `source_error`: the source failed in a way that has no more specific code.
 - `source_unavailable`: the source could not be loaded.
 - `no_stream_found`: the page loaded but no playable stream appeared.
@@ -95,7 +97,7 @@ Error codes, set in `error` when `state` is `failed`:
 - `blocked_address`: the source resolved to a non-public address.
 - `browser_unavailable`: the browser (bundled Chromium, or Google Chrome with `BEAMOS_BROWSER_CHANNEL=chrome`) could not start.
 
-Client guidance: poll `GET /streams/current` for up to 90 seconds. Deep-link to `playlistUrl` only when `state` is `ready` and `streamId` matches the id your POST returned.
+Client guidance: poll `GET /streams/current` for up to 90 seconds. Deep-link to `playlistUrl` only when `state` is `ready` and `streamId` matches the id your POST returned. A client that opens `earlyPlaylistUrl` sooner must close its player itself if the start fails.
 
 ## Playlist
 
@@ -107,11 +109,23 @@ The playlist lists the newest segments that together cover at least 120 seconds,
 
 The relay stores what the playlist lists plus 6 older segments, for a player that read the previous playlist. Stored segments take at most 256 MiB. Above that the oldest are dropped and the window gets shorter, but the 12 newest are always kept (6 listed and 6 older). At a high bitrate the window can therefore be too short to pause.
 
+## Screens
+
+While there is no video to show, the relay puts one of two short clips in the playlist: "Starting stream" for a viewer who opens the playlist before the stream is ready, and "Reconnecting…" when the source's video stops for too long. The clips are finished MPEG-TS files in `screens/` (made by `screens/make.sh`), so no encoder runs in the service. `relay-screens.cjs` repeats a 1.92-second loop with continuous timestamps, between a fade in (part of the first clip) and a fade out (0.64 seconds). A discontinuity marker separates a screen from the source's video. A screen starts with 3 clips, enough for a player to start, and then grows by one every 1.92 seconds.
+
+- **Starting.** The screen starts at the first playlist request of a stream that is `starting`. Real segments that arrive meanwhile are held, and are listed together, after the fade out, when the stream becomes ready. A start that nobody watches never shows it.
+- **Reconnecting.** The decision is made when a playlist request arrives. The relay follows each viewer's position: it plays on from the first segment it asked for. The screen starts if this reply has no new video, the viewer runs out before it is expected to ask again, and the source has been silent for longer than a healthy one ever is (1.1 times the seconds of video that arrive together, plus 3.2 seconds). When that last limit is less than 3 seconds away, the reply is held until then or until new video arrives. A viewer that has stopped asking is not counted. Players behind one address count as one viewer. For a viewer that never took a segment, the limit is 3 target durations plus 2 seconds, at least 12 and at most 32.
+- The screen ends when the source delivers again: at the next new segment, or, after a restart of the source, when the stream is ready again.
+- Clips never count as video: not for readiness, for the 20-second silence that starts a recovery, or for any limit.
+- The 11th reconnecting screen within 10 minutes ends the stream with `stream_stale`.
+
+The position is a guess. Opening the player, a pause and a stall are not seen, and each makes the viewer hold more video than the relay thinks, so the screen can come a little early.
+
 ## Lifecycle
 
 - Readiness needs at least 3 segments in the playlist, at least one of them new. Segments already in the source's playlist when the stream started (the backlog) count towards the 3, but only a new one proves the feed is live, so the backlog is held until then. Backlog before a break in the media is dropped, so playback does not start with a hole. Repeated segments are ignored. So a page that loads but never produces video, or a frozen playlist, never reports ready. If a new segment comes more than 20 seconds after the previous new one, the count starts again.
 - Startup has a 75-second limit. Missing readiness by then gives `failed` with `startup_timeout`.
-- A ready stream with no new segment for 20 seconds becomes `recovering`. The source restarts and the playlist continues with a discontinuity marker.
+- A ready stream with no new segment for 20 seconds becomes `recovering`. The source restarts and the playlist continues with a discontinuity marker. A viewer who runs out of video meanwhile gets the [reconnecting screen](#screens).
 - Recovery has a 45-second limit and follows the same rule, counting only segments since the restart. Anything already served, and any backlog listed before it, is dropped, so older media never follows newer. Missing readiness gives `failed` with `stream_stale`.
 - No playlist or segment requests for 3 minutes makes the stream idle.
 - A stream lasts at most 3 hours.
