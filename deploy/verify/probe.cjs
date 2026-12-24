@@ -141,17 +141,15 @@ async function browserChecks(allowRaw) {
     }
     const allowUrl = env.PROBE_ALLOW_URL || 'https://example.com/';
     if (allowUrl !== 'skip' && allowRaw !== 'skip') {
-      const page = await browser.newPage();
+      const visit = async () => (await browser.newPage()).goto(allowUrl, { timeout: 10000 });
       try {
-        const visit = () => page.goto(allowUrl, { timeout: 10000 });
         // A new container's interface may still be settling; only that one error is retried, and only for an allowed URL.
+        // In a new page, because the first page's error screen would interrupt the retry.
         const r = await visit().catch(e => { if (!/ERR_NETWORK_CHANGED/.test(e.message)) throw e; return visit(); });
         const status = r ? r.status() : 'no response';
         report(`browser-allow ${allowUrl}`, 'allow', r && r.status() < 400, status);
       } catch (e) {
         report(`browser-allow ${allowUrl}`, 'allow', false, firstLine(e));
-      } finally {
-        await page.close().catch(() => {});
       }
     }
   } finally {
