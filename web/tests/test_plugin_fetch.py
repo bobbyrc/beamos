@@ -232,6 +232,18 @@ class UnpackTests(unittest.TestCase):
         self.assertEqual((refusal.status, refusal.code), (422, "too_large"))
         self.assert_only_into()
 
+    def test_many_global_headers_are_refused(self):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz", format=tarfile.PAX_FORMAT) as tar:
+            for i in range(3000):
+                info = tarfile.TarInfo("pax_global_header")
+                info.type = tarfile.XGLTYPE
+                info.pax_headers = {"comment": f"c{i}"}
+                tar.addfile(info)
+        refusal = self.refused(buffer.getvalue())
+        self.assertEqual((refusal.status, refusal.code), (422, "bad_archive"))
+        self.assert_only_into()
+
     def test_broken_archives(self):
         good = top(entry("top/a", b"x" * 5000))
         for label, data in {"truncated": good[:-40], "not gzip": b"not gzip at all"}.items():

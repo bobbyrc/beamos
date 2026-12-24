@@ -7,6 +7,7 @@ import dataclasses
 import json
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
@@ -15,6 +16,7 @@ import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
 
 from beamos_web.app import PLUGIN_ADMIN, create_app
+from beamos_web.plugin_admin import PluginAdmin
 from beamos_web.plugin_fetch import GitHub, PluginRefused
 from beamos_web.plugin_store import PluginStore
 from beamos_web.relay import RelayClient, RelayError
@@ -455,3 +457,146 @@ class PluginApiTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.delete("/api/plugins/github", headers=self.auth())).status, 204)
         self.assertEqual((await self.client.get("/api/plugins/github",
                                                 headers={"Cookie": self.cookie})).status, 200)
+
+    # Sign-out, rate limits, path masking and the reload that retries
+
+    async def sign_in_github(self) -> None:
+        self.github.users[ACCESS] = "octo-tester"
+        self.sign_in.answers = [{"access_token": ACCESS}]
+        resp = await self.client.post("/api/plugins/github", json={}, headers=self.auth())
+        self.assertEqual(resp.status, 200, await resp.text())
+        state: dict = {}
+        for _ in range(200):
+            state = await (await self.client.get("/api/plugins/github", headers={"Cookie": self.cookie})).json()
+            if state["state"] != "pending":
+                break
+            await asyncio.sleep(0.05)
+        self.assertEqual(state["state"], "signed_in")
+
+    async def test_sign_out_failure_is_503_and_still_signed_in(self) -> None:
+        await self.start(login=True)
+        await self.sign_in_github()
+        with patch("beamos_web.state.os.unlink", side_effect=PermissionError("denied")):
+            resp = await self.client.delete("/api/plugins/github", headers=self.auth())
+        await self.error_of(resp, 503, "state_unavailable")
+        plugins = await (await self.client.get("/api/plugins", headers={"Cookie": self.cookie})).json()
+        self.assertTrue(plugins["github"]["signedIn"])
+
+    async def test_rate_limited_anonymous_lookup_retries_with_token_only_when_signed_in(self) -> None:
+        await self.start(login=True)
+        await self.sign_in_github()
+        self.github.private["octo/secret-hello"] = ACCESS
+        self.github.commits[("octo/secret-hello", "HEAD")] = SHA_C
+        self.github.archives[SHA_C] = make_archive(hello_files("secret", web=False, name="quiet", title="Quiet"))
+        original = GitHub.commit
+
+        async def limited(github, link, token):
+            if token is None:
+                raise PluginRefused(503, "github_rate_limited", "GitHub is rate limiting this address.")
+            return await original(github, link, token)
+
+        with patch.object(GitHub, "commit", limited):
+            check = await self.check(SECRET_LINK)
+            self.assertEqual(check["name"], "quiet")
+            resp = await self.install(check)
+            self.assertEqual(resp.status, 200, await resp.text())
+            self.assertFalse((await self.listing())["quiet"]["private"])  # rate limit is not "not found"
+            resp = await self.client.delete("/api/plugins/github", headers=self.auth())
+            self.assertEqual(resp.status, 204)
+            await self.error_of(await self.client.post("/api/plugins/check", json=SECRET_LINK, headers=self.auth()),
+                                503, "github_rate_limited")
+
+    async def test_paths_in_errors_are_masked_but_routes_and_urls_stay(self) -> None:
+        await self.start()
+        admin = self.client.app[PLUGIN_ADMIN]
+        cases = [
+            ("file:///var/lib/x/secret.db", "a file on the server"),
+            ("'/srv/My Data/x/k'", "a file on the server"),
+            ("/secrets", "a file on the server"),
+            ("/var/lib/x/secret.db", "a file on the server"),
+            ("ENOENT:/srv/app/key", "ENOENT:a file on the server"),
+            ("/api/hello", "/api/hello"),
+            ("https://github.com/octo/hello", "https://github.com/octo/hello"),
+        ]
+        for text, expected in cases:
+            self.assertEqual(admin._public("hello", text), expected, text)
+
+    def fast_retry(self) -> None:
+        original = PluginAdmin.__init__
+
+        def init(admin, *args, **kwargs):
+            original(admin, *args, **kwargs)
+            admin._reload_retry = 0.01
+
+        self.enterContext(patch.object(PluginAdmin, "__init__", init))
+
+    def scripted_reloads(self, *answers: str) -> list[int]:
+        """reload_plugins answers in turn: "ok" runs the real call, any other word is a RelayError code."""
+        real = RelayClient.reload_plugins
+        calls: list[int] = []
+
+        async def fake(relay_client, *args, **kwargs):
+            calls.append(1)
+            answer = answers[min(len(calls), len(answers)) - 1]
+            if answer == "ok":
+                return await real(relay_client, *args, **kwargs)
+            raise RelayError(answer)
+
+        self.enterContext(patch.object(RelayClient, "reload_plugins", fake))
+        return calls
+
+    async def wait_for_calls(self, calls: list[int], count: int) -> None:
+        for _ in range(300):
+            if len(calls) >= count:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)  # a further call, if any, would show up here
+        self.assertEqual(len(calls), count)
+
+    async def test_undo_reload_that_is_busy_is_retried_until_the_relay_takes_it(self) -> None:
+        self.fast_retry()
+        await self.start()
+        await self.install_hello()
+        files = hello_files("two")
+        files["web/plugin.py"] = WEB_RAISES
+        self.publish(SHA_B, files)
+        check = await (await self.client.post("/api/plugins/hello/check", json={}, headers=self.auth())).json()
+        reloads = self.relay.reloads
+        calls = self.scripted_reloads("ok", "relay_busy", "ok")
+        message = await self.error_of(await self.install(check), 422, "plugin_failed")
+        self.assertTrue(message.endswith("Beamos keeps trying to put the old one back."), message)
+        await self.wait_for_calls(calls, 3)
+        self.assertEqual(self.relay.reloads, reloads + 2)  # the first reload and the retry; the busy one changed nothing
+        self.assertEqual(await self.route_text("/api/hello"), '{"version": "one"}')
+
+    async def test_startup_recovery_retries_when_the_relay_is_busy_first(self) -> None:
+        self.fast_retry()
+        await self.start()
+        await self.install_hello()
+        self.publish(SHA_B, hello_files("two"))
+        check = await (await self.client.post("/api/plugins/hello/check", json={}, headers=self.auth())).json()
+        with patch.object(RelayClient, "reload_plugins", side_effect=Crash()):
+            with self.assertRaises(Crash):
+                await self.client.app[PLUGIN_ADMIN].install(check["checkId"])
+        calls = self.scripted_reloads("relay_busy", "ok")
+        await self.restart()
+        await self.wait_for_calls(calls, 2)
+        self.assertEqual(await self.route_text("/api/hello"), '{"version": "one"}')
+
+    async def test_close_ends_a_waiting_reload_promptly(self) -> None:
+        await self.start()  # the default retry is 30 s, so only close() can end the wait quickly
+        await self.install_hello()
+        files = hello_files("two")
+        files["web/plugin.py"] = WEB_RAISES
+        self.publish(SHA_B, files)
+        check = await (await self.client.post("/api/plugins/hello/check", json={}, headers=self.auth())).json()
+        self.scripted_reloads("ok", "relay_busy")
+        await self.error_of(await self.install(check), 422, "plugin_failed")
+        admin = self.client.app[PLUGIN_ADMIN]
+        self.assertIsNotNone(admin._task)
+        self.assertFalse(admin._task.done())
+        started = time.monotonic()
+        await self.client.close()
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertTrue(admin._task.cancelled() or admin._task.done())
+

@@ -27,7 +27,10 @@ RELAY_DOWN = "The streaming service didn't answer, so this plugin's stream part 
 CASTING = "Something is playing. Stop it first, then try again."
 STORE_UNAVAILABLE = "Couldn't save the plugin on this server. Check its free space."
 RESTART = " Restart Beamos to finish putting the old state back."
-_ABSOLUTE_PATH = re.compile(r"(?<![\w/])/(?!api/)[\w.@+-]+(?:/[\w.@+-]+)+/?")
+_QUOTED_PATH = re.compile(r"""(['"])/(?!api/)[^'"]*\1""")  # a quoted path is masked whole, spaces and all
+_FILE_URL = re.compile(r"file://\S*")
+_ABSOLUTE_PATH = re.compile(r"(?<![\w/])/(?!api/)[\w.@+-]+(?:/[\w.@+-]+)*/?")  # http(s) URLs stay readable
+RELOAD_RETRY = 30.0
 
 log = logging.getLogger("beamos_web")
 
@@ -51,7 +54,7 @@ def _now() -> str:
 class PluginAdmin:
     def __init__(self, *, store: PluginStore | None, live: LivePlugins, builtin_dir: Path | None, helpers: dict,
                  relay: Callable[[], RelayClient], github: GitHub, login: GitHubLogin, secrets: tuple[str, ...],
-                 check_ttl: float = CHECK_TTL):
+                 check_ttl: float = CHECK_TTL, reload_retry: float = RELOAD_RETRY):
         self._store = store
         self._live = live
         self._builtin_dir = builtin_dir
@@ -61,6 +64,7 @@ class PluginAdmin:
         self._login = login
         self._secrets = secrets
         self._check_ttl = check_ttl
+        self._reload_retry = reload_retry
         self._lock = asyncio.Lock()
         self._errors: dict[str, str] = {}
         self._pending: _Check | None = None
@@ -89,7 +93,8 @@ class PluginAdmin:
             folder = self._store.installed / name
             for prefix in (str(folder) + "/", str(folder.resolve()) + "/"):
                 text = text.replace(prefix, "")
-        text = _ABSOLUTE_PATH.sub("a file on the server", text)
+        for pattern in (_QUOTED_PATH, _FILE_URL, _ABSOLUTE_PATH):
+            text = pattern.sub("a file on the server", text)
         for secret in self._secrets:
             if secret:
                 text = text.replace(secret, "[hidden]")
@@ -97,12 +102,20 @@ class PluginAdmin:
 
     async def start(self) -> None:
         if self._store is not None and self._store.recovered:
-            self._task = asyncio.create_task(self._reload_after_recovery())
+            self._ensure_reload()  # a restarted relay may still run the version that was undone
 
-    async def _reload_after_recovery(self) -> None:
-        # A restarted relay may still run the version that was undone.
-        with contextlib.suppress(RelayError):
-            await self._relay().reload_plugins()
+    def _ensure_reload(self) -> None:
+        # At most one reload task; a finished one may be replaced. Waiting holds no lock.
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._reload_until_done())
+
+    async def _reload_until_done(self) -> None:
+        while True:
+            try:
+                await self._relay().reload_plugins()
+                return
+            except RelayError:
+                await asyncio.sleep(self._reload_retry)
 
     async def close(self) -> None:
         if self._pending is not None:
@@ -186,7 +199,8 @@ class PluginAdmin:
     async def check(self, repo: Any) -> dict[str, Any]:
         link = parse_link(repo)
         async with self._exclusive():
-            return await self._fetch(link, *await self._commit(link), expect=None)
+            commit, token, private = await self._commit(link)
+            return await self._fetch(link, commit, token, private, expect=None)
 
     async def check_update(self, name: str) -> dict[str, Any]:
         async with self._exclusive():
@@ -197,35 +211,41 @@ class PluginAdmin:
                 raise PluginRefused(409, "no_link", "Beamos doesn't know where this plugin came from. "
                                                     "Add it again with its link.")
             link = parse_link(record.repo)
-            commit, token = await self._commit(link)
+            commit, token, private = await self._commit(link)
             if commit == record.commit:
                 return {"upToDate": True}
-            return await self._fetch(link, commit, token, expect=name)
+            return await self._fetch(link, commit, token, private, expect=name)
 
-    async def _commit(self, link: Link) -> tuple[str, str | None]:
-        """The commit to install and the token needed to read the repository (None when public)."""
+    async def _commit(self, link: Link) -> tuple[str, str | None, bool]:
+        """The commit, the token needed to read it (None when none was used), and whether it is private."""
         try:
-            return await self._github.commit(link, None), None
+            return await self._github.commit(link, None), None, False
+        except PluginRefused as failure:
+            if failure.code not in ("repo_not_found", "github_rate_limited"):
+                raise
+            anonymous = failure
+        if not self._login.signed_in:
+            if anonymous.code == "github_rate_limited":
+                raise anonymous
+            if self._login.available:
+                message = ("GitHub has no public repository or branch at that address. "
+                           "If it is private, sign in to GitHub first.")
+            else:
+                message = ("GitHub has no public repository or branch at that address. It may be private, "
+                           "and signing in to GitHub isn't set up on this server.")
+            raise PluginRefused(404, "repo_not_found", message)
+        # Signed in: the token has its own rate limit, so a rate-limited anonymous lookup is retried with it too.
+        try:
+            commit, token = await self._login.using(lambda t: self._github.commit(link, t))
         except PluginRefused as failure:
             if failure.code != "repo_not_found":
                 raise
-        if self._login.signed_in:
-            try:
-                return await self._login.using(lambda token: self._github.commit(link, token))
-            except PluginRefused as failure:
-                if failure.code != "repo_not_found":
-                    raise
-                raise PluginRefused(404, "repo_not_found", "Beamos can't see that repository or branch. "
-                                                           "If it is private, choose it for Beamos on GitHub.")
-        if self._login.available:
-            message = ("GitHub has no public repository or branch at that address. "
-                       "If it is private, sign in to GitHub first.")
-        else:
-            message = ("GitHub has no public repository or branch at that address. It may be private, "
-                       "and signing in to GitHub isn't set up on this server.")
-        raise PluginRefused(404, "repo_not_found", message)
+            raise PluginRefused(404, "repo_not_found", "Beamos can't see that repository or branch. "
+                                                       "If it is private, choose it for Beamos on GitHub.")
+        return commit, token, anonymous.code == "repo_not_found"
 
-    async def _fetch(self, link: Link, commit: str, token: str | None, expect: str | None) -> dict[str, Any]:
+    async def _fetch(self, link: Link, commit: str, token: str | None, private: bool,
+                     expect: str | None) -> dict[str, Any]:
         self._drop_pending()
         try:
             folder = self._store.new_staging()
@@ -251,7 +271,7 @@ class PluginAdmin:
             raise
 
         check = _Check(id=secrets.token_urlsafe(16), name=manifest.name, manifest=manifest, link=link,
-                       commit=commit, private=token is not None, folder=folder)
+                       commit=commit, private=private, folder=folder)
         self._pending = check
         check.timer = asyncio.get_running_loop().call_later(self._check_ttl, self._expire, check.id)
         record = self._store.records.get(manifest.name)
@@ -338,18 +358,28 @@ class PluginAdmin:
         self._live.show(before)
         self._errors.clear()
         self._errors.update(errors)
-        suffix = ""
+        rolled_back = True
         try:
             await asyncio.to_thread(self._store.rollback)
         except OSError:
-            suffix = RESTART
+            rolled_back = False
         relay_busy = isinstance(failure, RelayError) and failure.code == "relay_busy"
+        reload_failed = False
         if not relay_busy:  # a busy relay changed nothing, so there is nothing to reload
             try:
                 await self._relay().reload_plugins()
             except RelayError:
-                suffix = suffix or (RESTART if not isinstance(failure, RelayError)
-                                    else " If this keeps happening, restart the streaming service.")
+                reload_failed = True
+        suffix = ""
+        if not rolled_back:
+            suffix = RESTART  # the disk may hold the new version, so nothing is retried
+        elif reload_failed:
+            self._ensure_reload()
+            if isinstance(failure, RelayError):
+                suffix = " If this keeps happening, restart the streaming service."
+            else:
+                suffix = (" The streaming service may still run the rejected version. "
+                          "Beamos keeps trying to put the old one back.")
 
         if relay_busy:
             refused = PluginRefused(409, "casting", CASTING)

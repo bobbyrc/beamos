@@ -82,6 +82,7 @@
   var pollFlight = false;
   var copyTimer = null;
   var pendingResult = null;
+  var focusAfterList = null; // a row name whose button gets focus once the list is drawn again
 
   // A reload after an install, update or remove keeps its result in the history entry; show it once.
   if (history.state && typeof history.state.pluginResult === "string") {
@@ -107,6 +108,9 @@
     button.setAttribute("aria-busy", on ? "true" : "false");
     var spinner = button.querySelector(".spinner");
     if (spinner) spinner.hidden = !on;
+    // Disabling the focused button drops focus to the body; give it back when the button works again.
+    var active = document.activeElement;
+    if (!on && (!active || active === document.body) && button.offsetParent !== null) button.focus();
   }
 
   function busy(button) {
@@ -234,6 +238,8 @@
     var meta = el("span", "tv-host");
     if (p.source === "built-in") {
       meta.textContent = "Part of this server's image. It can't be removed here.";
+    } else if (!p.repo) {
+      meta.textContent = "Source unknown";
     } else {
       meta.appendChild(link(p.repo, repoText(p.repo)));
       if (p.commit) {
@@ -291,9 +297,14 @@
   }
 
   function renderList() {
+    var focused = document.activeElement;
+    var row = focused && focused.closest ? focused.closest("#plugin-list .tv-item") : null;
+    var keep = row && focused.getAttribute("data-action") ? [row.getAttribute("data-name"), focused.getAttribute("data-action")] : null;
     clearChildren(els.list);
     plugins.forEach(function (p) { els.list.appendChild(buildRow(p)); });
     els.empty.hidden = !listLoaded || plugins.length > 0;
+    var again = keep && rowControl(keep[0], keep[1]);
+    if (again) again.focus();
   }
 
   // The first form again, with the link still filled in.
@@ -319,9 +330,10 @@
     els.repo.appendChild(link(info.repo, repoText(info.repo)));
     clearChildren(els.commit);
     els.commit.appendChild(commitNode(info.repo, info.commit, info.commit));
-    els.replaces.hidden = !info.replaces;
+    var oldCommit = !!(info.replaces && info.replaces.commit);
+    els.replaces.hidden = !oldCommit;
     clearChildren(els.replacesCommit);
-    if (info.replaces) {
+    if (oldCommit) {
       var oldRepo = (old && old.repo) || info.repo;
       els.replacesCommit.appendChild(commitNode(oldRepo, info.replaces.commit, info.replaces.commit.slice(0, 7)));
     }
@@ -350,11 +362,18 @@
     }
   }
 
-  // The check is used up on the server: start again from the link, which stays filled in.
+  // The check is used up on the server. From a link, start again at the link; from an update, the message
+  // goes under that row, and its button gets focus once the list is drawn again.
   function backToForm(message) {
+    var from = review && review.from;
     showForm();
-    BW.setError(els.formError, null, message);
-    els.link.focus();
+    if (from) {
+      rowErrors[from] = message;
+      focusAfterList = from;
+    } else {
+      BW.setError(els.formError, null, message);
+      els.link.focus();
+    }
     loadList();
   }
 
@@ -434,10 +453,12 @@
     }
     var my = seq;
     setBusy(els.install, true);
+    els.cancel.disabled = true;
     els.installProgress.hidden = false;
     send("POST", "/api/plugins/install", { checkId: info.checkId, password: password }).then(function (res) {
       if (!res || my !== seq) return;
       setBusy(els.install, false);
+      els.cancel.disabled = false;
       els.installProgress.hidden = true;
       if (res.status === 200 && res.data && Array.isArray(res.data.plugins)) {
         installDone(res.data, info);
@@ -459,6 +480,7 @@
     }).catch(function () {
       if (my !== seq) return;
       setBusy(els.install, false);
+      els.cancel.disabled = false;
       els.installProgress.hidden = true;
       BW.setError(els.reviewError, null, NETWORK);
       loadList();
@@ -563,6 +585,10 @@
       els.add.hidden = !canInstall;
       renderList();
       renderGithub();
+      if (focusAfterList) {
+        focusRow(focusAfterList, "update");
+        focusAfterList = null;
+      }
       if (pendingResult && !els.view.hidden) {
         setResult(pendingResult);
         pendingResult = null;
@@ -583,7 +609,7 @@
     els.outPanel.hidden = next !== "out";
     els.pendingPanel.hidden = next !== "pending";
     els.inPanel.hidden = next !== "in";
-    BW.setError(els.githubError, null, next === "out" && error ? error : "");
+    BW.setError(els.githubError, null, error || "");
   }
 
   function renderGithub() {
@@ -662,37 +688,45 @@
   }
 
   function signedIn() {
+    // Only a sign-in started from the form's offer follows a failed check; the card's sign-in shows no line.
+    var fromForm = !els.access.hidden;
     showGithub("in");
     els.signedInText.focus();
     els.access.hidden = true;
     rowAccess = {};
-    showProgress("Signed in. Check the link again.");
+    if (fromForm) {
+      BW.setError(els.formError, null, ""); // it said to sign in first
+      showProgress("Signed in. Check the link again.");
+    }
     loadList();
   }
 
-  // Cancel (before GitHub answers) and sign out both delete the server's sign-in.
+  // Cancel (before GitHub answers) and sign out both delete the server's sign-in. A failed delete keeps the
+  // panel the person was on: the signed-in panel stays signed in, and a pending sign-in keeps polling.
   function endGithub(button) {
     var my = seq;
-    stopPolling();
+    var was = phase;
     setBusy(button, true);
     send("DELETE", "/api/plugins/github").then(function (res) {
       if (!res || my !== seq) return;
       setBusy(button, false);
       if (res.status === 204) {
+        stopPolling();
         if (github) {
           github.signedIn = false;
           github.login = null;
         }
         showGithub("out");
-      } else {
-        showGithub("out", BW.errorMessage(res, "Couldn't sign out of GitHub. Try again."));
+        els.signIn.focus();
+        return;
       }
-      els.signIn.focus();
+      showGithub(was, BW.errorMessage(res, "Couldn't sign out of GitHub. Try again."));
+      if (was === "in") els.signOut.focus();
     }).catch(function () {
       if (my !== seq) return;
       setBusy(button, false);
-      showGithub("out", NETWORK);
-      els.signIn.focus();
+      showGithub(was, NETWORK);
+      if (was === "in") els.signOut.focus();
     });
   }
 
@@ -710,7 +744,7 @@
     var selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    els.hint.textContent = "Press and hold the code to copy it.";
+    els.hint.textContent = "The code is selected. Copy it from here.";
     els.hint.hidden = false;
   }
 
@@ -760,6 +794,7 @@
     rowResults = {};
     confirmName = null;
     pendingResult = null;
+    focusAfterList = null;
     clearChildren(els.list);
     setResult("");
     els.link.value = "";
@@ -769,6 +804,7 @@
     showForm();
     setBusy(els.check, false);
     setBusy(els.install, false);
+    els.cancel.disabled = false;
     setBusy(els.signIn, false);
     els.code.textContent = "";
     els.copy.textContent = "Copy";

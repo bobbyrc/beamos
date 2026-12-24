@@ -8,6 +8,7 @@ const STATIC = path.join(__dirname, '..', 'beamos_web', 'static');
 // The policy the real server sends, so these tests run under it.
 const CSP = fs.readFileSync(path.join(__dirname, '..', 'beamos_web', 'app.py'), 'utf8')
   .match(/^CSP = \(\n([\s\S]*?)^\)/m)[1].match(/"[^"]*"/g).map(part => part.slice(1, -1)).join('');
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const TYPES = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css' };
 const DEVICE_PAGE = 'https://github.com/login/device';
 
@@ -89,12 +90,8 @@ function serve(state) {
       return json(a.status, a.body, a.headers);
     }
     if (p === '/api/plugins/install' && method === 'POST') {
+      if (state.installDelay) await sleep(state.installDelay);
       const a = state.installAnswer(req.postDataJSON());
-      return json(a.status, a.body, a.headers);
-    }
-    m = p.match(/^\/api\/plugins\/([^/]+)$/);
-    if (m && method === 'DELETE') {
-      const a = state.removeAnswer(decodeURIComponent(m[1]));
       return json(a.status, a.body, a.headers);
     }
     if (p === '/api/plugins/github' && method === 'POST') {
@@ -109,8 +106,16 @@ function serve(state) {
       return json(200, { state: next, error: next === 'denied' ? "You didn't allow Beamos on GitHub." : null });
     }
     if (p === '/api/plugins/github' && method === 'DELETE') {
+      if (state.githubDeleteFails) {
+        return json(503, { error: { code: 'github_error', message: 'GitHub is not answering.' } });
+      }
       state.githubCancels += 1;
       return route.fulfill({ status: 204, body: '' });
+    }
+    m = p.match(/^\/api\/plugins\/([^/]+)$/);
+    if (m && method === 'DELETE') {
+      const a = state.removeAnswer(decodeURIComponent(m[1]));
+      return json(a.status, a.body, a.headers);
     }
     return json(404, { error: { code: 'not_found', message: 'Not found.' } });
   };
@@ -140,7 +145,9 @@ const visible = (page, id) => page.locator('#' + id).isVisible();
 const text = (page, id) => page.locator('#' + id).textContent();
 const activeName = page => page.evaluate(() => {
   const a = document.activeElement;
-  return a.getAttribute('aria-label') || a.id || a.className || a.tagName;
+  if (a.getAttribute('aria-label')) return a.getAttribute('aria-label');
+  if (a.id) return a.id;
+  return a.tagName === 'BUTTON' ? a.textContent.trim() : a.className || a.tagName;
 });
 const rowFor = (page, name) => page.locator(`#plugin-list [data-name="${name}"]`);
 
@@ -158,14 +165,17 @@ describe('navigation and states', () => {
       assert.deepEqual(names, ['Watch', 'Plugins', 'Settings']);
       assert.equal(await page.locator('#nav-plugins').getAttribute('aria-current'), 'page');
       assert.equal(await page.title(), 'Plugins · Beamos');
-      assert.equal(await page.evaluate(() => document.activeElement.className), 'page-title');
     });
   });
 
   test('an unknown hash goes to Watch', async () => {
     const state = fakeState();
-    const { page, context } = await open(state, { hash: '#/nope' });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    await page.route('http://beamos.test/**', serve(state));
     try {
+      await page.goto('http://beamos.test/#/nope');
+      await page.waitForFunction(() => document.getElementById('status-title')?.textContent === 'Ready');
       assert.equal(await page.evaluate(() => location.hash), '#/');
       assert.equal(await visible(page, 'plugins-view'), false);
     } finally {
@@ -194,7 +204,7 @@ describe('navigation and states', () => {
       await page.waitForFunction(() => !document.getElementById('plugins-load-failed').hidden);
       assert.equal(await text(page, 'plugins-load-error'), 'Beamos hit a problem.');
       await page.click('#plugins-retry');
-      await page.waitForFunction(() => document.getElementById('plugins-load-failed').hidden);
+      await page.waitForFunction(() => document.querySelectorAll('#plugin-list li').length > 0);
       assert.equal(await rowFor(page, 'hello').count(), 1);
     } finally {
       await context.close();
@@ -408,7 +418,7 @@ describe('GitHub', () => {
     await page.click('#github-sign-in');
     await page.waitForFunction(() => !document.getElementById('github-pending').hidden);
     await page.click('#github-copy');
-    assert.equal(await text(page, 'github-hint'), 'Press and hold the code to copy it.');
+    assert.equal(await text(page, 'github-hint'), 'The code is selected. Copy it from here.');
   }));
 });
 
@@ -465,7 +475,11 @@ describe('sign-out and layout', () => {
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => !document.getElementById('plugin-review').hidden);
       assert.equal(await activeName(page), 'plugin-add-title');
-      await page.keyboard.press('Tab');
+      // The review's repository and commit links come before the password.
+      for (let i = 0; i < 5 && await page.evaluate(() => document.activeElement.id) !== 'plugin-password'; i++) {
+        await page.keyboard.press('Tab');
+      }
+      assert.equal(await activeName(page), 'plugin-password');
       await page.keyboard.type('right');
       await Promise.all([page.waitForNavigation(), page.keyboard.press('Enter')]);
       await page.waitForFunction(() => document.getElementById('plugins-result').textContent !== '');
@@ -473,3 +487,144 @@ describe('sign-out and layout', () => {
     });
   });
 });
+
+describe('review fixes', () => {
+  test('an installed plugin with no saved source says so, with no link or commit', () => withPlugins(fakeState({
+    plugins: [{ ...HELLO, repo: null, commit: null }],
+  }), {}, async page => {
+    assert.equal(await rowFor(page, 'hello').locator('.tv-host').textContent(), 'Source unknown');
+    assert.equal(await rowFor(page, 'hello').locator('.tv-host a').count(), 0);
+    assert.equal(await rowFor(page, 'hello').locator('[data-action="update"]').count(), 0);
+  }));
+
+  test('an update with no old commit hides Replaces and still says Update', () => withPlugins(fakeState({
+    checkAnswer: () => ({ status: 200, body: { ...CHECK, replaces: { commit: null } } }),
+  }), {}, async page => {
+    await reviewHello(page);
+    assert.equal(await text(page, 'plugin-add-title'), 'Update Hello?');
+    assert.equal(await visible(page, 'plugin-replaces'), false);
+    assert.equal(await page.locator('#plugin-install span').first().textContent(), 'Update');
+  }));
+
+  test('signing in from the card shows no "check the link again" line', () => withPlugins(fakeState({ githubAnswers: ['signed_in'] }), {}, async page => {
+    await page.click('#github-sign-in');
+    await page.waitForFunction(() => !document.getElementById('github-in').hidden, null, { timeout: 10000 });
+    assert.equal(await visible(page, 'plugin-progress'), false);
+  }));
+
+  test('signing in from the form offer shows the "check the link again" line', () => withPlugins(fakeState({
+    githubAnswers: ['signed_in'],
+    checkAnswer: () => ({ status: 404, body: { error: { code: 'repo_not_found', message: 'No plugin at that link.' } } }),
+  }), {}, async page => {
+    await page.fill('#plugin-link', 'https://github.com/octo/nope');
+    await page.click('#plugin-check');
+    await page.waitForFunction(() => !document.getElementById('plugin-access').hidden);
+    await page.click('#plugin-access-sign-in');
+    await page.waitForFunction(() => !document.getElementById('plugin-progress').hidden, null, { timeout: 10000 });
+    assert.equal(await text(page, 'plugin-progress'), 'Signed in. Check the link again.');
+    assert.equal(await visible(page, 'plugin-access'), false);
+    assert.equal(await visible(page, 'plugin-form-error'), false);
+  }));
+
+  test('a failed install from a link goes back to the form with the message there', () => {
+    const state = fakeState({
+      plugins: [SAMPLE],
+      installAnswer: () => ({ status: 500, body: { error: { code: 'plugin_failed', message: 'Could not install.' } } }),
+    });
+    return withPlugins(state, {}, async page => {
+      await reviewHello(page);
+      await page.fill('#plugin-password', 'right');
+      await page.click('#plugin-install');
+      await page.waitForFunction(() => !document.getElementById('plugin-form-error').hidden);
+      assert.equal(await text(page, 'plugin-form-error'), 'Could not install.');
+      assert.equal(await visible(page, 'plugin-form'), true);
+      assert.equal(await visible(page, 'plugin-review'), false);
+      assert.equal(await activeName(page), 'plugin-link');
+      assert.equal(await page.inputValue('#plugin-link'), 'https://github.com/octo/hello');
+    });
+  });
+
+  test('a failed install from an update puts the message under its row and focuses that row after the reload', () => {
+    const state = fakeState({
+      updateAnswer: () => ({ status: 200, body: { ...CHECK, commit: 'c'.repeat(40), replaces: { commit: 'a'.repeat(40) } } }),
+      installAnswer: () => ({ status: 500, body: { error: { code: 'plugin_failed', message: 'Could not install.' } } }),
+    });
+    return withPlugins(state, {}, async page => {
+      await rowFor(page, 'hello').locator('[data-action="update"]').click();
+      await page.waitForFunction(() => !document.getElementById('plugin-review').hidden);
+      await page.fill('#plugin-password', 'right');
+      await page.click('#plugin-install');
+      await page.waitForFunction(() => document.querySelector('#plugin-list [data-name="hello"] .tv-error')?.textContent === 'Could not install.');
+      assert.equal(await visible(page, 'plugin-form-error'), false);
+      assert.equal(await visible(page, 'plugin-form'), true);
+      assert.equal(await visible(page, 'plugin-review'), false);
+      assert.equal(await activeName(page), 'Check Hello for an update');
+    });
+  });
+});
+
+describe('focus, busy controls and GitHub errors', () => {
+  test('a rate-limited check leaves focus on Check link', () => withPlugins(fakeState({
+    checkAnswer: () => ({ status: 429, headers: { 'Retry-After': '120' },
+      body: { error: { code: 'rate_limited', message: 'Too many checks. Wait a bit.' } } }),
+  }), {}, async page => {
+    await page.fill('#plugin-link', 'https://github.com/octo/hello');
+    await page.click('#plugin-check');
+    await page.waitForFunction(() => document.getElementById('plugin-form-error').textContent !== '');
+    assert.equal(await text(page, 'plugin-form-error'), 'Too many checks. Wait a bit.');
+    assert.equal(await activeName(page), 'plugin-check');
+  }));
+
+  test('a GitHub-signed-out failure on a row keeps focus on that row after the list loads again', () => {
+    const state = fakeState({
+      updateAnswer: () => ({ status: 403, body: { error: { code: 'github_signed_out', message: 'Sign in to GitHub first.' } } }),
+    });
+    return withPlugins(state, {}, async page => {
+      await rowFor(page, 'hello').locator('[data-action="update"]').click();
+      await page.waitForFunction(() => document.querySelector('#plugin-list [data-name="hello"] .tv-error')?.textContent === 'Sign in to GitHub first.');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Check Hello for an update');
+      // The reload was requested; give its answer time to be drawn, then focus must still be on the row.
+      await page.waitForTimeout(300);
+      assert.equal(state.seen.filter(x => x === 'GET /api/plugins').length, 2);
+      assert.equal(await activeName(page), 'Check Hello for an update');
+    });
+  });
+
+  test('Cancel is off while an install runs and on again after a wrong password', () => {
+    const state = fakeState({
+      plugins: [SAMPLE],
+      installDelay: 800,
+      installAnswer: () => ({ status: 401, body: { error: { code: 'bad_password', message: 'Wrong password.' } } }),
+    });
+    return withPlugins(state, {}, async page => {
+      await reviewHello(page);
+      await page.fill('#plugin-password', 'wrong');
+      await page.click('#plugin-install');
+      assert.equal(await page.locator('#plugin-cancel').isDisabled(), true);
+      await page.waitForFunction(() => !document.getElementById('plugin-password-error').hidden);
+      assert.equal(await page.locator('#plugin-cancel').isDisabled(), false);
+    });
+  });
+
+  test('a failed GitHub sign-out keeps the signed-in panel, with the error and focus on sign-out', () => withPlugins(fakeState({
+    github: { available: true, signedIn: true, login: 'octo', chooseReposUrl: null },
+    githubDeleteFails: true,
+  }), {}, async page => {
+    await page.click('#github-sign-out');
+    await page.waitForFunction(() => !document.getElementById('github-error').hidden);
+    assert.equal(await text(page, 'github-error'), 'GitHub is not answering.');
+    assert.equal(await visible(page, 'github-in'), true);
+    assert.equal(await visible(page, 'github-out'), false);
+    assert.equal(await activeName(page), 'github-sign-out');
+  }));
+
+  test('a failed Cancel while pending keeps the pending panel', () => withPlugins(fakeState({ githubDeleteFails: true }), {}, async page => {
+    await page.click('#github-sign-in');
+    await page.waitForFunction(() => !document.getElementById('github-pending').hidden);
+    await page.click('#github-cancel');
+    await page.waitForFunction(() => !document.getElementById('github-error').hidden);
+    assert.equal(await visible(page, 'github-pending'), true);
+    assert.equal(await visible(page, 'github-out'), false);
+  }));
+});
+

@@ -364,6 +364,7 @@ When a plugin fails, nothing stays half-changed:
 - An updated plugin that fails to start is replaced by the old version, which keeps working.
 - An installed plugin that is broken at startup never stops Beamos. It is left out, and the tab shows its error under its name. The other plugins load.
 - In the rare case that putting the old version back fails, the tab asks you to restart Beamos.
+- If the streaming service can't take the old version back at once, for example because something started playing, Beamos keeps trying every 30 seconds.
 
 Limits:
 

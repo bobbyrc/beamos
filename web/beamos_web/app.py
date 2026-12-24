@@ -887,6 +887,7 @@ async def github_status(request: web.Request) -> web.Response:
     return web.json_response(request.app[GITHUB_LOGIN].status())
 
 
+@_plugin_route
 async def github_sign_out(request: web.Request) -> web.Response:
     _plugin_body_check(request)
     await request.app[GITHUB_LOGIN].sign_out()

@@ -418,7 +418,7 @@ instead of the switch, and Password is hidden. No disabled buttons that do nothi
 
 One view, `#/plugins`, with three parts: the list of plugins, a form to add one from a GitHub link, and a GitHub card for private plugins. The list and the form sit under the heading "Plugins".
 
-**The list.** One row per plugin, with the plugin's title as its name (semibold) and its description under it. A meta line shows the repository and commit of an installed plugin, with a short commit id; a built-in plugin says it is part of the server's image and can't be removed here. A state line appears only when something is wrong or working: an icon and "Not working." with the error in the danger colour, or an icon and "Working" in secondary text. State is always told by the icon and the words, never by colour alone. Installed plugins have `Check for update` and `Remove` (only when installing is set up on the server). Each button's accessible name includes the plugin's name. Remove asks inline, as Settings does, with the text "Remove Hello? What it adds to Beamos goes away at once." and the buttons Remove and Keep; Escape means Keep.
+**The list.** One row per plugin, with the plugin's title as its name (semibold) and its description under it. A meta line shows the repository and commit of an installed plugin, with a short commit id; a built-in plugin says it is part of the server's image and can't be removed here. Every row has a state line: an icon and "Working" in secondary text, or an icon and "Not working." with the error in the danger colour. State is always told by the icon and the words, never by colour alone. Installed plugins have `Check for update` and `Remove` (only when installing is set up on the server). Each button's accessible name includes the plugin's name. Remove asks inline, as Settings does, with the text "Remove Hello? What it adds to Beamos goes away at once." and the buttons Remove and Keep; Escape means Keep.
 
 *Why inline and not a dialog:* the row is where the action happened, and the list is short. Dialogs are left out (see What was deliberately left out).
 
@@ -428,7 +428,7 @@ One view, `#/plugins`, with three parts: the list of plugins, a form to add one 
 
 *Why a review:* the person installs code they have not read. The review names the exact commit that gets installed, and that is the commit that was downloaded and checked. `Cancel` goes back to the form with the link kept. Focus returns to the link, or for an update to the row's button.
 
-**Results and reload.** After an install, update or removal the page reloads, and the result is shown once on the reloaded page with focus on the heading: "Installed Hello.", "Updated Hello.", "Removed Hello." or "Installed Hello, but it isn't working. See below." Wrong passwords stay beside the password field. Other errors return to the form or the review with the message, as the server's rules say.
+**Results and reload.** After an install, update or removal the page reloads, and the result is shown once on the reloaded page with focus on the heading: "Installed Hello.", "Updated Hello.", "Removed Hello." or "Installed Hello, but it isn't working. See below." Wrong passwords stay beside the password field. When an install fails for another reason, the message goes where the person started: under the link form, or on the plugin's row for an update.
 
 *Why reload:* a script that a plugin added can't be unloaded from a page, so the page can only match what is installed after a reload. The result is carried across the reload and never shown twice.
 

@@ -1255,6 +1255,10 @@ input.pin-input {
   overflow-wrap: anywhere;
 }
 
+#plugin-list {
+  margin-bottom: 0;
+}
+
 #plugins-view > .result {
   margin: 0 0 var(--s4);
 }

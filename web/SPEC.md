@@ -384,8 +384,8 @@ Ties the store, the live set, the relay and GitHub together for the browser rout
 class PluginAdmin:
     def __init__(self, *, store: PluginStore | None, live: LivePlugins, builtin_dir: Path | None, helpers: dict,
                  relay: Callable[[], RelayClient], github: GitHub, login: GitHubLogin, secrets: tuple[str, ...],
-                 check_ttl: float = 600.0)
-    async def start(self) -> None          # on startup: a recovered store makes one relay reload (a failure is ignored)
+                 check_ttl: float = 600.0, reload_retry: float = 30.0)
+    async def start(self) -> None          # on startup: a recovered store starts the reload task below
     async def view(self) -> dict           # GET /api/plugins body
     async def check(self, repo: str) -> dict
     async def check_update(self, name: str) -> dict     # {"upToDate": true} when the commit is the same
@@ -396,7 +396,9 @@ class PluginAdmin:
 
 Startup loads each installed plugin on its own. A plugin that fails is left out and its message (with paths and secrets masked, at most 300 characters) is shown in the list. A built-in name clash is refused the same way.
 
-A change (install, update, remove) takes one lock and never queues: while another change or check runs, the caller gets `409 plugins_busy` at once. A change does, in order: `store.begin`, a relay reload, the web half loaded and checked against the live set, `live.show`, `store.commit`. If any step fails, the old state is shown again, the store is rolled back and the relay reloads once more. A relay that is busy gives `409 casting` (`Something is playing. Stop it first, then try again.`). The checked link is kept only for `check_ttl` seconds and only one is kept at a time; install takes it out before it changes anything, so a check cannot expire during an install.
+A change (install, update, remove) takes one lock and never queues: while another change or check runs, the caller gets `409 plugins_busy` at once. A change does, in order: `store.begin`, a relay reload, the web half loaded and checked against the live set, `live.show`, `store.commit`. If any step fails, the old state is shown again, the store is rolled back and the relay reloads once more. If that reload fails, one background task repeats it every `reload_retry` seconds (30) until it succeeds. The same task runs at startup after a recovered store, since a restarted relay may still run the version that was undone. A relay that is busy gives `409 casting` (`Something is playing. Stop it first, then try again.`). The checked link is kept only for `check_ttl` seconds and only one is kept at a time; install takes it out before it changes anything, so a check cannot expire during an install.
+
+A check asks GitHub without the sign-in first. If that answer is `repo_not_found` or rate limited, and the server is signed in, it asks again with the sign-in. `private` is true only when the first answer was `repo_not_found`, so a rate-limited public lookup that the sign-in then reads is not marked private.
 
 `create_app` takes `plugin_store` (a path or None), `github`, `github_login_web` and `check_ttl`; only tests and the development server set the last three. `__main__` passes `plugin_store=store_dir(os.environ)`. A store that can't be opened is logged and the program starts without installing.
 
@@ -1102,7 +1104,9 @@ refuses closes the pairing with `409 pairing_failed`. A pairing past its deadlin
 
 `create_app(config: Config, tv: TvController, relay_session: aiohttp.ClientSession | None = None,
 clock=time.monotonic, ready_timeout: float = 90.0, poll_interval: float = 1.0,
-pairing_ttl: float = 120.0, prober: Prober | None = None, plugins_dir: Path | None = None) -> web.Application`. `plugins_dir` None means no plugins; `__main__.serve` passes `plugins_dir(os.environ)`. `prober` None dials nothing (tests); `__main__.serve`
+pairing_ttl: float = 120.0, prober: Prober | None = None, plugins_dir: Path | None = None,
+github: GitHub | None = None, github_login_web: str = "https://github.com", check_ttl: float = CHECK_TTL,
+plugin_store: Path | None = None) -> web.Application`. `plugins_dir` None means no plugins; `__main__.serve` passes `plugins_dir(os.environ)`. `github`, `github_login_web` and `check_ttl` are for tests and the development server only; `__main__.serve` passes `plugin_store=store_dir(os.environ)` and nothing else of the four. `prober` None dials nothing (tests); `__main__.serve`
 passes `Prober(serial=controller.serial)`. The finder is built before `restore()` and given to the cast manager; on cleanup it is closed
 before the cast manager, and the prober after it. It builds `SavedState` from the config (a `ConfigError`
 stops startup) and the cast manager from the saved TV list. `__main__.py`: `python -m beamos_web` serves;
@@ -1159,7 +1163,7 @@ authenticated routes; login has no session and checks Origin only).
 | `POST /api/stop` `{"streamId": string or null}` | session+CSRF | see below |
 | `POST /api/cast/move` `{"tv"}` | session+CSRF | `202 {"cast": snapshot}`; the move runs in the background (see Move under `cast.py`). `400 unknown_tv`; `409 same_tv`; `409 not_playing`. The relay is checked first, so a cast whose stream has changed reads as not playing |
 | `GET /api/plugins` | session | `200 {"canInstall", "plugins": [{"name","title","description","source","repo","commit","installedAt","private","loaded","error"}], "github": {"available","signedIn","login","chooseReposUrl"}}`. `source` is `built-in` or `installed`; `repo`, `commit` and `installedAt` are null for built-in plugins. `canInstall` is false without `BEAMOS_PLUGIN_STORE`. The relay's list is read here; when it does not answer, the `error` text says so |
-| `POST /api/plugins/check` `{"repo"}` | session+CSRF | `200 {"checkId","name","title","description","repo","commit","replaces"}`; `replaces` is null or `{"commit"}`. `400 bad_link`; `404 repo_not_found` (the answer says to sign in or choose the repository when it is private); `422` with `no_manifest`, `bad_manifest`, `bad_archive`, `not_a_plugin`, `too_large` or `empty_repo`; `409 name_taken`; `409 plugins_busy`; `502`, `503` or `504` with the GitHub codes `github_unauthorized`, `github_unreachable`, `github_error`, `github_rate_limited` or `github_timeout`; `503 store_unavailable` or `plugins_unavailable` |
+| `POST /api/plugins/check` `{"repo"}` | session+CSRF | `200 {"checkId","name","title","description","repo","commit","replaces"}`; `replaces` is null or `{"commit"}`. `400 bad_link`; `404 repo_not_found` (the answer says to sign in or choose the repository when it is private); `422` with `no_manifest`, `bad_manifest`, `bad_archive`, `not_a_plugin`, `too_large` or `empty_repo`; `409 name_taken`; `409 github_signed_out` (GitHub no longer accepts the saved sign-in); `409 plugins_busy`; `502`, `503` or `504` with the GitHub codes `github_unauthorized`, `github_unreachable`, `github_error`, `github_rate_limited` or `github_timeout`; `503 store_unavailable` or `plugins_unavailable` |
 | `POST /api/plugins/{name}/check` `{}` | session+CSRF | the same `200` body, or `200 {"upToDate": true}` when the commit is the installed one. `404 unknown_plugin`; `409 no_link` (the plugin's record has no link); `409 name_changed` (the commit calls itself another name); the check codes above |
 | `POST /api/plugins/install` `{"checkId","password"}` | session+CSRF | `200` the GET body. `400 bad_request`; `401 bad_password` (the check is kept); `429 rate_limited`; `410 check_expired`; `409 casting`; `409 plugins_busy`; `422 plugin_failed` (the web half or the relay half would not start; an update keeps the old version); `502` with the relay's code when the streaming service doesn't answer; `503 store_unavailable` |
 | `DELETE /api/plugins/{name}` | session+CSRF | `200` the GET body. `404 unknown_plugin`; `409 casting`; `409 plugins_busy`; `502` with the relay's code; `503 store_unavailable` |

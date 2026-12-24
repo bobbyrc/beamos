@@ -258,7 +258,7 @@ def unpack(archive: Path, into: Path) -> Manifest:
             # Read to the end so the gzip checksum and the size limit cover the whole file.
             while reader.read(CHUNK):
                 pass
-    except (tarfile.TarError, EOFError, gzip.BadGzipFile, zlib.error, ValueError):
+    except (tarfile.TarError, EOFError, gzip.BadGzipFile, zlib.error, ValueError, RecursionError):
         raise PluginRefused(422, "bad_archive", READ_FAILED) from None
     except OSError as error:
         if error.errno == errno.ENAMETOOLONG:
