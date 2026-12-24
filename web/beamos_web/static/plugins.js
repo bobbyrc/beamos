@@ -693,6 +693,9 @@
     showGithub("in");
     els.signedInText.focus();
     els.access.hidden = true;
+    Object.keys(rowAccess).forEach(function (name) {
+      if (rowAccess[name]) delete rowErrors[name]; // the row said to sign in first
+    });
     rowAccess = {};
     if (fromForm) {
       BW.setError(els.formError, null, ""); // it said to sign in first

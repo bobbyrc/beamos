@@ -524,7 +524,36 @@ describe('review fixes', () => {
     assert.equal(await text(page, 'plugin-progress'), 'Signed in. Check the link again.');
     assert.equal(await visible(page, 'plugin-access'), false);
     assert.equal(await visible(page, 'plugin-form-error'), false);
+    assert.equal(await page.inputValue('#plugin-link'), 'https://github.com/octo/nope');
   }));
+
+  test('signing in clears the "sign in first" error on a row, and no other error', () => {
+    const state = fakeState({
+      plugins: [HELLO, { ...HELLO, name: 'other', title: 'Other' }],
+      githubAnswers: ['signed_in'],
+      updateAnswer: name => name === 'hello'
+        ? { status: 404, body: { error: { code: 'repo_not_found', message: 'Sign in to GitHub first.' } } }
+        : { status: 504, body: { error: { code: 'github_timeout', message: 'GitHub took too long.' } } },
+      checkAnswer: () => ({ status: 422, body: { error: { code: 'no_manifest', message: 'Not a plugin.' } } }),
+    });
+    return withPlugins(state, {}, async page => {
+      await page.fill('#plugin-link', 'https://github.com/octo/nope');
+      await page.click('#plugin-check');
+      await page.waitForFunction(() => !document.getElementById('plugin-form-error').hidden);
+      for (const name of ['other', 'hello']) {
+        await rowFor(page, name).locator('[data-action="update"]').click();
+        await rowFor(page, name).locator('.field-error:visible').waitFor();
+      }
+      await rowFor(page, 'hello').locator('[data-action="sign-in"]').click();
+      await page.waitForFunction(() => !document.getElementById('github-in').hidden, null, { timeout: 10000 });
+      await rowFor(page, 'hello').locator('.field-error').waitFor({ state: 'hidden', timeout: 3000 });
+      assert.equal(await rowFor(page, 'hello').locator('[data-action="sign-in"]').count(), 0);
+      assert.equal(await rowFor(page, 'other').locator('.field-error').textContent(), 'GitHub took too long.');
+      assert.equal(await text(page, 'plugin-form-error'), 'Not a plugin.');
+      assert.equal(await visible(page, 'plugin-form-error'), true);
+      assert.equal(await page.inputValue('#plugin-link'), 'https://github.com/octo/nope');
+    });
+  });
 
   test('a failed install from a link goes back to the form with the message there', () => {
     const state = fakeState({
