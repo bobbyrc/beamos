@@ -12,6 +12,12 @@ COPY *.cjs ./
 COPY deploy/entrypoint.sh /usr/local/bin/beamos-entrypoint
 RUN chmod 0755 /usr/local/bin/beamos-entrypoint && chmod -R a+rX,go-w /app && useradd --system --uid 10001 --user-group --no-create-home --home-dir /tmp --shell /usr/sbin/nologin beamos && install -d -m 0700 -o 10001 -g 10001 /var/lib/beamos-plugins
 
+# The CI workflow adds org.opencontainers.image.version and .revision at build time.
+LABEL org.opencontainers.image.title="beamos" \
+      org.opencontainers.image.description="Beamos relay: turns a live web stream into one HLS playlist on your own network" \
+      org.opencontainers.image.source="https://github.com/bobbyrc/beamos" \
+      org.opencontainers.image.licenses="MIT"
+
 EXPOSE 18763
 ENTRYPOINT ["/usr/local/bin/beamos-entrypoint"]
 CMD ["node", "/app/service.cjs"]

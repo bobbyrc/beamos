@@ -15,6 +15,12 @@ RUN install -d -m 0700 -o 10001 -g 10001 /var/lib/beamos-web /var/lib/beamos-plu
 
 COPY beamos_web ./beamos_web
 
+# The CI workflow adds org.opencontainers.image.version and .revision at build time.
+LABEL org.opencontainers.image.title="beamos-web" \
+      org.opencontainers.image.description="Beamos web controller: choose a TV, start the stream on it and control the cast" \
+      org.opencontainers.image.source="https://github.com/bobbyrc/beamos" \
+      org.opencontainers.image.licenses="MIT"
+
 USER 10001
 EXPOSE 18764
 CMD ["python", "-m", "beamos_web"]

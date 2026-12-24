@@ -57,6 +57,12 @@ ADDRS=$(ip -4 -o addr show scope global) || die 70 "cannot read interface addres
 ROUTES=$(ip -4 route show default) || die 70 "cannot read default routes"
 LOCAL=$(keep_ipv4 "$(printf '%s\n' "$ADDRS" | awk '{print $4}' | sed 's|/.*||')
   $(printf '%s\n' "$ROUTES" | awk '{for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1)}')" | sort -u)
+# Docker shows a connection from the host to its own published address with that address as the source,
+# so with no client list the advertised address is dropped like the gateway. A client list may still name it.
+if [ -z "$CLIENTS" ]; then
+  ADVERTISED=$(printf '%s\n' "${BEAMOS_BASE_URL:-}" | sed -n 's|^https\{0,1\}://\([0-9.]*\).*|\1|p')
+  LOCAL=$(keep_ipv4 "$LOCAL $ADVERTISED" | sort -u)
+fi
 # The container gateway is how slirp4netns presents host-local connections; allowing it would admit every local process.
 for ip in $CLIENTS; do
   case $ip in

@@ -1,0 +1,10 @@
+# Added to compose.yaml under Podman: COMPOSE_FILE=compose.yaml:podman.yaml in .env.
+# Compose sends the seccomp profile's text where Podman expects a path. Podman's own default profile
+# already allows what Chromium's sandbox needs, so it is used instead.
+services:
+  relay:
+    security_opt: !override
+      - no-new-privileges
+volumes:
+  # SELinux keeps containers out of a tmpfs volume that Podman mounts, so the socket gets a normal volume.
+  control: !override {}
