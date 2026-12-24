@@ -34,6 +34,7 @@ pm() {
 }
 
 FAILS=0
+FINISHED=0
 pass() { printf 'PASS %s\n' "$1"; }
 fail() { printf 'FAIL %s: %s\n' "$1" "$2"; FAILS=$((FAILS + 1)); }
 skip() { printf 'SKIP %s (%s)\n' "$1" "$2"; }
@@ -46,10 +47,12 @@ PWHASH=""
 CRED=""
 ARGS=()
 cleanup() {
-  local c s
+  local rc=$? c s
   for c in $CONTAINERS; do pm rm -f "$c" >/dev/null 2>&1 || true; done
   if [ "$VOLUME_MADE" = 1 ]; then pm volume rm -f "$RUN_ID-vol" "$RUN_ID-state" >/dev/null 2>&1 || true; fi
   for s in $SECRETS_MADE; do pm secret rm "$s" >/dev/null 2>&1 || true; done
+  # bash 3.2 reports $? as 0 in the EXIT trap after a set -u abort, so status alone cannot be trusted.
+  if [ "$FINISHED" = 0 ] && [ "$rc" = 0 ]; then echo "web-smoke: aborted before the summary" >&2; exit 1; fi
 }
 trap cleanup EXIT
 
@@ -130,6 +133,7 @@ unit_cmd() {
     s=$(subst "$s" '${BEAMOS_LAN_IP}' '127.0.0.1')
     s=$(subst "$s" '${BEAMOS_ALLOWED_CLIENTS}' '192.0.2.1')
     s=$(subst "$s" '${BEAMOS_EGRESS_DENY}' '')
+    s=$(subst "$s" '${BEAMOS_HLS_LOG}' '')
     s=$(subst "$s" '--name beamos ' "--name $RUN_ID-relay ")
     s=$(subst "$s" '127.0.0.1:18763:18763' "127.0.0.1:$RELAY_PORT:18763")
     s=$(subst "$s" 'localhost/beamos:latest' "$IMAGE")
@@ -374,5 +378,6 @@ for c in "$RUN_ID-relay" "$WEB_NAME"; do
 done
 if [ "$leak" = no ]; then pass no-secret-leaks; else fail no-secret-leaks "a synthetic secret value appears in inspect or logs (not printed)"; fi
 
+FINISHED=1
 echo "SUMMARY: $FAILS failed"
 if [ "$FAILS" -gt 0 ]; then exit 1; fi
