@@ -1,4 +1,4 @@
-FROM docker.io/library/node:20-bookworm-slim
+FROM docker.io/library/node:24-bookworm-slim
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright HOME=/tmp NODE_ENV=production npm_config_update_notifier=false
 
