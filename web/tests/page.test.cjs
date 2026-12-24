@@ -476,6 +476,17 @@ describe('device files', () => {
       ['#i-appletv', '#i-chromecast', '#i-firetv', '#i-roku']);
   }));
 
+  test('the TV list in Settings shows the same icons beside the same words', () => withPage({ tvs }, async page => {
+    await page.route('http://beamos.test/api/tvs', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tvs }) }));
+    await page.locator('#nav-settings').click();
+    for (const [kind, words] of Object.entries(kinds)) {
+      const host = page.locator(`#tv-list [data-id="${kind}"] .tv-host`);
+      assert.equal(await host.textContent(), words);
+      assert.equal(await host.locator('use').getAttribute('href'), '#i-' + (kind === 'other' ? 'tv' : kind), kind);
+      assert.equal(await host.locator('svg').getAttribute('aria-hidden'), 'true', kind);
+    }
+  }));
+
   test('every kind icon is as wide as the others, so the names line up', () => withPage({ tvs }, async page => {
     await page.locator('#tv-target-button').click();
     const lefts = await page.locator('.picker-option-name').evaluateAll(names => names.map(n => n.getBoundingClientRect().left));
