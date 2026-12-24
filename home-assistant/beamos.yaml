@@ -1,0 +1,212 @@
+# Beamos Home Assistant package. Copy to <config>/packages/beamos.yaml unchanged.
+# Needs four secrets.yaml keys; see home-assistant/README.md.
+
+rest_command:
+  beamos_start:
+    url: !secret beamos_streams_url
+    method: post
+    headers:
+      Authorization: !secret beamos_authorization
+    content_type: application/json
+    payload: "{{ {'url': url} | to_json }}"
+    timeout: 10
+  beamos_status:
+    url: !secret beamos_current_url
+    method: get
+    headers:
+      Authorization: !secret beamos_authorization
+    timeout: 5
+  beamos_stop:
+    url: !secret beamos_current_url
+    method: delete
+    headers:
+      Authorization: !secret beamos_authorization
+    timeout: 10
+  # Stops only the stream this script started; the relay answers 409 if another stream replaced it.
+  beamos_cancel:
+    url: !secret beamos_stop_url
+    method: delete
+    headers:
+      Authorization: !secret beamos_authorization
+    timeout: 10
+
+sensor:
+  - platform: rest
+    name: Beamos status
+    unique_id: beamos_status
+    resource: !secret beamos_current_url
+    headers:
+      Authorization: !secret beamos_authorization
+    scan_interval: 30
+    timeout: 5
+    value_template: "{{ value_json.state }}"
+    # Only the error text: playlistUrl carries the stream token and must not reach the recorder.
+    json_attributes:
+      - error
+
+script:
+  cast_livestream:
+    alias: Cast livestream
+    description: Start the Beamos relay for input_text.livestream_url and open it in VLC on an Apple TV.
+    mode: single
+    max_exceeded: silent
+    # The run variables include the tokenized playlist URL, so keep no traces.
+    trace:
+      stored_traces: 0
+    fields:
+      player:
+        name: Player
+        required: true
+        selector:
+          entity:
+            domain: media_player
+    variables:
+      # Example players: replace with your own Apple TV players.
+      allowed_players:
+        - media_player.living_room
+        - media_player.office
+      busy_states: [playing, paused, buffering, unavailable, unknown]
+      source: "{{ states('input_text.livestream_url') | trim }}"
+      deadline: "{{ as_timestamp(now()) + 90 }}"
+      # Relay error codes; unknown codes are shown only if they look like a code, never free text.
+      error_text:
+        startup_timeout: the stream did not start in time
+        stream_stale: the stream stopped sending video
+        source_error: the source page returned an error
+        source_unavailable: the source is unavailable
+        no_stream_found: no video stream was found on the page
+        encrypted_media: the stream is encrypted or DRM-protected, which is not supported
+        unsupported_media: the stream format is not supported
+        not_live: the source is not live
+        blocked_address: the URL points to a blocked address
+        browser_unavailable: the relay's browser could not start
+    sequence:
+      - if: "{{ player not in allowed_players }}"
+        then:
+          - action: script.beamos_notify
+            data:
+              message: "Cast refused: {{ player }} is not an allowed player."
+          - stop: Player not allowed
+      - if: "{{ source in ['', 'unknown', 'unavailable'] }}"
+        then:
+          - action: script.beamos_notify
+            data:
+              message: "Cast refused: the livestream URL is empty."
+          - stop: Empty URL
+      - if: "{{ states(player) in busy_states }}"
+        then:
+          - action: script.beamos_notify
+            data:
+              message: "Cast refused: {{ state_attr(player, 'friendly_name') or player }} is {{ states(player) }}."
+          - stop: Player busy
+      - action: rest_command.beamos_start
+        data:
+          url: "{{ source }}"
+        response_variable: start
+        continue_on_error: true
+      - if: "{{ start is not defined or start.status != 202 }}"
+        then:
+          - action: script.beamos_notify
+            data:
+              message: >-
+                {% if start is not defined %}Cast failed: the relay is unreachable.
+                {% elif start.status == 409 %}Cast refused: a stream is already running. Stop it first.
+                {% elif start.status in [401, 403] %}Cast failed: the relay rejected the Home Assistant token.
+                {% else %}{% set err = start.content.error if start.content is mapping and start.content.error is string else '' %}Cast failed: the relay answered HTTP {{ start.status }}{% if err %} ({{ error_text.get(err, err if err is match('^[a-z_]{1,40}$') else 'unknown error') }}){% endif %}.{% endif %}
+          - stop: Start rejected
+      - variables:
+          stream_id: "{{ start.content.streamId if start.content is mapping and start.content.streamId is string else '' }}"
+      - if: "{{ stream_id | string == '' }}"
+        then:
+          - action: script.beamos_notify
+            data:
+              message: "Cast failed: the relay did not return a stream ID."
+          - stop: No stream ID
+      - repeat:
+          while: "{{ as_timestamp(now()) < deadline | float }}"
+          sequence:
+            - delay: 3
+            - action: rest_command.beamos_status
+              response_variable: current
+              continue_on_error: true
+            - if: "{{ current is defined and current.status in [401, 403] }}"
+              then:
+                - action: script.beamos_notify
+                  data:
+                    message: "Cast failed: the relay rejected the Home Assistant token."
+                - stop: Token rejected
+            - if: "{{ current is defined and current.status == 200 and (current.content is not mapping or current.content.streamId | string != stream_id | string) }}"
+              then:
+                - action: script.beamos_notify
+                  data:
+                    message: "Cast cancelled: the stream was stopped or replaced by another request."
+                - stop: Stream replaced
+            - if: "{{ current is defined and current.status == 200 and current.content.state == 'failed' }}"
+              then:
+                - action: rest_command.beamos_cancel
+                  data:
+                    stream_id: "{{ stream_id }}"
+                  continue_on_error: true
+                - action: script.beamos_notify
+                  data:
+                    message: >-
+                      {% set err = current.content.error if current.content.error is string else '' %}Cast failed: {{ error_text.get(err, err if err is match('^[a-z_]{1,40}$') else 'the relay could not start the stream') }}.
+                - stop: Stream failed
+            - if: "{{ current is defined and current.status == 200 and current.content.state == 'ready' and current.content.playlistUrl is string }}"
+              then:
+                - if: "{{ states(player) in busy_states }}"
+                  then:
+                    - action: rest_command.beamos_cancel
+                      data:
+                        stream_id: "{{ stream_id }}"
+                      continue_on_error: true
+                    - action: script.beamos_notify
+                      data:
+                        message: "Cast cancelled: {{ state_attr(player, 'friendly_name') or player }} became {{ states(player) }}."
+                    - stop: Player became busy
+                - action: media_player.play_media
+                  target:
+                    entity_id: "{{ player }}"
+                  data:
+                    media_content_type: url
+                    media_content_id: "vlc-x-callback://x-callback-url/stream?url={{ current.content.playlistUrl | urlencode | replace('/', '%2F') }}"
+                - stop: Opened in VLC
+      - action: rest_command.beamos_cancel
+        data:
+          stream_id: "{{ stream_id }}"
+        continue_on_error: true
+      - action: script.beamos_notify
+        data:
+          message: "Cast failed: the stream was not ready within 90 seconds."
+
+  beamos_stop:
+    alias: Stop Beamos stream
+    mode: single
+    sequence:
+      - action: rest_command.beamos_stop
+        response_variable: stopped
+        continue_on_error: true
+      - if: "{{ stopped is not defined or stopped.status != 200 }}"
+        then:
+          - action: script.beamos_notify
+            data:
+              message: "Beamos stop failed: {{ 'the relay is unreachable' if stopped is not defined else 'HTTP ' ~ stopped.status }}."
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.beamos_status
+        continue_on_error: true
+
+  beamos_notify:
+    alias: Beamos notification
+    mode: queued
+    fields:
+      message:
+        required: true
+        selector:
+          text:
+    sequence:
+      - action: persistent_notification.create
+        data:
+          notification_id: beamos
+          title: Beamos
+          message: "{{ message }}"

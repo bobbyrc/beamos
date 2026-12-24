@@ -1,0 +1,169 @@
+# Relay reference
+
+## Service
+
+Requires Node.js 20 or newer. Then:
+
+```sh
+npm ci
+npx playwright install chromium
+node service.cjs
+```
+
+The Chromium download is the bundled build the service uses. It is separate from Google Chrome.
+
+The Fire TV player page uses hls.js 1.7.5, an Apache-2.0 library installed through npm and served from `node_modules/hls.js/dist/hls.min.js`. Its licence is `node_modules/hls.js/LICENSE`, and the image carries it.
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `BEAMOS_HOST` | yes | IPv4 address to bind. `0.0.0.0` only when set explicitly, for example inside an isolated container. |
+| `BEAMOS_BASE_URL` | yes | LAN origin used in links, e.g. `http://192.168.1.20:18763`. No path, no trailing slash, never `0.0.0.0`. |
+| `BEAMOS_TOKEN` | yes | API bearer token, at least 32 characters. Supply it as a runtime secret, such as a podman secret of type env. Never put it in files or logs. |
+| `BEAMOS_PUBLIC_HTTPS` | no | Only the value `1` enables public HTTPS pages and direct HLS. Leave it unset unless the isolation requirements below are verified. The shipped config leaves it unset. |
+| `BEAMOS_HLS_LOG` | no | Only the value `1` logs one `hls_request` line per HLS playlist or segment request, and one for each Fire TV player page request (`kind` `page`), with the client address, method, status, whether a Range header was sent, and the User-Agent cut to 80 characters; never the token or path. For diagnosing a TV that will not play; leave it unset otherwise. |
+| `BEAMOS_API_SOCKET` | no | Absolute path of an extra private Unix control socket, e.g. `/run/beamos/api.sock`. |
+| `BEAMOS_BROWSER_CHANNEL` | no | Unset: Playwright's bundled Chromium. `chrome`: Google Chrome stable at `/opt/google/chrome` (set by `Containerfile.chrome`). Any other value fails every browser launch with `browser_unavailable`. |
+| `BEAMOS_PLUGINS_DIR` | no | Absolute path of the plugins directory. Unset: `plugins/` beside `service.cjs`. A missing directory means no plugins. |
+
+The service listens on TCP port 18763. Apart from the optional control socket, service mode writes no files.
+
+The service logs JSON lines to stdout. `stream_requested` carries `kind`; for a plugin's choice it also carries `provider`, `eventName` and `server`, and the `start_failed` line carries the same three. When a plugin's browser capture fails to start (including `startup_timeout`), one `start_failed` line follows the `state` line with `error`, `stage` (the last one reached, as the plugin reports it), `elapsedMs`, `playlists` and `media` (replies the page received, counted by HTTP status), `backlog` and `fresh` segments, and, when the plugin reports it, `video` (`paused`, `readyState`, `currentTime`). No URL, host, header or page text is logged, and strings are cut to 80 characters. Starts that do not report a stage (direct HLS and generic page discovery) log no `start_failed`. Example line:
+
+```json
+{"event":"start_failed","error":"no_stream_found","stage":"media","elapsedMs":45210,"playlists":{"200":4},"media":{"403":6},"backlog":0,"fresh":0,"provider":"Example TV","eventName":"Evening News","server":"HD","video":{"paused":true,"readyState":0,"currentTime":0}}
+```
+
+When `BEAMOS_API_SOCKET` is set, the same authenticated API (same bearer token, same shared stream and `streamId` rules) is also served on that Unix socket, for a trusted local controller such as the web GUI. The socket never serves playlists, segments or the Fire TV player page; Home Assistant and the Apple TV, which fetches the playlist directly, keep using TCP, and `playlistUrl` still uses `BEAMOS_BASE_URL`. Startup fails, and TCP is not left listening, if the socket directory is not owned by the service user with mode 0700, if the path holds anything other than a stale socket owned by the service user, or if another process is listening on it. A stale socket left by a crash is replaced. The socket is created with mode 0600 and removed on shutdown.
+
+## API
+
+Every API request needs `Authorization: Bearer <token>` and uses JSON. The playlist and segment URLs below need no auth.
+
+| Request | Result |
+| --- | --- |
+| `POST /streams` with `{"url": "..."}` | 202 with the new stream. 409 if a stream is starting, ready or recovering. A running stream is never replaced. 400 `invalid_request` or `unsupported_url`. 413 if the body is over 4 KiB. 415 if the content type is not JSON. |
+| `POST /streams` with `{"choiceId": "<id>"}` | Starts a server from a plugin's listing by sending its `id` as `choiceId`. Send exactly one of `choiceId` or `url`. Invalid or expired choices fail closed. |
+| `GET /streams/current` | 200 with the current stream. |
+| `DELETE /streams/current` | 200 and idle. Calling it when idle is harmless. |
+| `DELETE /streams/current?streamId=<id>` | Stops only that stream. 409 with the current body if the id does not match. |
+| `GET /clients` | Returns `{"clients": null}` or `{"clients": ["<IPv4 or CIDR>", ...]}`. |
+| `PUT /clients` with `{"clients": null}` or `{"clients": ["<IPv4 or CIDR>", ...]}` | Sets the list of addresses allowed to fetch video; returns 200 with the same body. At most 64 entries, each an IPv4 address or IPv4 CIDR. 400 `{"error":"invalid_request"}` otherwise. The list is held in memory only and is `null` after a start. When it is not `null`, a playlist or segment request from an address that matches no entry gets 403 `{"error":"forbidden"}`, and that request is not logged with its path token. The API routes above are never restricted by this list. |
+
+A plugin can add more authenticated routes, and it supplies the listings that `choiceId` refers to. Without a plugin that adds them, `/catalog` routes answer 404 and every `choiceId` gets 400 `unsupported_url`. See PLUGINS.md.
+
+### Current stream response
+
+```json
+{"state": "ready", "error": null, "streamId": "3f9c2a1e7b04d8a6c5e91f20", "playlistUrl": "http://192.168.1.20:18763/<token>/live.m3u8"}
+```
+
+`state` is `idle`, `starting`, `ready`, `recovering` or `failed`. `streamId` is present in every non-idle state and stays the same through recovery. `playlistUrl` appears only when `state` is `ready`. `player` appears only after a Fire TV page has reported, and clears when the stream ends or changes. It holds `peer`, `page`, `state` (`loading`, `playing`, `buffering`, `paused`, `error` or `left`), `position`, `muted`, `visible`, `fullscreen`, `recoveries` and `ageMs`. The web controller reads it; the browser never receives it.
+
+**Fire TV player page.** The relay serves the page a Fire TV opens, on its TCP listener only, at `/<token>/player`, with its script at `/<token>/player.js`, hls.js at `/<token>/hls.js`, and a report route, `POST /<token>/player/status`. The token is the stream's own link token, so these need no bearer token. The routes check in order: a client outside the allowed list gets 403, a wrong method 405, and a token that is not the live stream's 404. The report is JSON of at most 512 bytes with exactly the keys above; anything else gets 400, and a success gets 204. A report is ignored (still with 204) when the stored report comes from the same address, has a larger page load time, and arrived under 15 seconds ago, so an old tab cannot speak over the page that replaced it. Every one of the four responses has `cache-control: no-store`, `x-content-type-options: nosniff` and `referrer-policy: no-referrer`, and none has a CORS header. The page also has a `content-security-policy`.
+
+Start a stream and read its state:
+
+```sh
+export BEAMOS_TOKEN=...   # from your secret store, not from a file in the repo
+curl -s -X POST http://192.168.1.20:18763/streams \
+  -H "Authorization: Bearer $BEAMOS_TOKEN" -H 'content-type: application/json' \
+  -d '{"url":"https://site.example/watch/1"}'
+curl -s http://192.168.1.20:18763/streams/current -H "Authorization: Bearer $BEAMOS_TOKEN"
+```
+
+Error codes, set in `error` when `state` is `failed`:
+
+- `startup_timeout`: no readiness within 75 seconds.
+- `stream_stale`: segments stopped and recovery did not bring them back.
+- `source_error`: the source failed in a way that has no more specific code.
+- `source_unavailable`: the source could not be loaded.
+- `no_stream_found`: the page loaded but no playable stream appeared.
+- `encrypted_media`: the stream is encrypted, including DRM.
+- `unsupported_media`: the stream uses a format this relay does not handle.
+- `not_live`: the stream is VOD and has an end marker.
+- `blocked_address`: the source resolved to a non-public address.
+- `browser_unavailable`: the browser (bundled Chromium, or Google Chrome with `BEAMOS_BROWSER_CHANNEL=chrome`) could not start.
+
+Client guidance: poll `GET /streams/current` for up to 90 seconds. Deep-link to `playlistUrl` only when `state` is `ready` and `streamId` matches the id your POST returned.
+
+## Playlist
+
+Each stream gets its own playlist at `<BEAMOS_BASE_URL>/<random>/live.m3u8`. Segment names are relative, so they resolve under the same random path. An Apple TV's player cannot send an auth header, so the playlist needs none. The random path is the only secret. It is new for each stream and returns 404 after the stream stops. Anyone on the LAN who gets the link can watch over plain HTTP, so use a trusted network. If the allowed-clients list (`/clients` above) is not `null`, only the addresses on it can fetch the playlist and its segments.
+
+Playlist and segment responses send `access-control-allow-origin: *`, because the Chromecast receiver fetches them cross-origin. API responses do not send it. The Fire TV page is on the same origin as its playlist, so it needs no CORS header, and its routes send none.
+
+## Lifecycle
+
+- Readiness needs at least 3 segments in the playlist, at least one of them new. Segments already in the source's playlist when the stream started (the backlog) count towards the 3, but only a new one proves the feed is live, so the backlog is held until then. Backlog before a break in the media is dropped, so playback does not start with a hole. Repeated segments are ignored. So a page that loads but never produces video, or a frozen playlist, never reports ready. If a new segment comes more than 20 seconds after the previous new one, the count starts again.
+- Startup has a 75-second limit. Missing readiness by then gives `failed` with `startup_timeout`.
+- A ready stream with no new segment for 20 seconds becomes `recovering`. The source restarts and the playlist continues with a discontinuity marker.
+- Recovery has a 45-second limit and follows the same rule, counting only segments since the restart. Anything already served, and any backlog listed before it, is dropped, so older media never follows newer. Missing readiness gives `failed` with `stream_stale`.
+- No playlist or segment requests for 3 minutes makes the stream idle.
+- A stream lasts at most 3 hours.
+- The browser runs only while a stream is active.
+- Stopping a stream closes its browser at once, even while the page is still loading.
+- SIGTERM or SIGINT stops the stream and exits.
+
+## Sources
+
+Default (`BEAMOS_PUBLIC_HTTPS` unset): without a plugin nothing is accepted. Catalog listing and public URL playback are unavailable.
+
+Direct URL playback accepts any public HTTPS URL on port 443. If the URL returns an HLS playlist, the relay reads it directly. Otherwise the page loads in headless Chromium only to find playlist candidates:
+
+- Network: every `.m3u8` (or HLS content type) response any frame receives, including embedded player iframes.
+- DOM: about once a second it reads the `<video>` and `<source>` elements in every frame, including videos inside open shadow roots (nested ones too; closed roots cannot be read), and takes the HTTPS port-443 playlist URLs they name: the selected source, the `src` attribute, and the lazy-loading `data-src` and `data-hls` attributes, resolved against the page's base URL. A `src` counts when its path ends in `.m3u8` (a query or fragment may follow) or its `type` is an HLS type; a lazy attribute counts only when its path ends in `.m3u8`. Shadow-root videos are only read: they are never started or clicked.
+- Playback: it starts each visible, non-ended paused video once, muted, through the standard `play()` call, which covers players that load only after play.
+- Player Play buttons: the only elements it ever clicks are these four player/button selector pairs: `.video-js` / `.vjs-big-play-button`, `.jwplayer` / `.jw-display-icon-display`, `.plyr` / `.plyr__control--overlaid`, `.mejs__container` / `.mejs__overlay-button`. It presses one at most once per player and 3 times per page, and only when the player holds exactly one visible video that is not playing and exactly one matching button; the button is enabled, not inside a link, form or dialog, its text, `aria-label` or `title` has no consent, cookie, age, login, sign-up, subscribe, premium, skip or ad word, neither it nor the player has an ad-like class or id, and the centre point of the button (and of every iframe holding it) hits that element rather than an overlay. The press is a script `click()`.
+
+It keeps collecting for 3 seconds after the first candidate (or until the 30-second deadline), then ranks the candidates: by the visible area of the video that names the playlist, or, for a playlist seen only on the network, of the largest video in the frame that loaded it. A video inside an iframe counts only as large as its smallest visible ancestor iframe, and a hidden iframe counts as zero. Candidates that look like ads (ad words such as `ad`, `ads`, `advert`, `preroll`, `vast`, `vpaid`, `doubleclick` or `imasdk` in the URL or the loading frame's URL, or ad-like class or id tokens on the video or its near ancestors, including the host of the shadow root it sits in) sort after every other candidate, whatever their size. Caps: 16 frames, 64 light-DOM videos scanned per frame plus a walk of at most 10,000 elements reaching at most 32 open shadow roots and 32 shadow videos, 8 videos kept per frame, 8 `<source>` elements and 9 URLs per video, URLs up to 2048 characters, 32 distinct candidates collected (network playlists may fill only 24, so a request flood cannot crowd out URLs named by a visible video) and 8 returned; ranking uses the largest area each video and frame showed across probes. Everything the page returns is revalidated in Node, and the browser then closes.
+
+Node then tries the top 4 candidates in rank order through the same guarded fetcher, which rechecks each address. A candidate is used only once it proves live: 3 new segments with distinct bytes (1 for the last candidate, which has no alternative) within 20 seconds of each other. Until then its media is held privately, at most 3 backlog and 3 new segments. A candidate that ends (`EXT-X-ENDLIST`), is encrypted or unsupported, stops advancing, or advances its sequence while repeating the same bytes is closed, its media is discarded, and the next candidate is tried; media from two candidates is never mixed, and a rejected candidate's late callbacks are ignored. If all fail, the top candidate's error is reported (`stream_stale` for one that stopped advancing). The service's 75-second startup deadline and stop still apply throughout, so on a slow stream (long segments) behind a stalled candidate the deadline can expire first and the start fails with `startup_timeout`. A page that needs a login or a challenge still ends in `no_stream_found` after 30 seconds.
+
+Residual risk: all of this is heuristic and the page controls the markup it is judged on. A hostile or unusual page can dress an ad, a gate or another action as a recognised player button, hide ad markers, or serve an ad as live HLS in the largest visible player, and that candidate can win. A script click is untrusted, which normally stops a page from opening a popup, but that is browser policy rather than a guarantee here; popups that do open are closed at once and their navigations pass the same address guard. Everything is still confined by the request guard, the 75-second startup deadline and the container isolation below.
+
+Supported: unencrypted MPEG-TS live HLS, and master playlists. For a master playlist the relay picks the highest-bandwidth variant that has no separate audio track.
+
+Rejected, each with a clear error code:
+
+- Encrypted media (any `EXT-X-KEY` other than `NONE`) gives `encrypted_media`.
+- fMP4, byte-range or low-latency parts, and non-TS segments give `unsupported_media`.
+- VOD playlists with `EXT-X-ENDLIST` give `not_live`.
+
+Beamos does not bypass DRM, logins or paywalls. It sends no cookies or credentials upstream. A stream that needs cookies from the page will fail.
+
+## Network protections
+
+These run inside the process. They are not a substitute for the container isolation required below.
+
+- Node fetcher: HTTPS on port 443 only. URLs may not carry credentials. The fetcher resolves DNS itself and refuses private, loopback, link-local (including 169.254.169.254), CGNAT, multicast, reserved and IPv6 ULA or link-local addresses, including IPv4-mapped forms. It connects only to the address it checked. Each redirect is checked again, up to 3 redirects. Size caps: playlist 1 MiB, segment 12 MiB. Timeout 10 seconds.
+- Chromium: the bundled build, or Google Chrome in the opt-in Chrome image, runs with its sandbox on and the same flags; neither image changes the user agent. It starts with an allowlisted environment (PATH, HOME, temp, locale, time zone, fontconfig and XDG variables), so it never sees `BEAMOS_TOKEN` or other secrets. Every request and WebSocket goes through the same address rules. Service workers, downloads and popups are blocked. QUIC and non-proxied WebRTC are disabled. A plugin can limit main-frame navigation to named hosts.
+- HTTP server: 4 KiB request body cap, header and request timeouts, at most 64 connections, and a segment window of 12.
+
+## Residual risks and isolation requirements
+
+Required before `BEAMOS_PUBLIC_HTTPS=1` is used.
+
+The discovery probe runs in the page's own JavaScript world, so a hostile page can defeat its in-page caps and return a large result; Chromium's 512 MB heap bounds it, and Node revalidates every URL.
+
+Playwright does not intercept redirect hops inside Chromium. Chromium also looks up DNS again after the check. A hostile page can therefore still reach a private address through the browser. The fetcher checks cannot stop this, so the container egress must do it.
+
+Run the service in a container whose egress:
+
+- denies 10/8, 172.16/12, 192.168/16, 100.64/10, 127/8, 169.254/16, 0/8, 224/4, 240/4, fc00::/7, fe80::/10 and ff00::/8;
+- denies the host's LAN address and Home Assistant;
+- allows DNS to one resolver and TCP 443 to the public internet only.
+
+Also:
+
+- run as non-root (the Chromium sandbox refuses to start as root), with a read-only root filesystem, a tmpfs at `/tmp`, and `HOME=/tmp`;
+- use `--cap-drop ALL` and `--security-opt no-new-privileges`;
+- set memory to at least 1.5 GB, plus pids and CPU limits;
+- publish only TCP 18763, and only on the LAN interface.
+
+Verify from inside the running container. Connections to the host LAN IP, Home Assistant, the gateway and 169.254.169.254 must fail. A public HTTPS fetch must work. Keep that output as evidence. Plugins that open pages benefit from this isolation in default mode too.
+
+## Tests
+
+Run `npm test`. It runs the core tests and those of every plugin in `plugins/`. All tests run offline. They use no internet access, local 127.0.0.1 servers and fake browsers. The real-browser tests run only when the bundled Chromium is installed, or, with `BEAMOS_BROWSER_CHANNEL=chrome`, when `/opt/google/chrome/chrome` exists. They must run as a non-root user, because the sandboxed browser refuses to start as root.
+
+The automated tests never contact a live site or a real TV. What has been checked on real TVs is listed in the known gaps of [web/README.md](../web/README.md).

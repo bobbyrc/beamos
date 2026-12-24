@@ -1,1 +1,120 @@
-# beamos
+# Beamos
+
+Beamos is a self-hosted relay and web page that play a live web stream on the TV you choose. The relay turns the stream into one HLS playlist on your own network. The web page lets you choose the TV, starts the playlist on it and controls the cast.
+
+## What it does
+
+- You paste a page or `.m3u8` link and choose a TV. A plugin can also add a source to choose from.
+- You can move a running cast to another TV, or stop it.
+- It watches playback and reconnects after a stall or a lost connection.
+- It finds the TVs on your network.
+- It does not start a cast on a TV that it sees playing something else.
+- It has a JSON API with keys for your own projects, under `/api/v1`. See [web/README.md](web/README.md), [web/openapi.yaml](web/openapi.yaml) and the example client in [web/examples/go-client](web/examples/go-client).
+- It comes with a Home Assistant package. See [home-assistant/README.md](home-assistant/README.md).
+
+It does not bypass DRM, logins or paywalls.
+
+## Supported TVs
+
+| TV | How it plays | How it is added |
+| --- | --- | --- |
+| Apple TV | AirPlay | Paired with two PINs |
+| Roku | AirPlay | Paired with one PIN |
+| Chromecast and Google TV | Google's Default Media Receiver | By address or search, no pairing |
+| Fire TV | Its Silk browser, from a small player page the relay serves | ADB Debugging on, approved on the TV, no PIN |
+
+The Apple TV, Fire TV and Roku are partly checked on real devices. The Chromecast is covered by offline tests only. See the [known gaps](web/README.md#known-gaps) for what has and has not been checked.
+
+## How it fits together
+
+The browser talks to the web controller (Python, port 18764). The web controller checks the TV and asks the relay (Node.js, port 18763) to start the stream. When the stream is ready, the web controller starts it on the TV, and the TV fetches the playlist from the relay directly. The browser never sees the playlist link.
+
+```text
+browser -> web controller (Python, port 18764) -> relay (Node.js, port 18763)
+                          |                                 ^
+                          | starts playback                 | fetches the playlist
+                          v                                 |
+                          TV -------------------------------+
+```
+
+## Quick start
+
+### Try the page without a TV
+
+This runs the web page against fake TVs and a fake relay. From the repository root:
+
+```sh
+cd web
+python3.12 -m venv .venv
+.venv/bin/pip install --require-hashes -r requirements.txt
+.venv/bin/python -m tests.devserver --scenario success --port 18764
+```
+
+It prints the address and password to open. The fake TVs and the other scenarios are listed in [web/README.md](web/README.md#development-and-tests).
+
+### Run it for real
+
+Run both containers with rootless Podman, as [deploy/README.md](deploy/README.md) describes. Build the relay image from the repository root and the web image from `web/`:
+
+```sh
+podman build --platform linux/amd64 -t localhost/beamos:$(git rev-parse --short HEAD) .
+cd web
+podman build --platform linux/amd64 -t localhost/beamos-web:$(git rev-parse --short HEAD) .
+cd ..
+```
+
+**Without a plugin the relay accepts no link at all unless `BEAMOS_PUBLIC_HTTPS=1` is set**, and that setting needs the isolation described in [Residual risks and isolation requirements](docs/relay.md#residual-risks-and-isolation-requirements). Read that section before you set it.
+
+## Plugins
+
+A plugin adds support for a source to the relay, and can add to the web page. In general a plugin can:
+
+- accept links of its own,
+- find the stream on the page it opens,
+- add a source to choose from on the page,
+- add extra API routes.
+
+A plugin is code you run with full rights. It is not sandboxed. See [PLUGINS.md](PLUGINS.md) for the relay side and [web/PLUGINS.md](web/PLUGINS.md) for the web side. None ships with the project.
+
+## Security
+
+Beamos is meant for a trusted home network, behind your own TLS proxy. It has one user and one password. The playlist link is the only secret for the video: anyone on the network who has it can watch the stream. Do not expose Beamos to the internet. For the details, read the security sections of [web/README.md](web/README.md#security-model) and [deploy/README.md](deploy/README.md#2-security-model).
+
+## Tests
+
+For the relay:
+
+```sh
+npm ci && npx playwright install chromium && npm test
+```
+
+For the web controller, from the repository root:
+
+```sh
+cd web
+python3.12 -m venv .venv
+.venv/bin/pip install --require-hashes -r requirements.txt
+.venv/bin/python -m unittest discover -s tests -t .
+cd ..
+```
+
+The browser page test runs from the repository root, and needs the same Chromium as the relay tests:
+
+```sh
+node --test web/tests/page.test.cjs
+```
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/relay.md](docs/relay.md) | Relay reference: variables, API, playlist, lifecycle, sources, network protections, isolation requirements |
+| [web/README.md](web/README.md) | Web controller: configuration, TVs, pairing, security model, tests, known gaps |
+| [deploy/README.md](deploy/README.md) | Installing, updating and rolling back both containers on rootless Podman |
+| [PLUGINS.md](PLUGINS.md) | Relay plugin contract: accepted links, stream discovery, API routes |
+| [web/PLUGINS.md](web/PLUGINS.md) | Web plugin contract: server routes, page scripts, source choices |
+| [web/DEVICES.md](web/DEVICES.md) | How a TV kind is found, paired and played, and what a new kind needs |
+| [web/SPEC.md](web/SPEC.md) | Web controller specification: cast phases, rules and error codes |
+| [web/DESIGN.md](web/DESIGN.md) | Why the web page looks and behaves as it does |
+| [web/openapi.yaml](web/openapi.yaml) | OpenAPI description of the project API under `/api/v1` |
+| [home-assistant/README.md](home-assistant/README.md) | Home Assistant package: a script that starts a cast and plays it |

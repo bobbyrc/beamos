@@ -1,0 +1,34 @@
+# Opt-in amd64 variant of the relay image that runs Google Chrome stable instead of Playwright's bundled Chromium.
+# Layers on an already built relay image; the default Containerfile and its Chromium (including ARM) are unchanged.
+#   podman build --platform linux/amd64 -f Containerfile.chrome --build-arg BASE_IMAGE=localhost/beamos:<tag> -t localhost/beamos:<tag>-chrome .
+ARG BASE_IMAGE=localhost/beamos:latest
+
+FROM ${BASE_IMAGE} AS chrome-deb
+# Pinned package: bump the URL, SHA256 and version together, from Google's pool, never "current".
+ADD https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.112-1_amd64.deb /tmp/chrome.deb
+# Unpacked with dpkg-deb only: no maintainer scripts run, so no apt source, cron job or alternatives are added.
+RUN echo "41145cd1d7b45a1e6138cb5dd57af3ceadd500693c011638c9befc8be8cede84  /tmp/chrome.deb" | sha256sum -c - \
+ && test "$(dpkg-deb -f /tmp/chrome.deb Package)" = google-chrome-stable \
+ && test "$(dpkg-deb -f /tmp/chrome.deb Version)" = 159.0.8154.112-1 \
+ && test "$(dpkg-deb -f /tmp/chrome.deb Architecture)" = amd64 \
+ && mkdir /tmp/chrome \
+ && dpkg-deb -x /tmp/chrome.deb /tmp/chrome \
+ && dpkg-deb -f /tmp/chrome.deb Depends > /tmp/chrome/depends \
+ && test -x /tmp/chrome/opt/google/chrome/chrome
+
+FROM ${BASE_IMAGE}
+COPY --from=chrome-deb /tmp/chrome/opt/google/chrome /opt/google/chrome
+COPY --from=chrome-deb /tmp/chrome/depends /tmp/chrome-depends
+# Installs the libraries the package declares (versions included), not the package itself.
+# chrome-sandbox loses its setuid bit: no_new_privs already disables it, and Chrome uses its user-namespace sandbox, as the bundled build does.
+RUN test "$(dpkg --print-architecture)" = amd64 \
+ && apt-get update \
+ && apt-get satisfy -y --no-install-recommends "$(cat /tmp/chrome-depends)" \
+ && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/chrome-depends \
+ && chmod 0755 /opt/google/chrome/chrome-sandbox \
+ && chmod -R a+rX,go-w /opt/google/chrome \
+ && ! ldd /opt/google/chrome/chrome | grep -F 'not found' \
+ && /opt/google/chrome/chrome --version | grep -qF 'Google Chrome 159.0.8154.112'
+
+# Read by relay-browser.cjs and the verify probe: Playwright's "chrome" channel launches /opt/google/chrome/chrome.
+ENV BEAMOS_BROWSER_CHANNEL=chrome

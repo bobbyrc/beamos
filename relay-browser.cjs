@@ -1,0 +1,369 @@
+const { checkUrl, resolvesPublic } = require('./relay-net.cjs');
+
+const CHROME_ARGS = ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-background-networking', '--disable-component-update', '--disable-domain-reliability', '--no-pings', '--disable-dev-shm-usage', '--js-flags=--max-old-space-size=512', '--autoplay-policy=no-user-gesture-required'];
+// Playwright passes process.env to Chromium by default; an allowlist keeps BEAMOS_TOKEN and other secrets out of the browser.
+const BROWSER_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE', 'TZ', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR'];
+
+function browserEnv(env = process.env) {
+  return Object.fromEntries(BROWSER_ENV.filter(key => env[key] !== undefined).map(key => [key, env[key]]));
+}
+
+// Containerfile.chrome sets BEAMOS_BROWSER_CHANNEL=chrome; unset keeps Playwright's bundled Chromium. Any other value fails closed.
+function browserChannel(env = process.env) {
+  const channel = env.BEAMOS_BROWSER_CHANNEL;
+  if (channel === undefined || channel === '') return undefined;
+  if (channel !== 'chrome') throw coded('browser_unavailable');
+  return channel;
+}
+
+function coded(code) {
+  return Object.assign(new Error(code), { code });
+}
+
+// Counts what the page received for start_failed: playlist and media replies by HTTP status, from any frame.
+function countReply(diag, response, isMedia) {
+  try {
+    const path = new URL(response.url()).pathname.toLowerCase(), type = (response.headers()['content-type'] || '').toLowerCase(), status = response.status();
+    if (path.endsWith('.m3u8') || type.includes('mpegurl')) diag.playlists[status] = (diag.playlists[status] || 0) + 1;
+    else if (type.startsWith('video/') || type.startsWith('audio/') || /\.(ts|m4s|mp4|aac)$/.test(path) || isMedia()) diag.media[status] = (diag.media[status] || 0) + 1;
+  } catch {}
+}
+
+// Nobody awaits this loop, so a slow or failing read cannot delay a failure.
+function watchVideo(frame, diag, done) {
+  const read = async () => {
+    if (done()) return;
+    try {
+      const v = await frame.evaluate(videoState);
+      if (v && !done()) diag.video = { paused: v.paused === true, readyState: Number.isInteger(v.readyState) && v.readyState >= 0 && v.readyState <= 4 ? v.readyState : null, currentTime: Number.isFinite(v.currentTime) ? v.currentTime : null };
+    } catch {}
+    if (!done()) setTimeout(read, 1000).unref?.();
+  };
+  read();
+}
+
+function videoState() {
+  const v = document.querySelector('.jwplayer video') || document.querySelector('video');
+  return v && { paused: v.paused, readyState: v.readyState, currentTime: v.currentTime };
+}
+
+async function allowRequest(url, { mainNavigation = false, navigateHosts, resolve = resolvesPublic } = {}) {
+  if (url.startsWith('data:') || url.startsWith('blob:')) return true;
+  const converted = url.replace(/^wss:/i, 'https:');
+  if (checkUrl(converted)) return false;
+  const { hostname } = new URL(converted);
+  if (navigateHosts && mainNavigation && !navigateHosts.includes(hostname)) return false;
+  try {
+    return await resolve(hostname);
+  } catch {
+    return false;
+  }
+}
+
+async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resolvesPublic, signal }) {
+  const pendingLookups = new Map();
+  const resolvePending = hostname => {
+    let pending = pendingLookups.get(hostname);
+    if (!pending) {
+      pending = Promise.resolve().then(() => resolve(hostname)).finally(() => pendingLookups.delete(hostname));
+      pendingLookups.set(hostname, pending);
+    }
+    return pending;
+  };
+  let browser;
+  try {
+    const channel = browserChannel();
+    browser = firefox
+      ? await firefox.launch({ headless: true, env: browserEnv(), firefoxUserPrefs: { 'media.peerconnection.enabled': false } })
+      : await chromium.launch({ headless: true, chromiumSandbox: true, args: CHROME_ARGS, env: browserEnv(), ...(channel && { channel }) });
+  } catch {
+    throw coded('browser_unavailable');
+  }
+  if (signal?.aborted) {
+    await browser.close().catch(() => {});
+    throw coded('source_error');
+  }
+  signal?.addEventListener('abort', () => browser.close().catch(() => {}), { once: true });
+  try {
+    const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+    let page;
+    // Playwright does not call route handlers for redirect hops and Chrome re-resolves DNS, so this guard is best-effort and the container egress firewall is the real boundary.
+    await context.route('**/*', async route => {
+      const req = route.request();
+      let mainNavigation = false;
+      if (req.isNavigationRequest()) {
+        try { mainNavigation = req.frame() === page?.mainFrame(); } catch { mainNavigation = false; }
+      }
+      const ok = await allowRequest(req.url(), { mainNavigation, navigateHosts, resolve: resolvePending });
+      await (ok ? route.continue() : route.abort('blockedbyclient')).catch(() => {});
+    });
+    await context.routeWebSocket(() => true, async ws => {
+      if (await allowRequest(ws.url(), { resolve: resolvePending })) ws.connectToServer();
+      else await ws.close().catch(() => {});
+    });
+    page = await context.newPage();
+    context.on('page', p => { if (p !== page) p.close().catch(() => {}); });
+    return { browser, context, page, close: async () => { await browser.close().catch(() => {}); } };
+  } catch {
+    await browser.close().catch(() => {});
+    throw coded('browser_unavailable');
+  }
+}
+
+const PROBE_LIMITS = { frames: 16, scan: 64, videos: 8, sources: 8, urlLength: 2048, depth: 4, nodes: 10000, shadowRoots: 32, shadowScan: 32 };
+const DISCOVERY = { maxSeen: 32, maxNetwork: 24, maxFrames: 4, maxCandidates: 8, maxClicks: 3, settleMs: 3000 };
+const AD_URL = /(^|[/._-])(ads?|adserver|advert\w*|doubleclick|imasdk|preroll|vast|vpaid)([/._-]|$)/i;
+
+function adUrl(u) {
+  try { const x = new URL(u); return AD_URL.test(x.hostname + x.pathname); } catch { return false; }
+}
+
+// Runs inside each frame: reports each of the largest few videos (light DOM and open shadow roots) with its visible area, an ad hint
+// and the HLS URLs it names, and starts each visible, non-ended paused light-DOM video once, muted, through the standard media API (source-less lazy players included).
+// It reports how many such players are waiting, and when limits.clicks > 0 it may also press the big Play button of a recognised player (video.js, JW Player, Plyr, MediaElement) once,
+// and only if the player holds exactly one visible video that is not playing, exactly one enabled button that is not ad, consent or
+// gate UI, and the button's centre is not covered by anything else. These are heuristics on page-controlled markup, so a hostile page can
+// still dress an ad or gate as a player; popups it opens are closed by launchGuarded. The page can tamper with anything here, so Node revalidates every value it returns and caps clicks itself.
+// shortcut: this runs in the page's main world, so a page that overrides builtins can defeat the in-page caps and send a large result; Chromium's 512 MB heap bounds it. Use an isolated world if Playwright exposes one.
+function probeFrame(limits) {
+  try {
+    const played = Symbol.for('beamos.played');
+    const pressed = Symbol.for('beamos.pressed');
+    const PLAYERS = [['.video-js', '.vjs-big-play-button'], ['.jwplayer', '.jw-display-icon-display'], ['.plyr', '.plyr__control--overlaid'], ['.mejs__container', '.mejs__overlay-button']];
+    const AD = /(^|[-_])(ads?|advert\w*|preroll|ima)([-_]|$)/i;
+    const GATE = /\b(consent|cookies?|accept|agree|privacy|age|adults?|confirm|verify|log ?in|sign ?(in|up)|subscribe|register|captcha|premium|unlock|ads?|advert\w*|skip)\b/i;
+    const area = el => {
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) !== 0 ? r.width * r.height : 0;
+    };
+    const adHint = el => {
+      // Crosses shadow boundaries, so a video inside a shadow root inherits its host's ad classes.
+      for (let e = el, i = 0; e && i < 4; e = e.parentElement || e.getRootNode().host, i++) {
+        if (String(e.id + ' ' + (e.getAttribute('class') || '')).split(/\s+/).some(t => AD.test(t))) return true;
+      }
+      return false;
+    };
+    const light = document.querySelectorAll('video');
+    const scanned = [];
+    for (let i = 0; i < light.length && i < limits.scan; i++) scanned.push({ v: light[i], shadow: false });
+    // Videos inside open shadow roots (nested too), breadth first within a node, root and video budget of their own, so neither
+    // a huge page nor many hidden shadow videos can starve the light DOM scan. Closed roots are not reachable and are not attempted.
+    // A tree walker visits one element at a time, so the node budget bounds the work and nothing page-sized is materialised.
+    const roots = [document];
+    let nodes = 0, shadowVideos = 0;
+    // Its own guard: a page whose shadowRoot getter throws or returns a non-node loses only the shadow scan, not the light videos.
+    try {
+      for (let r = 0; r < roots.length && nodes < limits.nodes; r++) {
+        const walker = document.createTreeWalker(roots[r], NodeFilter.SHOW_ELEMENT);
+        for (let el = walker.nextNode(); el && nodes < limits.nodes; el = walker.nextNode(), nodes++) {
+          if (el.shadowRoot && roots.length <= limits.shadowRoots) roots.push(el.shadowRoot);
+          if (r > 0 && el.tagName === 'VIDEO' && shadowVideos < limits.shadowScan) { shadowVideos++; scanned.push({ v: el, shadow: true }); }
+        }
+      }
+    } catch {}
+    // Rank the bounded scan before keeping the top few, so hidden videos early in the DOM cannot starve a visible one.
+    for (const e of scanned) e.area = e.v.ended ? 0 : area(e.v);
+    // Every HLS URL an element names: the selected resource, the src attribute (currentSrc can mask it with a fallback), and the
+    // lazy-loading data-src and data-hls attributes, resolved against the element's base URL. A lazy attribute counts only when its
+    // URL looks like a playlist (.m3u8); the type attribute vouches only for the real source. Node rechecks every URL.
+    const hlsUrls = (el, out) => {
+      const mpegurl = String(el.getAttribute('type') || '').toLowerCase().includes('mpegurl');
+      for (const [raw, lazy] of [[el.currentSrc, false], [el.getAttribute('src'), false], [el.getAttribute('data-src'), true], [el.getAttribute('data-hls'), true]]) {
+        if (out.length > limits.sources) return;
+        const value = String(raw || '').trim();
+        if (!value || value.length > limits.urlLength) continue;
+        let url;
+        try { url = new URL(value, el.baseURI).href; } catch { continue; }
+        if (url.length <= limits.urlLength && (/\.m3u8(?:$|[?#])/i.test(url) || (mpegurl && !lazy)) && !out.includes(url)) out.push(url);
+      }
+    };
+    const videos = [];
+    for (const { v, area: a, shadow } of scanned.sort((x, y) => y.area - x.area).slice(0, limits.videos)) {
+      const srcs = [];
+      for (const el of [v, ...Array.from(v.querySelectorAll('source')).slice(0, limits.sources)]) hlsUrls(el, srcs);
+      videos.push({ area: a, ad: adHint(v), srcs });
+      // Shadow-root videos are read only, never started.
+      if (a > 0 && !shadow && v.paused && !v[played]) {
+        v[played] = true;
+        v.muted = true;
+        try { v.play()?.catch(() => {}); } catch {}
+      }
+    }
+    let clicked = 0, waiting = 0;
+    for (const [box, button] of PLAYERS) {
+      for (const player of Array.from(document.querySelectorAll(box)).slice(0, limits.videos)) {
+        if (player[pressed]) continue;
+        const vs = player.querySelectorAll('video');
+        const bs = player.querySelectorAll(button);
+        if (vs.length !== 1 || bs.length !== 1) continue; // ambiguous player
+        const v = vs[0], b = bs[0];
+        if ((!v.paused && v.currentSrc) || v.ended || !area(v) || !area(player) || !area(b)) continue;
+        if (b.disabled || b.getAttribute('aria-disabled') === 'true' || b.closest('a, form, dialog, [role="dialog"], [aria-modal="true"]')) continue;
+        if (adHint(player) || adHint(b) || GATE.test(String(b.textContent || '') + ' ' + String(b.getAttribute('aria-label') || '') + ' ' + String(b.getAttribute('title') || ''))) continue;
+        const r = b.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (!hit || !b.contains(hit)) continue; // covered by an overlay, or outside the viewport
+        if (clicked >= limits.clicks) { waiting++; continue; }
+        player[pressed] = true;
+        clicked++;
+        b.click();
+      }
+    }
+    return { videos, clicked, waiting };
+  } catch {
+    return { videos: [], clicked: 0, waiting: 0 };
+  }
+}
+
+function clean(n) {
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+// Runs in a parent frame on an iframe element: its visible area, and whether its centre is really this iframe (not covered).
+function iframeView(el) {
+  const r = el.getBoundingClientRect();
+  const s = getComputedStyle(el);
+  const area = r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) !== 0 ? r.width * r.height : 0;
+  return { area, hit: area > 0 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el };
+}
+
+// A frame's content is only as visible as the iframes holding it: the smallest ancestor iframe area caps it, and a hidden one zeroes it.
+// `hit` is true only when every ancestor iframe's centre is uncovered; player controls are pressed only in such frames.
+async function frameClip(frame) {
+  let clip = Infinity, hit = true;
+  try {
+    for (let f = frame, depth = 0; f.parentFrame(); f = f.parentFrame()) {
+      if (++depth > PROBE_LIMITS.depth) return { clip: 0, hit: false };
+      const el = await f.frameElement();
+      let view;
+      try { view = await el.evaluate(iframeView); } finally { el.dispose().catch(() => {}); }
+      clip = Math.min(clip, clean(view?.area));
+      hit &&= view?.hit === true;
+      if (!clip) return { clip: 0, hit: false };
+    }
+  } catch {
+    return { clip: 0, hit: false };
+  }
+  return { clip, hit };
+}
+
+// Probes the first frames, including embedded player iframes. Returns the DOM candidates that pass the static URL check,
+// each with its video's visible area, each frame's largest visible video area (for ranking playlists seen on the network),
+// and how many player controls were pressed. At most `clicks` presses are allowed in this pass, one per frame, and only in uncovered
+// frames listed in `waiting` (those whose previous probe found a pressable player), so frames without a player never use the budget.
+// `waiting` is updated in place for the next pass.
+async function probeFrames(page, { clicks = 0, waiting = new WeakSet() } = {}) {
+  const frames = page.frames().slice(0, PROBE_LIMITS.frames);
+  const clips = await Promise.all(frames.map(frameClip));
+  let budget = clicks;
+  const allowed = frames.map((f, i) => (clips[i].hit && waiting.has(f) && budget > 0 ? (budget--, 1) : 0));
+  const raw = await Promise.all(frames.map((f, i) => f.evaluate(probeFrame, { ...PROBE_LIMITS, clicks: allowed[i] }).catch(() => null)));
+  const clicked = raw.reduce((n, r, i) => n + Math.min(allowed[i], clean(r?.clicked) ? 1 : 0), 0);
+  const results = raw.map(r => (Array.isArray(r?.videos) ? r.videos : []));
+  raw.forEach((r, i) => { if (clean(r?.waiting)) waiting.add(frames[i]); else waiting.delete(frames[i]); });
+  const found = [];
+  const areas = new Map();
+  results.forEach((list, i) => {
+    let best = 0;
+    for (const entry of list.slice(0, PROBE_LIMITS.videos)) {
+      const area = Math.min(clean(entry?.area), clips[i].clip);
+      best = Math.max(best, area);
+      for (const url of Array.isArray(entry?.srcs) ? entry.srcs.slice(0, PROBE_LIMITS.sources + 1) : []) {
+        if (typeof url === 'string' && url.length <= PROBE_LIMITS.urlLength && checkUrl(url) === null) found.push({ url, area, ad: entry.ad === true, frame: frames[i] });
+      }
+    }
+    areas.set(frames[i], best);
+  });
+  return { found, areas, clicked };
+}
+
+// Collects playlist candidates from the network and the DOM of every frame until the deadline, or settleMs after the first one,
+// and returns them deduplicated, largest visible player first, likely ads last. Node validates each before any media is used.
+async function discoverCandidates({ url, chromium, timeoutMs = 30000, probeMs = 1000, settleMs = DISCOVERY.settleMs, resolve, signal }) {
+  const g = await launchGuarded({ chromium, resolve, signal });
+  const seen = new Map();
+  let firstAt = 0, clicks = 0;
+  const waiting = new WeakSet();
+  // Largest area seen per URL and per frame across passes, so one pass where frames errored or navigated does not erase the ranking.
+  const domArea = new Map(), frameArea = new Map();
+  // Network playlists may fill only part of the set, so a flood of requests cannot crowd out URLs named by a visible video.
+  const add = (u, { frame = null, ad = false, network = false } = {}) => {
+    let c = seen.get(u);
+    if (!c) {
+      if (seen.size >= (network ? DISCOVERY.maxNetwork : DISCOVERY.maxSeen)) return;
+      c = { order: seen.size, frames: new Set(), ad: adUrl(u) };
+      seen.set(u, c);
+      firstAt ||= Date.now();
+    }
+    if (frame && c.frames.size < DISCOVERY.maxFrames) c.frames.add(frame);
+    c.ad ||= ad;
+  };
+  let over = false, timer, end;
+  const stopped = new Promise(r => {
+    end = () => { over = true; r(); };
+    timer = setTimeout(end, timeoutMs);
+    signal?.addEventListener('abort', end, { once: true });
+  });
+  const until = p => Promise.race([p, stopped]);
+  try {
+    if (signal?.aborted) return [];
+    g.page.on('response', response => {
+      try {
+        if (response.url().length > PROBE_LIMITS.urlLength) return;
+        const u = new URL(response.url());
+        const status = response.status();
+        if (checkUrl(response.url()) !== null || status < 200 || status > 299) return;
+        const type = (response.headers()['content-type'] || '').toLowerCase();
+        if (!u.pathname.toLowerCase().endsWith('.m3u8') && !type.includes('mpegurl')) return;
+        let frame = null;
+        try { frame = response.frame(); } catch {}
+        add(response.url(), { frame, network: true });
+      } catch {}
+    });
+    g.page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs }).catch(() => {});
+    while (!over && !(firstAt && Date.now() - firstAt >= settleMs)) {
+      await until(new Promise(r => setTimeout(r, probeMs)));
+      if (over) break;
+      const pass = await until(probeFrames(g.page, { clicks: DISCOVERY.maxClicks - clicks, waiting }).catch(() => null));
+      if (!pass || over) continue;
+      clicks += pass.clicked;
+      for (const c of pass.found) {
+        add(c.url, { ad: c.ad, frame: c.frame });
+        if (seen.has(c.url)) domArea.set(c.url, Math.max(domArea.get(c.url) ?? 0, c.area));
+      }
+      // Bounded by the frames a page can churn through in the deadline: at most PROBE_LIMITS.frames per pass.
+      for (const [f, a] of pass.areas) frameArea.set(f, Math.max(frameArea.get(f) ?? 0, a));
+    }
+    if (signal?.aborted) return [];
+    return rank(seen, { found: [...domArea].map(([u, area]) => ({ url: u, area })), areas: frameArea });
+  } finally {
+    over = true;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', end);
+    await g.close();
+  }
+}
+
+// Scores each candidate by the probes' largest areas: its own video's area when the DOM names it, otherwise (a playlist seen only on the network)
+// the largest video in the frame that loaded it. Candidates that look like ads sort after every other candidate, whatever their area.
+function rank(seen, { found, areas }) {
+  const dom = new Map();
+  for (const c of found) dom.set(c.url, Math.max(dom.get(c.url) ?? 0, c.area));
+  const scored = [...seen].map(([u, c]) => {
+    let score = dom.get(u) ?? 0;
+    let ad = c.ad;
+    for (const f of c.frames) {
+      if (!dom.has(u)) score = Math.max(score, areas.get(f) ?? 0);
+      try { ad ||= adUrl(f.url()); } catch {}
+    }
+    return { u, order: c.order, score, ad };
+  });
+  return scored.sort((a, b) => a.ad - b.ad || b.score - a.score || a.order - b.order).slice(0, DISCOVERY.maxCandidates).map(c => c.u);
+}
+
+async function discoverHls(opts) {
+  return (await discoverCandidates(opts))[0] ?? null;
+}
+
+module.exports = { allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, CHROME_ARGS, countReply, watchVideo };

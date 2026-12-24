@@ -1,0 +1,14 @@
+{
+  "name": "beamos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local HLS relay for Apple TV",
+  "scripts": {
+    "service": "node service.cjs",
+    "test": "node --test *.test.cjs $(ls plugins/*/test/*.test.cjs 2>/dev/null)"
+  },
+  "dependencies": {
+    "hls.js": "1.7.5",
+    "playwright": "1.66.0"
+  }
+}

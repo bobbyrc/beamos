@@ -1,0 +1,4 @@
+node_modules/
+stream-url
+# Plugins are installed here and never committed.
+/plugins/

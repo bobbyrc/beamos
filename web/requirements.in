@@ -1,0 +1,9 @@
+# Pinned to the commit of upstream pull request #2941 (postlund/pyatv) because released 0.18.0 plays nothing on an Apple TV (POST /play gives a spinner, then 403) and only that PR's AirPlayVideoV2Player works.
+# Go back to a release (`pyatv==<version>`) once a pyatv release contains that PR, and re-check that beamos_web/devices/airplay.py's startup check still passes.
+pyatv @ https://github.com/postlund/pyatv/archive/90c0f9d6373c48ab98e2608544b69c10b729c643.tar.gz
+# pyatv 0.18.0 calls SRPClientSession positionally; srptools 2.x made that argument keyword-only and breaks Companion pairing.
+srptools==1.0.1
+aiohttp==3.14.5
+pychromecast==14.1.1
+# Pinned to 0.4.4 (last release 2023); devices/firetv.py relies on the packet and auth code read from its source.
+adb-shell[async]==0.4.4

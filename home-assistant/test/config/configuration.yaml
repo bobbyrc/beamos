@@ -1,0 +1,48 @@
+homeassistant:
+  packages: !include_dir_named packages
+
+http:
+api:
+script:
+logger:
+  default: info
+  logs:
+    homeassistant.components.rest_command: debug
+
+input_text:
+  livestream_url:
+    name: Livestream URL
+    max: 255
+  last_play_media:
+    name: Last play_media
+    max: 255
+
+input_select:
+  living_room_state:
+    name: Living Room state
+    options: [idle, playing, paused, "off", standby]
+    initial: idle
+  office_state:
+    name: Office state
+    options: [idle, playing, paused, "off", standby]
+    initial: idle
+
+media_player:
+  - platform: universal
+    name: Living Room
+    state_template: "{{ states('input_select.living_room_state') }}"
+    commands:
+      play_media:
+        service: input_text.set_value
+        data_template:
+          entity_id: input_text.last_play_media
+          value: "{{ media_content_type }}|{{ media_content_id }}"
+  - platform: universal
+    name: Office
+    state_template: "{{ states('input_select.office_state') }}"
+    commands:
+      play_media:
+        service: input_text.set_value
+        data_template:
+          entity_id: input_text.last_play_media
+          value: "{{ media_content_type }}|{{ media_content_id }}"

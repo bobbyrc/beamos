@@ -1,0 +1,1256 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createService, readConfig, STATES } = require('./service.cjs');
+const relayTvPlayer = require('./relay-tvplayer.cjs');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+
+const TOKEN = 'x'.repeat(40);
+const OK = 'https://ok.example/watch/1';
+
+const noId = ({ streamId, ...rest }) => rest;
+
+function ts(n) {
+  const b = Buffer.alloc(188 * 2, n);
+  b[0] = 0x47;
+  b[188] = 0x47;
+  return b;
+}
+const seg = n => ({ bytes: ts(n), duration: 4.096, discontinuity: false });
+
+function fakeSources() {
+  const opened = [];
+  const openSource = ({ source, onSegment, onError, signal }) => {
+    const rec = { source, onSegment, onError, signal, closed: false, close() { this.closed = true; } };
+    opened.push(rec);
+    return Promise.resolve(rec);
+  };
+  return { opened, openSource };
+}
+
+const parseSource = u => {
+  if (!u.startsWith('https://ok.example/')) throw Object.assign(new Error('x'), { code: 'unsupported_url' });
+  return { kind: 'public', url: u };
+};
+
+async function setup(overrides = {}) {
+  const ctx = { t: 1000 };
+  const src = fakeSources();
+  const logLines = [];
+  const service = createService({
+    host: '127.0.0.1', port: 0, tickMs: 0, token: TOKEN, baseUrl: 'http://192.168.1.20:18763',
+    parseSource, openSource: src.openSource, log: (event, fields) => logLines.push({ event, ...fields }),
+    now: () => ctx.t, ...overrides,
+  });
+  await service.listen();
+  const base = `http://127.0.0.1:${service.server.address().port}`;
+  async function api(method, path, { auth = true, headers = {}, json, body } = {}) {
+    const h = { ...headers };
+    if (auth && !h.authorization) h.authorization = `Bearer ${TOKEN}`;
+    let payload = body;
+    if (json !== undefined) {
+      h['content-type'] = 'application/json';
+      payload = JSON.stringify(json);
+    }
+    const res = await fetch(base + path, { method, headers: h, body: payload });
+    const buffer = Buffer.from(await res.arrayBuffer());
+    const text = buffer.toString('utf8');
+    const isJson = (res.headers.get('content-type') || '').includes('json');
+    return { status: res.status, headers: res.headers, buffer, text, body: isJson ? JSON.parse(text) : null };
+  }
+  return { service, src, logLines, ctx, api, base, advance: ms => { ctx.t += ms; } };
+}
+
+async function withService(fn, overrides) {
+  const h = await setup(overrides);
+  try {
+    await fn(h);
+  } finally {
+    await h.service.close();
+  }
+}
+
+async function post(h, url = OK) {
+  return h.api('POST', '/streams', { json: { url } });
+}
+
+// Starts a stream and feeds three fresh segments so it reaches ready.
+async function startAndReady(h) {
+  const r = await post(h);
+  assert.equal(r.status, 202);
+  const s = h.src.opened.at(-1);
+  for (let i = 1; i <= 3; i++) {
+    h.advance(1000);
+    s.onSegment(seg(i));
+  }
+  const cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'ready');
+  return { s, playlistPath: new URL(cur.body.playlistUrl).pathname };
+}
+
+test('requires bearer auth and exposes only the idle status', () => withService(async h => {
+  let r = await h.api('GET', '/streams/current', { auth: false });
+  assert.equal(r.status, 401);
+  assert.equal(r.headers.get('www-authenticate'), 'Bearer');
+  r = await h.api('GET', '/streams/current', { headers: { authorization: `Bearer ${'y'.repeat(40)}` } });
+  assert.equal(r.status, 401);
+  r = await h.api('GET', '/streams/current');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { state: 'idle', error: null });
+  assert.equal(r.headers.get('access-control-allow-origin'), null);
+  r = await h.api('GET', '/nope');
+  assert.equal(r.status, 404);
+  r = await h.api('GET', '/nope', { auth: false });
+  assert.equal(r.status, 401);
+  r = await h.api('POST', '/streams/current');
+  assert.equal(r.status, 405);
+  assert.equal(r.headers.get('allow'), 'GET, DELETE');
+  assert.deepEqual(STATES, ['idle', 'starting', 'ready', 'recovering', 'failed']);
+}));
+
+test('POST validates content type, size, JSON, url type and URL support', () => withService(async h => {
+  let r = await h.api('POST', '/streams', { headers: { 'content-type': 'text/plain' }, body: '{}' });
+  assert.equal(r.status, 415);
+  r = await post(h, OK + 'a'.repeat(4200));
+  assert.equal(r.status, 413);
+  assert.deepEqual(r.body, { error: 'payload_too_large' });
+  r = await h.api('POST', '/streams', { headers: { 'content-type': 'application/json' }, body: '{bad' });
+  assert.equal(r.status, 400);
+  assert.deepEqual(r.body, { error: 'invalid_request' });
+  r = await h.api('POST', '/streams', { json: { url: 5 } });
+  assert.deepEqual(r.body, { error: 'invalid_request' });
+  r = await post(h, 'https://evil.example/x');
+  assert.equal(r.status, 400);
+  assert.deepEqual(r.body, { error: 'unsupported_url' });
+  r = await h.api('GET', '/streams/current');
+  assert.deepEqual(r.body, { state: 'idle', error: null });
+}));
+
+test('a valid POST starts once and a second POST gets 409 while starting', () => withService(async h => {
+  const r1 = await post(h);
+  assert.equal(r1.status, 202);
+  assert.deepEqual(noId(r1.body), { state: 'starting', error: null });
+  const r2 = await post(h);
+  assert.equal(r2.status, 409);
+  assert.deepEqual(noId(r2.body), { state: 'starting', error: null });
+  assert.equal(h.src.opened.length, 1);
+}));
+
+test('a loaded page with no segments is not ready and times out at startup', () => withService(async h => {
+  await post(h);
+  assert.equal(h.src.opened.length, 1);
+  let cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'starting', error: null });
+  h.advance(75001);
+  h.service.tick();
+  cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'failed', error: 'startup_timeout' });
+  assert.equal(h.src.opened[0].closed, true);
+  const r = await post(h);
+  assert.equal(r.status, 202);
+}));
+
+test('ready needs fresh consecutive segments', () => withService(async h => {
+  await post(h);
+  const s = h.src.opened[0];
+  s.onSegment(seg(1));
+  s.onSegment(seg(2));
+  let cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'starting', error: null });
+  h.advance(25000);
+  s.onSegment(seg(3));
+  cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'starting', error: null });
+  h.advance(1000);
+  s.onSegment(seg(4));
+  h.advance(1000);
+  s.onSegment(seg(5));
+  cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'ready');
+  assert.match(cur.body.playlistUrl, /^http:\/\/192\.168\.1\.20:18763\/[0-9a-f]{64}\/live\.m3u8$/);
+}));
+
+test('HLS playlist and segments are served without auth', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const pl = await h.api('GET', playlistPath, { auth: false });
+  assert.equal(pl.status, 200);
+  assert.equal(pl.headers.get('content-type'), 'application/vnd.apple.mpegurl');
+  assert.equal(pl.headers.get('access-control-allow-origin'), '*');
+  assert.match(pl.text, /#EXTM3U/);
+  for (const n of [1, 2, 3]) assert.match(pl.text, new RegExp(`${n}\\.ts`));
+  const seg2 = await h.api('GET', playlistPath.replace('live.m3u8', '2.ts'), { auth: false });
+  assert.equal(seg2.status, 200);
+  assert.equal(seg2.headers.get('content-type'), 'video/mp2t');
+  assert.equal(seg2.headers.get('access-control-allow-origin'), '*');
+  assert.ok(seg2.buffer.equals(ts(2)));
+  const wrong = await h.api('GET', `/${'0'.repeat(64)}/live.m3u8`, { auth: false });
+  assert.equal(wrong.status, 404);
+  const missing = await h.api('GET', playlistPath.replace('live.m3u8', '99.ts'), { auth: false });
+  assert.equal(missing.status, 404);
+  const api = await h.api('GET', '/streams/current');
+  assert.equal(api.body.state, 'ready');
+  assert.equal(api.headers.get('access-control-allow-origin'), null);
+}));
+
+test('stale stream recovers on a new handle and ignores the old one', () => withService(async h => {
+  const { s: first, playlistPath } = await startAndReady(h);
+  h.advance(20001);
+  h.service.tick();
+  let cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'recovering', error: null });
+  assert.equal(first.closed, true);
+  assert.equal(h.src.opened.length, 2);
+  for (let i = 1; i <= 3; i++) {
+    h.advance(1000);
+    first.onSegment(seg(i));
+  }
+  cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'recovering', error: null });
+  const second = h.src.opened[1];
+  for (let i = 4; i <= 6; i++) {
+    h.advance(1000);
+    second.onSegment(seg(i));
+  }
+  cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'ready');
+  const pl = await h.api('GET', playlistPath, { auth: false });
+  assert.match(pl.text, /#EXT-X-DISCONTINUITY\n#EXTINF:4\.096,\n4\.ts/);
+}));
+
+test('recovery that never produces fresh segments fails as stream_stale', () => withService(async h => {
+  await startAndReady(h);
+  h.advance(20001);
+  h.service.tick();
+  h.advance(45001);
+  h.service.tick();
+  const cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'failed', error: 'stream_stale' });
+}));
+
+test('a stream that recovers successfully four times stays alive', () => withService(async h => {
+  await startAndReady(h);
+  for (let episode = 0; episode < 4; episode++) {
+    h.advance(20001);
+    h.service.tick();
+    assert.equal((await h.api('GET', '/streams/current')).body.state, 'recovering');
+    const latest = h.src.opened.at(-1);
+    for (let i = 1; i <= 3; i++) {
+      h.advance(1000);
+      latest.onSegment(seg(10 * episode + i));
+    }
+  }
+  const cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'ready');
+  assert.equal(h.src.opened.at(-1).closed, false);
+}));
+
+test('onError while ready starts a recovery', () => withService(async h => {
+  await startAndReady(h);
+  h.src.opened.at(-1).onError('source_error');
+  const cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'recovering', error: null });
+  assert.equal(h.src.opened.length, 2);
+}));
+
+test('onError while starting fails with the known code', () => withService(async h => {
+  await post(h);
+  h.src.opened[0].onError('encrypted_media');
+  let cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'failed', error: 'encrypted_media' });
+  await post(h);
+  h.src.opened.at(-1).onError('weird');
+  cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'failed', error: 'source_error' });
+}));
+
+test('openSource rejecting fails with its code', () => withService(async h => {
+  await post(h);
+  const cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'failed', error: 'browser_unavailable' });
+}, {
+  openSource: () => Promise.reject(Object.assign(new Error('x'), { code: 'browser_unavailable' })),
+}));
+
+test('ready stream with no playlist requests goes idle after idleMs', () => withService(async h => {
+  const { s } = await startAndReady(h);
+  for (let i = 0; i < 181; i++) {
+    h.advance(1000);
+    s.onSegment(seg(i));
+  }
+  h.service.tick();
+  const cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(cur.body, { state: 'idle', error: null });
+  assert.equal(s.closed, true);
+}));
+
+test('a playlist request in between keeps a ready stream alive', () => withService(async h => {
+  const { s, playlistPath } = await startAndReady(h);
+  for (let i = 0; i < 100; i++) {
+    h.advance(1000);
+    s.onSegment(seg(i));
+  }
+  await h.api('GET', playlistPath, { auth: false });
+  for (let i = 0; i < 100; i++) {
+    h.advance(1000);
+    s.onSegment(seg(i));
+  }
+  h.service.tick();
+  const cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'ready');
+}));
+
+test('DELETE stops a ready stream, is idempotent, and clears a failed one', () => withService(async h => {
+  const { s, playlistPath } = await startAndReady(h);
+  let d = await h.api('DELETE', '/streams/current');
+  assert.deepEqual(d.body, { state: 'idle', error: null });
+  assert.equal(s.closed, true);
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 404);
+  d = await h.api('DELETE', '/streams/current');
+  assert.deepEqual(d.body, { state: 'idle', error: null });
+  await post(h);
+  h.src.opened.at(-1).onError('encrypted_media');
+  let cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'failed');
+  d = await h.api('DELETE', '/streams/current');
+  assert.deepEqual(d.body, { state: 'idle', error: null });
+}));
+
+test('DELETE while the source is still opening closes the late handle', () => {
+  let resolveOpen;
+  const handle = { closed: false, close() { this.closed = true; } };
+  return withService(async h => {
+    const r = await post(h);
+    assert.equal(r.status, 202);
+    const d = await h.api('DELETE', '/streams/current');
+    assert.deepEqual(d.body, { state: 'idle', error: null });
+    resolveOpen(handle);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(handle.closed, true);
+  }, { openSource: () => new Promise(resolve => { resolveOpen = () => resolve(handle); }) });
+});
+
+test('max lifetime stops the stream', () => withService(async h => {
+  await post(h);
+  h.advance(3 * 3600 * 1000 + 1);
+  h.service.tick();
+  const cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(cur.body, { state: 'idle', error: null });
+  assert.equal(h.src.opened[0].closed, true);
+}));
+
+test('logs never contain the bearer token, source URL or playlist token', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  await h.api('GET', playlistPath, { auth: false });
+  await h.api('GET', playlistPath.replace('live.m3u8', '1.ts'), { auth: false });
+  await h.api('DELETE', '/streams/current');
+  const logged = JSON.stringify(h.logLines);
+  assert.ok(h.logLines.some(line => line.event === 'state' && line.state === 'ready'));
+  assert.ok(!logged.includes(TOKEN));
+  assert.ok(!logged.includes('ok.example'));
+  assert.ok(!logged.includes(playlistPath.split('/')[1]));
+}));
+
+test('readConfig accepts a valid environment and only enables public HTTPS for "1"', () => {
+  const good = { BEAMOS_HOST: '192.168.1.20', BEAMOS_BASE_URL: 'http://192.168.1.20:18763', BEAMOS_TOKEN: TOKEN };
+  assert.deepEqual(readConfig(good), { host: '192.168.1.20', baseUrl: 'http://192.168.1.20:18763', token: TOKEN, publicHttps: false });
+  assert.equal(readConfig({ ...good, BEAMOS_PUBLIC_HTTPS: 'true' }).publicHttps, false);
+  assert.equal(readConfig({ ...good, BEAMOS_PUBLIC_HTTPS: '1' }).publicHttps, true);
+  assert.equal(readConfig({ ...good, BEAMOS_HOST: '0.0.0.0' }).host, '0.0.0.0');
+});
+
+test('readConfig rejects bad settings without echoing the token', () => {
+  const good = { BEAMOS_HOST: '192.168.1.20', BEAMOS_BASE_URL: 'http://192.168.1.20:18763', BEAMOS_TOKEN: TOKEN };
+  const bad = [
+    { BEAMOS_HOST: undefined },
+    { BEAMOS_HOST: 'localhost' },
+    { BEAMOS_BASE_URL: 'http://192.168.1.20:18763/' },
+    { BEAMOS_BASE_URL: 'http://192.168.1.20:18763/path' },
+    { BEAMOS_BASE_URL: 'http://0.0.0.0:18763' },
+    { BEAMOS_BASE_URL: 'http://user:pw@192.168.1.20:18763' },
+    { BEAMOS_TOKEN: 'short' },
+  ];
+  for (const override of bad) {
+    assert.throws(() => readConfig({ ...good, ...override }), error => {
+      assert.ok(error instanceof Error);
+      assert.ok(!error.message.includes(TOKEN));
+      return true;
+    });
+  }
+});
+
+test('backlog alone is never ready; one new segment makes it ready with the backlog in the playlist', () => withService(async h => {
+  await post(h);
+  const s = h.src.opened[0];
+  for (let i = 1; i <= 3; i++) {
+    h.advance(1000);
+    s.onSegment({ ...seg(i), backlog: true });
+  }
+  let cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'starting', error: null });
+  h.advance(1000);
+  s.onSegment(seg(3)); // new, but repeating bytes already stored
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'starting');
+  h.advance(1000);
+  s.onSegment({ ...seg(4), duration: 6.2 });
+  cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'ready');
+  const pl = await h.api('GET', h.service.playlistPath(), { auth: false });
+  assert.deepEqual(pl.text.match(/\d+\.ts/g), ['1.ts', '2.ts', '3.ts', '4.ts']);
+  assert.match(pl.text, /#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:1\n/);
+  assert.doesNotMatch(pl.text, /#EXT-X-DISCONTINUITY\n/);
+}));
+
+test('backlog before a break in the media is dropped, so the first playlist has no hole', () => withService(async h => {
+  await post(h);
+  const s = h.src.opened[0];
+  s.onSegment({ ...seg(1), backlog: true });
+  s.onSegment({ ...seg(3), backlog: true, discontinuity: true });
+  s.onSegment({ ...seg(4), backlog: true });
+  s.onSegment(seg(5));
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'ready');
+  const get = async p => (await h.api('GET', h.service.playlistPath().replace('live.m3u8', p), { auth: false }));
+  const pl = (await get('live.m3u8')).text;
+  assert.deepEqual(pl.match(/\d+\.ts/g), ['1.ts', '2.ts', '3.ts']);
+  assert.doesNotMatch(pl, /#EXT-X-DISCONTINUITY\n/);
+  assert.deepEqual((await get('1.ts')).buffer, ts(3));
+}));
+
+test('a break between the backlog and the first new segment waits for 3 new ones', () => withService(async h => {
+  await post(h);
+  const s = h.src.opened[0];
+  for (const i of [1, 2, 3]) s.onSegment({ ...seg(i), backlog: true });
+  for (const i of [5, 6]) s.onSegment({ ...seg(i), discontinuity: i === 5 });
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'starting');
+  s.onSegment(seg(7));
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'ready');
+}));
+
+test('with fewer than 2 backlog segments, ready waits for more new ones', async () => {
+  for (const [backlog, fresh] of [[0, 3], [1, 2], [2, 1]]) await withService(async h => {
+    await post(h);
+    const s = h.src.opened[0];
+    for (let i = 1; i <= backlog; i++) s.onSegment({ ...seg(i), backlog: true });
+    for (let i = 1; i <= fresh; i++) {
+      assert.equal((await h.api('GET', '/streams/current')).body.state, 'starting', `${backlog} backlog, ${i - 1} new`);
+      h.advance(1000);
+      s.onSegment(seg(backlog + i));
+    }
+    assert.equal((await h.api('GET', '/streams/current')).body.state, 'ready');
+  });
+});
+
+test('recovery keeps only backlog newer than the media already served, and counts only that', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const names = async () => (await h.api('GET', playlistPath, { auth: false })).text.match(/\d+\.ts/g);
+  const body = async n => (await h.api('GET', playlistPath.replace('live.m3u8', `${n}.ts`), { auth: false })).buffer;
+  h.advance(20001);
+  h.service.tick();
+  const second = h.src.opened.at(-1);
+  // 90 and 91 were never served but come before 2 and 3, which were; 4 is the only new backlog.
+  for (const i of [90, 91, 2, 3, 4, 4]) second.onSegment({ ...seg(i), backlog: true });
+  assert.deepEqual(await names(), ['1.ts', '2.ts', '3.ts']);
+  h.advance(1000);
+  second.onSegment(seg(5));
+  assert.deepEqual(await names(), ['1.ts', '2.ts', '3.ts', '4.ts', '5.ts']);
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'recovering');
+  h.advance(1000);
+  second.onSegment(seg(6));
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'ready');
+  for (const n of [4, 5, 6]) assert.deepEqual(await body(n), ts(n));
+  const pl = (await h.api('GET', playlistPath, { auth: false })).text;
+  assert.match(pl, /3\.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4\.096,\n4\.ts/);
+  assert.equal(pl.match(/#EXT-X-DISCONTINUITY\n/g).length, 1);
+}));
+
+test('recovery is ready at the first new segment when 2 backlog segments are new to the viewer', () => withService(async h => {
+  await startAndReady(h);
+  h.advance(20001);
+  h.service.tick();
+  const second = h.src.opened.at(-1);
+  for (const i of [3, 4, 5]) second.onSegment({ ...seg(i), backlog: true });
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'recovering');
+  second.onSegment(seg(6));
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'ready');
+}));
+
+test('backlog held by a recovery that drops again is never served', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  h.src.opened.at(-1).onError('source_error');
+  const second = h.src.opened.at(-1);
+  for (const i of [4, 5]) second.onSegment({ ...seg(i), backlog: true });
+  second.onSegment(seg(6));
+  second.onError('source_error');
+  const third = h.src.opened.at(-1);
+  for (const i of [5, 6, 7]) third.onSegment({ ...seg(i), backlog: true });
+  third.onSegment(seg(8));
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'recovering');
+  third.onSegment(seg(9));
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'ready');
+  const pl = (await h.api('GET', playlistPath, { auth: false })).text;
+  assert.match(pl, /6\.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4\.096,\n7\.ts\n#EXTINF:4\.096,\n8\.ts\n#EXTINF:4\.096,\n9\.ts/);
+}));
+
+test('a frozen source repeating the same bytes stays starting with one segment', () => withService(async h => {
+  await post(h);
+  const s = h.src.opened[0];
+  for (let i = 0; i < 3; i++) {
+    h.advance(1000);
+    s.onSegment(seg(1));
+  }
+  const cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(cur.body), { state: 'starting', error: null });
+  const pl = await h.api('GET', h.service.playlistPath(), { auth: false });
+  assert.deepEqual(pl.text.match(/\d+\.ts/g), ['1.ts']);
+}));
+
+test('recovery replaying known media stays recovering until recoveryMs, then fails as stream_stale', () => withService(async h => {
+  await startAndReady(h);
+  h.advance(20001);
+  h.service.tick();
+  const second = h.src.opened.at(-1);
+  for (const backlog of [true, false]) {
+    for (let i = 1; i <= 3; i++) {
+      h.advance(1000);
+      second.onSegment({ ...seg(i), backlog });
+    }
+    assert.deepEqual(noId((await h.api('GET', '/streams/current')).body), { state: 'recovering', error: null });
+  }
+  h.advance(45001);
+  h.service.tick();
+  assert.deepEqual(noId((await h.api('GET', '/streams/current')).body), { state: 'failed', error: 'stream_stale' });
+}));
+
+test('recovery with new media after a replay is ready again with a discontinuity and no duplicates', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  h.advance(20001);
+  h.service.tick();
+  const second = h.src.opened.at(-1);
+  for (let i = 1; i <= 3; i++) {
+    h.advance(1000);
+    second.onSegment(seg(i));
+  }
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'recovering');
+  for (let i = 4; i <= 6; i++) {
+    h.advance(1000);
+    second.onSegment(seg(i));
+  }
+  const cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'ready');
+  const pl = await h.api('GET', playlistPath, { auth: false });
+  assert.match(pl.text, /#EXT-X-DISCONTINUITY\n#EXTINF:4\.096,\n4\.ts/);
+  assert.deepEqual(pl.text.match(/\d+\.ts/g), ['1.ts', '2.ts', '3.ts', '4.ts', '5.ts', '6.ts']);
+}));
+
+test('openSource receives an abort signal that fires on DELETE, recovery and startup failure', async () => {
+  let pendingSignal;
+  await withService(async h => {
+    await post(h);
+    assert.equal(pendingSignal.aborted, false);
+    const d = await h.api('DELETE', '/streams/current');
+    assert.deepEqual(d.body, { state: 'idle', error: null });
+    assert.equal(pendingSignal.aborted, true);
+  }, { openSource: ({ signal }) => { pendingSignal = signal; return new Promise(() => {}); } });
+
+  await withService(async h => {
+    await startAndReady(h);
+    assert.equal(h.src.opened[0].signal.aborted, false);
+    h.advance(20001);
+    h.service.tick();
+    assert.equal(h.src.opened[0].signal.aborted, true);
+    assert.equal(h.src.opened[1].signal.aborted, false);
+  });
+
+  await withService(async h => {
+    await post(h);
+    h.advance(75001);
+    h.service.tick();
+    assert.equal(h.src.opened[0].signal.aborted, true);
+  });
+});
+
+test('DELETE returns even when a handle close() never resolves', { timeout: 10000 }, () => withService(async h => {
+  const r = await post(h);
+  assert.equal(r.status, 202);
+  const t0 = Date.now();
+  const d = await h.api('DELETE', '/streams/current');
+  assert.equal(d.status, 200);
+  assert.deepEqual(d.body, { state: 'idle', error: null });
+  assert.ok(Date.now() - t0 < 5800);
+}, { openSource: () => Promise.resolve({ close: () => new Promise(() => {}) }) }));
+
+test('close() refuses new POSTs and closes the active handle', async () => {
+  const h = await setup();
+  await post(h);
+  const handle = h.src.opened[0];
+  const closing = h.service.close();
+  const outcome = await h.api('POST', '/streams', { json: { url: OK } }).then(
+    r => (r.status === 503 ? r.body : 'other_status:' + r.status),
+    () => 'connection_error',
+  );
+  assert.ok(outcome === 'connection_error' || (outcome && outcome.error === 'shutting_down'), String(outcome));
+  await closing;
+  assert.equal(handle.closed, true);
+});
+
+test('close() closes the active handle and stops listening', async () => {
+  const h = await setup();
+  const r = await post(h);
+  assert.equal(r.status, 202);
+  const handle = h.src.opened[0];
+  await h.service.close();
+  assert.equal(handle.closed, true);
+  await assert.rejects(fetch(`${h.base}/streams/current`));
+});
+
+test('streamId is present while live, stable through recovery, absent when idle, new per stream', () => withService(async h => {
+  const r = await post(h);
+  const id = r.body.streamId;
+  assert.match(id, /^[0-9a-f]{24}$/);
+  assert.equal((await h.api('GET', '/streams/current')).body.streamId, id);
+  for (let i = 1; i <= 3; i++) {
+    h.advance(1000);
+    h.src.opened[0].onSegment(seg(i));
+  }
+  let cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'ready');
+  assert.equal(cur.body.streamId, id);
+  h.advance(20001);
+  h.service.tick();
+  cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'recovering');
+  assert.equal(cur.body.streamId, id);
+  h.src.opened.at(-1).onError('source_error');
+  cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'failed');
+  assert.equal(cur.body.streamId, id);
+  const r2 = await post(h);
+  assert.notEqual(r2.body.streamId, id);
+  await h.api('DELETE', '/streams/current');
+  assert.deepEqual((await h.api('GET', '/streams/current')).body, { state: 'idle', error: null });
+}));
+
+test('streamId is independent of the HLS secret and cannot be used as a media token', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const cur = await h.api('GET', '/streams/current');
+  const id = cur.body.streamId;
+  assert.notEqual(id, playlistPath.split('/')[1]);
+  assert.ok(!cur.body.playlistUrl.includes(id));
+  assert.equal((await h.api('GET', `/${id}/live.m3u8`, { auth: false })).status, 401);
+  assert.equal((await h.api('GET', `/${id}/1.ts`, { auth: false })).status, 401);
+  assert.equal((await h.api('GET', `/${id}/live.m3u8`)).status, 404);
+  assert.equal((await h.api('GET', `/${id}/1.ts`)).status, 404);
+}));
+
+test('conditional DELETE stops only the matching stream', () => withService(async h => {
+  const { s } = await startAndReady(h);
+  const id = (await h.api('GET', '/streams/current')).body.streamId;
+  let d = await h.api('DELETE', '/streams/current?streamId=wrong');
+  assert.equal(d.status, 409);
+  assert.equal(d.body.state, 'ready');
+  assert.equal(d.body.streamId, id);
+  assert.equal(s.closed, false);
+  d = await h.api('DELETE', '/streams/current?streamId=');
+  assert.equal(d.status, 409);
+  d = await h.api('DELETE', `/streams/current?streamId=${'a'.repeat(65)}`);
+  assert.equal(d.status, 409);
+  assert.equal(s.closed, false);
+  d = await h.api('DELETE', `/streams/current?streamId=${id}`);
+  assert.equal(d.status, 200);
+  assert.deepEqual(d.body, { state: 'idle', error: null });
+  assert.equal(s.closed, true);
+}));
+
+test('conditional DELETE when idle returns idle', () => withService(async h => {
+  const d = await h.api('DELETE', '/streams/current?streamId=anything');
+  assert.equal(d.status, 200);
+  assert.deepEqual(d.body, { state: 'idle', error: null });
+}));
+
+test('two concurrent POSTs give exactly one 202 and one 409', () => withService(async h => {
+  const [a, b] = await Promise.all([post(h), post(h)]);
+  assert.deepEqual([a.status, b.status].sort(), [202, 409]);
+  assert.equal(h.src.opened.length, 1);
+}));
+
+test('a restarted stream ignores the old handle and the old playlist is gone', () => withService(async h => {
+  const { s: a, playlistPath: pathA } = await startAndReady(h);
+  const idA = (await h.api('GET', '/streams/current')).body.streamId;
+  await h.api('DELETE', '/streams/current');
+  assert.equal((await post(h)).status, 202);
+  const b = h.src.opened.at(-1);
+  const cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.state, 'starting');
+  assert.notEqual(cur.body.streamId, idA);
+  for (let i = 1; i <= 3; i++) {
+    h.advance(1000);
+    a.onSegment(seg(i));
+  }
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'starting');
+  for (let i = 1; i <= 3; i++) {
+    h.advance(1000);
+    b.onSegment(seg(i));
+  }
+  const ready = await h.api('GET', '/streams/current');
+  assert.equal(ready.body.state, 'ready');
+  assert.equal(ready.body.streamId, cur.body.streamId);
+  assert.equal((await h.api('GET', pathA, { auth: false })).status, 404);
+}));
+
+test('GET /clients needs auth and defaults to null; PUT echoes, GET returns, null resets', () => withService(async h => {
+  let r = await h.api('GET', '/clients', { auth: false });
+  assert.equal(r.status, 401);
+  r = await h.api('GET', '/clients');
+  assert.deepEqual(r.body, { clients: null });
+  const list = ['10.20.30.125', '10.20.30.0/24'];
+  r = await h.api('PUT', '/clients', { json: { clients: list } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { clients: list });
+  assert.deepEqual((await h.api('GET', '/clients')).body, { clients: list });
+  r = await h.api('PUT', '/clients', { json: { clients: null } });
+  assert.deepEqual(r.body, { clients: null });
+  assert.deepEqual((await h.api('GET', '/clients')).body, { clients: null });
+}));
+
+test('PUT /clients rejects malformed bodies with invalid_request', () => withService(async h => {
+  const bad = [
+    [], {}, null, { clients: '10.0.0.1' }, { clients: {} }, { clients: ['10.0.0.256'] }, { clients: ['10.0.0.0/33'] },
+    { clients: ['abc'] }, { clients: [5] }, { clients: ['+1.0.0.1'] }, { clients: [' 10.0.0.1'] }, { clients: ['10.0.0.1/'] },
+    { clients: Array(65).fill('10.0.0.1') }, { clients: [], extra: 1 }, { clients: undefined, other: 1 }, { other: [] },
+  ];
+  for (const json of bad) {
+    const r = await h.api('PUT', '/clients', { json });
+    assert.equal(r.status, 400, JSON.stringify(json));
+    assert.deepEqual(r.body, { error: 'invalid_request' });
+  }
+  assert.equal((await h.api('PUT', '/clients', { json: { clients: Array(64).fill('10.0.0.1') } })).status, 200);
+  assert.equal((await h.api('GET', '/clients')).body.clients.length, 64);
+}));
+
+test('PUT /clients checks media type, size, method and auth', () => withService(async h => {
+  let r = await h.api('PUT', '/clients', { headers: { 'content-type': 'text/plain' }, body: '{"clients":null}' });
+  assert.equal(r.status, 415);
+  assert.deepEqual(r.body, { error: 'unsupported_media_type' });
+  r = await h.api('PUT', '/clients', { json: { clients: null, pad: 'a'.repeat(4200) } });
+  assert.equal(r.status, 413);
+  r = await h.api('DELETE', '/clients');
+  assert.equal(r.status, 405);
+  assert.equal(r.headers.get('allow'), 'GET, PUT');
+  assert.deepEqual(r.body, { error: 'method_not_allowed' });
+  r = await h.api('PUT', '/clients', { auth: false, json: { clients: null } });
+  assert.equal(r.status, 401);
+}));
+
+test('HLS is served to a listed client and refused with 403 to others', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const segPath = playlistPath.replace('live.m3u8', '1.ts');
+  assert.equal((await h.api('PUT', '/clients', { json: { clients: ['127.0.0.1'] } })).status, 200);
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 200);
+  assert.equal((await h.api('GET', segPath, { auth: false })).status, 200);
+  assert.equal((await h.api('PUT', '/clients', { json: { clients: ['10.9.9.9'] } })).status, 200);
+  for (const p of [playlistPath, segPath]) {
+    const r = await h.api('GET', p, { auth: false });
+    assert.equal(r.status, 403);
+    assert.equal(r.headers.get('content-type'), 'application/json; charset=utf-8');
+    assert.equal(r.headers.get('access-control-allow-origin'), null);
+    assert.deepEqual(r.body, { error: 'forbidden' });
+  }
+  assert.equal((await h.api('GET', `/${'0'.repeat(64)}/live.m3u8`, { auth: false })).status, 403);
+  assert.equal((await h.api('PUT', '/clients', { json: { clients: null } })).status, 200);
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 200);
+}));
+
+test('CIDR entries match by prefix, /0 matches every IPv4 address', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  await h.api('PUT', '/clients', { json: { clients: ['127.0.0.0/8'] } });
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 200);
+  await h.api('PUT', '/clients', { json: { clients: ['10.0.0.0/8', '127.0.0.2/31'] } });
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 403);
+  await h.api('PUT', '/clients', { json: { clients: ['0.0.0.0/0'] } });
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 200);
+  await h.api('PUT', '/clients', { json: { clients: ['127.0.0.1/32'] } });
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 200);
+  await h.api('PUT', '/clients', { json: { clients: ['127.0.0.2/32'] } });
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 403);
+}));
+
+test('the allow list never restricts authenticated API routes', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  await h.api('PUT', '/clients', { json: { clients: ['10.9.9.9'] } });
+  let r = await h.api('GET', '/streams/current');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.state, 'ready');
+  assert.equal((await h.api('GET', '/clients')).status, 200);
+  assert.equal((await h.api('DELETE', '/streams/current')).status, 200);
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 403);
+}));
+
+test('a 403 is logged without the path or playlist token', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  await h.api('PUT', '/clients', { json: { clients: ['10.9.9.9'] } });
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 403);
+  assert.deepEqual(h.logLines.filter(line => line.event === 'hls_forbidden'), [{ event: 'hls_forbidden', peer: '127.0.0.1' }]);
+  const logged = JSON.stringify(h.logLines);
+  assert.ok(!logged.includes(playlistPath.split('/')[1]));
+  assert.ok(!logged.includes('live.m3u8'));
+}));
+
+test('hls_request logging is off by default', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  assert.equal((await h.api('GET', playlistPath, { auth: false })).status, 200);
+  assert.deepEqual(h.logLines.filter(line => line.event === 'hls_request'), []);
+}));
+
+test('hls_request logging records each outcome without the token or path', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const tok = playlistPath.split('/')[1];
+  const last = () => h.logLines.filter(line => line.event === 'hls_request').at(-1);
+  const get = (path, opts) => h.api(opts?.method || 'GET', path, { auth: false, ...opts });
+
+  const pl = await get(playlistPath);
+  assert.equal(pl.status, 200);
+  assert.deepEqual(last(), { event: 'hls_request', peer: '127.0.0.1', method: 'GET', kind: 'playlist', status: 200, range: false, ua: last().ua });
+  const seq = /(\d+)\.ts/.exec(pl.text)?.[1];
+  assert.ok(seq !== undefined);
+  assert.equal((await get(`/${tok}/${seq}.ts`)).status, 200);
+  assert.deepEqual([last().kind, last().seq, last().status], ['segment', Number(seq), 200]);
+  assert.equal((await get(`/${tok}/999999.ts`)).status, 404);
+  assert.deepEqual([last().kind, last().seq, last().status], ['segment', 999999, 404]);
+  assert.equal((await get(`/${'0'.repeat(64)}/live.m3u8`)).status, 404);
+  assert.equal(last().status, 404);
+  assert.equal((await get(playlistPath, { method: 'POST' })).status, 405);
+  assert.deepEqual([last().method, last().status], ['POST', 405]);
+
+  assert.equal((await get(playlistPath, { headers: { range: 'bytes=0-9' } })).status, 200);
+  assert.equal(last().range, true);
+  await get(playlistPath, { headers: { 'user-agent': 'A'.repeat(100) } });
+  assert.equal(last().ua, 'A'.repeat(80));
+  // fetch rejects non-ASCII header values; node:http sends them as latin1 bytes.
+  await new Promise((resolve, reject) => {
+    const req = require('node:http').request(`${h.base}${playlistPath}`, { headers: { 'user-agent': 'Roku\u00e9\t/9.4 \u00ffx' } }, r => { r.resume(); r.on('end', resolve); });
+    req.on('error', reject).end();
+  });
+  assert.equal(last().ua, 'Roku/9.4 x');
+
+  await h.api('PUT', '/clients', { json: { clients: ['10.9.9.9'] } });
+  assert.equal((await get(playlistPath)).status, 403);
+  assert.deepEqual([last().kind, last().status], ['playlist', 403]);
+
+  const logged = JSON.stringify(h.logLines);
+  assert.ok(!logged.includes(tok));
+  assert.ok(!logged.includes('live.m3u8'));
+}, { hlsLog: true }));
+
+test('readConfig enables hlsLog only for exactly 1', () => {
+  const env = { BEAMOS_HOST: '192.168.1.20', BEAMOS_BASE_URL: 'http://192.168.1.20:18763', BEAMOS_TOKEN: 'x'.repeat(40) };
+  assert.equal(readConfig({ ...env, BEAMOS_HLS_LOG: '1' }).hlsLog, true);
+  for (const v of [undefined, '', '0', 'true', '11']) assert.equal('hlsLog' in readConfig({ ...env, BEAMOS_HLS_LOG: v }), false);
+});
+
+const REPORT = { page: 100, state: 'playing', position: 1.5, muted: true, visible: true, fullscreen: false, recoveries: 0 };
+const report = (over = {}) => ({ ...REPORT, ...over });
+const tokenOf = playlistPath => playlistPath.split('/')[1];
+const pagePath = (playlistPath, name = 'player') => `/${tokenOf(playlistPath)}/${name}`;
+const statusPath = playlistPath => pagePath(playlistPath, 'player/status');
+const rawBody = (h, method, path, body, type = 'application/json') => h.api(method, path, { auth: false, headers: { 'content-type': type }, body });
+const sendStatus = (h, path, json) => h.api('POST', path, { auth: false, json });
+
+// A body with no content-length, so the server must count bytes while reading.
+function streamedPost(base, path, body) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' } }, res => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.write(body.slice(0, 300));
+    req.end(body.slice(300));
+  });
+}
+
+test('player routes need a live stream and its token, refuse forbidden clients, and check methods', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const wrong = `/${'0'.repeat(64)}`;
+  const names = ['player', 'player.js', 'hls.js', 'player/status'];
+  for (const name of names) {
+    const method = name === 'player/status' ? 'POST' : 'GET';
+    assert.equal((await h.api(method, `${wrong}/${name}`, { auth: false, ...(method === 'POST' && { json: report() }) })).status, 404, name);
+  }
+  assert.equal((await h.api('PUT', '/clients', { json: { clients: ['10.9.9.9'] } })).status, 200);
+  for (const name of names) {
+    const method = name === 'player/status' ? 'POST' : 'GET';
+    const r = await h.api(method, pagePath(playlistPath, name), { auth: false, ...(method === 'POST' && { json: report() }) });
+    assert.equal(r.status, 403, name);
+    assert.deepEqual(r.body, { error: 'forbidden' });
+    assert.equal(r.headers.get('access-control-allow-origin'), null);
+  }
+  assert.equal((await h.api('PUT', '/clients', { json: { clients: null } })).status, 200);
+  for (const name of ['player', 'player.js', 'hls.js']) {
+    const r = await h.api('POST', pagePath(playlistPath, name), { auth: false, json: report() });
+    assert.equal(r.status, 405, name);
+    assert.equal(r.headers.get('allow'), null);
+  }
+  const get = await h.api('GET', statusPath(playlistPath), { auth: false });
+  assert.equal(get.status, 405);
+  assert.equal(get.headers.get('allow'), 'POST');
+  assert.equal((await h.api('HEAD', statusPath(playlistPath), { auth: false })).status, 405);
+  assert.equal((await h.api('DELETE', pagePath(playlistPath), { auth: false })).status, 405);
+  assert.equal((await h.api('GET', pagePath(playlistPath, 'player'), { auth: false })).status, 200);
+}));
+
+test('player routes are 404 once the stream is idle or replaced', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  assert.equal((await sendStatus(h, statusPath(playlistPath), report())).status, 204);
+  assert.equal((await h.api('DELETE', '/streams/current')).status, 200);
+  for (const [method, name] of [['GET', 'player'], ['GET', 'player.js'], ['GET', 'hls.js'], ['POST', 'player/status']]) {
+    const r = await h.api(method, pagePath(playlistPath, name), { auth: false, ...(method === 'POST' && { json: report() }) });
+    assert.equal(r.status, 404, name);
+  }
+}));
+
+test('player status: media type, size, JSON, fields and extra keys are checked, a valid report gets 204', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const sp = statusPath(playlistPath);
+  const text = JSON.stringify(REPORT);
+  assert.equal((await rawBody(h, 'POST', sp, text, 'text/plain')).status, 415);
+  assert.equal((await rawBody(h, 'POST', sp, JSON.stringify(report({ pad: 'a'.repeat(600) })))).status, 413);
+  assert.equal(await streamedPost(h.base, sp, JSON.stringify(report({ pad: 'a'.repeat(600) }))), 413);
+  const bad = [
+    '{bad', '[]', 'null', '"x"', '{}',
+    text.replace('"page":100', '"page":0'), text.replace('"page":100', '"page":-1'), text.replace('"page":100', '"page":"1"'), text.replace('"page":100', '"page":1e999'),
+    text.replace('"position":1.5', '"position":-1'), text.replace('"position":1.5', '"position":"1"'), text.replace('"position":1.5', '"position":1e999'),
+    text.replace('"state":"playing"', '"state":"Playing"'), text.replace('"state":"playing"', '"state":"unknown"'),
+    text.replace('"muted":true', '"muted":"true"'), text.replace('"visible":true', '"visible":1'), text.replace('"fullscreen":false', '"fullscreen":null'),
+    text.replace('"recoveries":0', '"recoveries":1.5'), text.replace('"recoveries":0', '"recoveries":-1'), text.replace('"recoveries":0', '"recoveries":1000001'),
+    text.replace('"recoveries":0', '"recoveries":"0"'),
+    text.replace('"page":100,', ''), text.replace(',"recoveries":0', ''),
+    text.replace('{', '{"extra":1,'), text.replace('{', '{"__proto__":1,'),
+  ];
+  for (const b of bad) {
+    const r = await rawBody(h, 'POST', sp, b);
+    assert.equal(r.status, 400, b);
+    assert.deepEqual(r.body, { error: 'invalid_request' }, b);
+  }
+  assert.equal((await h.api('GET', '/streams/current')).body.player, undefined);
+  const ok = await rawBody(h, 'POST', sp, text);
+  assert.equal(ok.status, 204);
+  assert.equal(ok.text, '');
+}));
+
+test('player report is shown with its age, replaced by newer pages and held against older ones for 15 s', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const sp = statusPath(playlistPath);
+  let cur = await h.api('GET', '/streams/current');
+  assert.equal('player' in cur.body, false);
+  assert.equal((await sendStatus(h, sp, report({ page: 200 }))).status, 204);
+  cur = await h.api('GET', '/streams/current');
+  assert.deepEqual(cur.body.player, { peer: '127.0.0.1', ...report({ page: 200 }), ageMs: 0 });
+  h.advance(5000);
+  assert.equal((await h.api('GET', '/streams/current')).body.player.ageMs, 5000);
+  assert.equal((await sendStatus(h, sp, report({ page: 300, state: 'paused' }))).status, 204);
+  assert.equal((await h.api('GET', '/streams/current')).body.player.page, 300);
+  assert.equal((await sendStatus(h, sp, report({ page: 250, state: 'error' }))).status, 204);
+  cur = await h.api('GET', '/streams/current');
+  assert.deepEqual([cur.body.player.page, cur.body.player.state], [300, 'paused']);
+  h.advance(15000);
+  assert.equal((await sendStatus(h, sp, report({ page: 250, state: 'error' }))).status, 204);
+  cur = await h.api('GET', '/streams/current');
+  assert.deepEqual([cur.body.player.page, cur.body.player.state, cur.body.player.ageMs], [250, 'error', 0]);
+}));
+
+test('player report is cleared by DELETE, by a new stream and by a failed stream', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  assert.equal((await sendStatus(h, statusPath(playlistPath), report())).status, 204);
+  await h.api('DELETE', '/streams/current');
+  assert.equal('player' in (await h.api('GET', '/streams/current')).body, false);
+
+  await post(h);
+  const starting = h.service.playlistPath();
+  assert.equal((await sendStatus(h, statusPath(starting), report())).status, 204);
+  assert.equal((await h.api('GET', '/streams/current')).body.player.page, 100);
+  await h.api('DELETE', '/streams/current');
+  await post(h);
+  assert.equal('player' in (await h.api('GET', '/streams/current')).body, false);
+
+  // A starting stream accepts reports (it is live); failing it drops the report with it.
+  assert.equal((await sendStatus(h, statusPath(h.service.playlistPath()), report())).status, 204);
+  h.advance(75001);
+  h.service.tick();
+  const failed = await h.api('GET', '/streams/current');
+  assert.deepEqual(noId(failed.body), { state: 'failed', error: 'startup_timeout' });
+  assert.equal((await sendStatus(h, statusPath(starting), report())).status, 404);
+}));
+
+test('player report never extends the idle timeout', () => withService(async h => {
+  const { s, playlistPath } = await startAndReady(h);
+  const sp = statusPath(playlistPath);
+  let accepted = 0;
+  for (let i = 0; i < 181; i++) {
+    h.advance(1000);
+    s.onSegment(seg(i));
+    h.service.tick();
+    if (h.service.snapshot().state !== 'ready') break;
+    if ((await sendStatus(h, sp, report())).status === 204) accepted++;
+  }
+  assert.ok(accepted > 170);
+  assert.deepEqual((await h.api('GET', '/streams/current')).body, { state: 'idle', error: null });
+  assert.equal(s.closed, true);
+}));
+
+test('a thousand player posts keep one report, the newest', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const sp = statusPath(playlistPath);
+  for (let i = 1; i <= 1000; i++) assert.equal((await sendStatus(h, sp, report({ page: i }))).status, 204);
+  const cur = await h.api('GET', '/streams/current');
+  assert.equal(cur.body.player.page, 1000);
+  assert.equal(Object.keys(cur.body.player).length, 9);
+}));
+
+test('player routes send the four security headers, an exact CSP and the served style hash', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const page = await h.api('GET', pagePath(playlistPath), { auth: false });
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8');
+  const style = /<style>([\s\S]*?)<\/style>/.exec(page.text)[1];
+  const hash = crypto.createHash('sha256').update(style).digest('base64');
+  assert.equal(page.headers.get('content-security-policy'), `default-src 'none'; script-src 'self'; style-src 'sha256-${hash}'; connect-src 'self'; media-src blob:; worker-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
+  assert.equal(page.text.includes(tokenOf(playlistPath)), false);
+  const js = await h.api('GET', pagePath(playlistPath, 'hls.js'), { auth: false });
+  assert.equal(js.status, 200);
+  assert.equal(js.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.ok(js.buffer.equals(fs.readFileSync(require.resolve('hls.js/dist/hls.min.js'))));
+  const script = await h.api('GET', pagePath(playlistPath, 'player.js'), { auth: false });
+  assert.equal(script.status, 200);
+  assert.equal(script.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.ok(script.buffer.equals(fs.readFileSync(require.resolve('./relay-tvpage.cjs'))));
+  const status = await sendStatus(h, statusPath(playlistPath), report());
+  for (const r of [page, js, script, status]) {
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(r.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(r.headers.get('access-control-allow-origin'), null);
+  }
+  const head = await h.api('HEAD', pagePath(playlistPath), { auth: false });
+  assert.equal(head.status, 200);
+  assert.equal(head.buffer.length, 0);
+  assert.equal(head.headers.get('content-security-policy'), page.headers.get('content-security-policy'));
+  assert.equal(relayTvPlayer.CSP, page.headers.get('content-security-policy'));
+}));
+
+test('player routes never count as a viewer for a status post, and log nothing with the token', () => withService(async h => {
+  const { playlistPath } = await startAndReady(h);
+  const tok = tokenOf(playlistPath);
+  await h.api('GET', pagePath(playlistPath), { auth: false });
+  await sendStatus(h, statusPath(playlistPath), report());
+  await h.api('GET', pagePath(playlistPath, 'player.js'), { auth: false });
+  await h.api('GET', pagePath(playlistPath, 'hls.js'), { auth: false });
+  await sendStatus(h, statusPath(playlistPath), report({ page: 101 }));
+  await h.api('GET', '/streams/current');
+  await h.api('PUT', '/clients', { json: { clients: ['10.9.9.9'] } });
+  await h.api('GET', pagePath(playlistPath), { auth: false });
+  await sendStatus(h, statusPath(playlistPath), report());
+  assert.equal(JSON.stringify(h.logLines).includes(tok), false);
+  assert.equal(JSON.stringify(h.logLines).includes('player'), false);
+  const requests = h.logLines.filter(line => line.event === 'hls_request');
+  assert.deepEqual(requests.map(line => [line.kind, line.status]), [['page', 200], ['page', 200], ['page', 200], ['page', 403]]);
+  // The status POST is refused by the same client check, so it is logged like any HLS 403; a served status is not.
+  assert.deepEqual(h.logLines.filter(line => line.event === 'hls_forbidden'), [{ event: 'hls_forbidden', peer: '127.0.0.1' }, { event: 'hls_forbidden', peer: '127.0.0.1' }]);
+}, { hlsLog: true }));
+
+const SECRET_LINK = 'https://ok.example/watch/1?token=hunter2';
+const failingSource = reach => ({ diag, signal }) => new Promise((resolve, reject) => {
+  Object.assign(diag, reach);
+  if (reach.code) reject(Object.assign(new Error('https://cdn.example/x.m3u8'), { code: reach.code }));
+  signal.addEventListener('abort', () => reject(new Error('aborted')));
+});
+const REACHED = { stage: 'media', playlists: { 200: 2 }, media: { 403: 1 }, backlog: 3, fresh: 0, video: { paused: true, readyState: 0, currentTime: 0 } };
+const failedLines = h => h.logLines.filter(line => line.event === 'start_failed');
+
+test('a failed browser-captured start logs one start_failed line without any URL or host', async () => {
+  const openSource = ({ diag }) => { Object.assign(diag, REACHED); return Promise.reject(Object.assign(new Error('https://cdn.example/x.m3u8'), { code: 'no_stream_found' })); };
+  await withService(async h => {
+    await post(h, SECRET_LINK);
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(failedLines(h), [{ event: 'start_failed', error: 'no_stream_found', elapsedMs: 0, ...REACHED }]);
+    assert.deepEqual(h.logLines.find(line => line.event === 'stream_requested'), { event: 'stream_requested', kind: 'public' });
+    assert.ok(!/:\/\/|ok\.example|cdn\.example|hunter2|m3u8/.test(JSON.stringify(h.logLines)));
+  }, { openSource });
+});
+
+test('a start that hits startup_timeout logs start_failed', () => withService(async h => {
+  await post(h);
+  h.advance(75001);
+  h.service.tick();
+  assert.deepEqual(failedLines(h), [{ event: 'start_failed', error: 'startup_timeout', elapsedMs: 75001, ...REACHED }]);
+}, { openSource: failingSource(REACHED) }));
+
+test('no start_failed line without a browser capture, on stop, or after ready', async () => {
+  await withService(async h => {
+    await post(h);
+    h.advance(75001);
+    h.service.tick();
+    assert.deepEqual(failedLines(h), []);
+  });
+  await withService(async h => {
+    await post(h);
+    await h.api('DELETE', '/streams/current');
+    assert.deepEqual(failedLines(h), []);
+  }, { openSource: failingSource(REACHED) });
+  const src = fakeSources();
+  await withService(async h => {
+    await post(h);
+    Object.assign(src.opened[0].diag, REACHED);
+    for (const n of [1, 2, 3]) src.opened[0].onSegment(seg(n));
+    assert.equal(h.service.snapshot().state, 'ready');
+    src.opened[0].onError('source_error'); // recovery is not a start
+    h.advance(45001);
+    h.service.tick();
+    assert.equal(h.service.snapshot().state, 'failed');
+    assert.deepEqual(failedLines(h), []);
+  }, { openSource: arg => src.openSource(arg).then(rec => Object.assign(rec, { diag: arg.diag })) });
+});
+
+test('a catalog choice logs its provider, eventName and server on both lines, cut and cleaned', async () => {
+  const source = { kind: 'public', url: 'https://ok.example/c', provider: 'Example TV', event: `A\u0007 to\u2028 B ${'x'.repeat(100)}`, server: 'HD https://cdn.example/k' };
+  const logged = { provider: 'Example TV', eventName: `A to B ${'x'.repeat(73)}`, server: 'HD ' };
+  await withService(async h => {
+    await h.api('POST', '/streams', { json: { choiceId: 'a'.repeat(32) } });
+    assert.deepEqual(h.logLines.find(line => line.event === 'stream_requested'),
+      { event: 'stream_requested', kind: 'public', ...logged });
+    h.advance(75001);
+    h.service.tick();
+    assert.deepEqual(failedLines(h), [{ event: 'start_failed', error: 'startup_timeout', elapsedMs: 75001, ...logged, ...REACHED }]);
+  }, { publicHttps: true, plugins: [{ name: 'site', instance: { resolveChoice: () => source, open: failingSource(REACHED) } }] });
+});
+
+test('hosts written without a scheme are dropped from listing names, ordinary names are kept', async () => {
+  const source = { kind: 'public', url: 'https://ok.example/c', provider: 'Example TV', event: 'St.Ives and N.Y. news 24/7 cdn.example.net/hls/x.m3u8?token=abc //track.example.org/p 10.0.0.1', server: 'HD (site.example/live/x)' };
+  await withService(async h => {
+    await h.api('POST', '/streams', { json: { choiceId: 'a'.repeat(32) } });
+    const line = h.logLines.find(l => l.event === 'stream_requested');
+    assert.equal(line.eventName.trim().replace(/ +/g, ' '), 'St.Ives and N.Y. news 24/7');
+    assert.equal(line.server, 'HD ');
+  }, { publicHttps: true, plugins: [{ name: 'site', instance: { resolveChoice: () => source, open: () => Promise.resolve({ close() {} }) } }] });
+});
+
+test('a plugin is asked first with publicHttps, a null answer falls through to the core rule', async () => {
+  const asked = [];
+  const plugin = { name: 'site', instance: {
+    parseSource: (url, opts) => { asked.push([url, opts]); return url === 'https://site.example/live/x' ? { kind: 'public', url } : null; },
+    open: () => Promise.resolve({ close() {} }),
+  } };
+  await withService(async h => {
+    assert.equal((await post(h, 'https://site.example/live/x')).status, 202);
+    assert.deepEqual(asked, [['https://site.example/live/x', { publicHttps: true }]]);
+    assert.equal(h.src.opened.length, 0);
+    await h.api('DELETE', '/streams/current');
+    assert.equal((await post(h, OK)).status, 202);
+    assert.equal(asked.length, 2);
+    assert.equal(h.src.opened.length, 1);
+  }, { publicHttps: true, plugins: [plugin] });
+});
+
+test('a http, credentialed or port URL never reaches a plugin and gets 400', async () => {
+  const asked = [];
+  const plugin = { name: 'site', instance: { parseSource: url => { asked.push(url); return { kind: 'public', url }; }, open: () => Promise.resolve({ close() {} }) } };
+  await withService(async h => {
+    for (const url of ['http://site.example/live/x', 'https://user:pw@site.example/live/x', 'https://site.example:8443/live/x']) {
+      const r = await post(h, url);
+      assert.equal(r.status, 400);
+      assert.deepEqual(r.body, { error: 'unsupported_url' });
+    }
+    assert.deepEqual(asked, []);
+  }, { plugins: [plugin] });
+});
+
+test('a stream a plugin claimed recovers through the same plugin and never the core opener', async () => {
+  const opens = [];
+  const plugin = { name: 'site', instance: {
+    parseSource: url => (url === 'https://site.example/live/x' ? { kind: 'public', url } : null),
+    open: arg => { opens.push(arg); return Promise.resolve({ close() {} }); },
+  } };
+  await withService(async h => {
+    await post(h, 'https://site.example/live/x');
+    for (const n of [1, 2, 3]) { h.advance(1000); opens[0].onSegment(seg(n)); }
+    assert.equal(h.service.snapshot().state, 'ready');
+    opens[0].onError('source_error');
+    assert.equal(h.service.snapshot().state, 'recovering');
+    assert.equal(opens.length, 2);
+    assert.equal(opens[1].source, opens[0].source);
+    for (const n of [4, 5, 6]) { h.advance(1000); opens[1].onSegment(seg(n)); }
+    assert.equal(h.service.snapshot().state, 'ready');
+    assert.equal(h.src.opened.length, 0);
+  }, { plugins: [plugin] });
+});
+
+test('when two plugins can answer, the first in the list owns the source', async () => {
+  const claimed = [];
+  const make = name => ({ name, instance: {
+    parseSource: url => { claimed.push(name); return { kind: 'public', url }; },
+    open: () => Promise.resolve({ close() {} }),
+  } });
+  await withService(async h => {
+    await post(h, 'https://site.example/live/x');
+    assert.deepEqual(claimed, ['a']);
+  }, { plugins: [make('a'), make('b')] });
+});
+
+test('plugin routes: auth, GET json, RegExp match, Buffer body, 405 with allow, POST body checks, unknown 404', async () => {
+  let seen = null;
+  const plugins = [{ name: 'site', instance: { routes: [
+    { method: 'GET', path: '/site/list', handler: () => ({ json: { items: [1] }, headers: { 'x-site': '1' } }) },
+    { method: 'GET', path: /^\/site\/image\/([a-z]+)$/, handler: ({ match }) => ({ body: Buffer.from(match[1]), headers: { 'content-type': 'image/png' } }) },
+    { method: 'POST', path: '/site/echo', handler: ({ payload }) => { seen = payload; return { status: 201, json: { ok: true } }; } },
+  ] } }];
+  await withService(async h => {
+    let r = await h.api('GET', '/site/list', { auth: false });
+    assert.equal(r.status, 401);
+    r = await h.api('GET', '/site/list');
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, { items: [1] });
+    assert.equal(r.headers.get('x-site'), '1');
+    r = await h.api('GET', '/site/image/abc');
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.buffer, Buffer.from('abc'));
+    assert.equal(r.headers.get('content-type'), 'image/png');
+    assert.equal(r.headers.get('content-length'), '3');
+    r = await h.api('PUT', '/site/list');
+    assert.equal(r.status, 405);
+    assert.equal(r.headers.get('allow'), 'GET');
+    r = await h.api('POST', '/site/echo', { headers: { 'content-type': 'text/plain' }, body: '{}' });
+    assert.equal(r.status, 415);
+    r = await h.api('POST', '/site/echo', { json: { pad: 'x'.repeat(4200) } });
+    assert.equal(r.status, 413);
+    r = await h.api('POST', '/site/echo', { headers: { 'content-type': 'application/json' }, body: '{bad' });
+    assert.equal(r.status, 201);
+    assert.equal(seen, null);
+    r = await h.api('POST', '/site/echo', { json: { a: 1 } });
+    assert.equal(r.status, 201);
+    assert.deepEqual(seen, { a: 1 });
+    assert.equal((await h.api('GET', '/site/nothing')).status, 404);
+  }, { plugins });
+});
+
+test('with no plugins the catalog paths are plain 404s', () => withService(async h => {
+  assert.equal((await h.api('GET', '/catalog')).status, 404);
+  assert.equal((await h.api('POST', '/catalog/refresh', { json: {} })).status, 404);
+}));
+
+test('close() closes plugin instances, and a plugin close that throws does not stop the others', async () => {
+  const closed = [];
+  const plugins = [
+    { name: 'a', instance: { close: () => { closed.push('a'); throw new Error('boom'); } } },
+    { name: 'b', instance: { close: () => { closed.push('b'); return Promise.resolve(); } } },
+  ];
+  const h = await setup({ plugins });
+  await h.service.close();
+  assert.deepEqual(closed, ['a', 'b']);
+});
+
+test('readConfig refuses a relative or empty BEAMOS_PLUGINS_DIR and returns an absolute one as pluginsDir', () => {
+  const good = { BEAMOS_HOST: '192.168.1.20', BEAMOS_BASE_URL: 'http://192.168.1.20:18763', BEAMOS_TOKEN: TOKEN };
+  assert.throws(() => readConfig({ ...good, BEAMOS_PLUGINS_DIR: 'plugins' }), /BEAMOS_PLUGINS_DIR must be an absolute path/);
+  assert.throws(() => readConfig({ ...good, BEAMOS_PLUGINS_DIR: '' }), /BEAMOS_PLUGINS_DIR must be an absolute path/);
+  assert.equal(readConfig({ ...good, BEAMOS_PLUGINS_DIR: '/opt/beamos/plugins' }).pluginsDir, '/opt/beamos/plugins');
+  assert.equal('pluginsDir' in readConfig(good), false);
+});

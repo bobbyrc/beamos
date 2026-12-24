@@ -1,0 +1,1116 @@
+"use strict";
+
+(function () {
+  var BW = window.BW = {};
+  var POLL_MS = 2000;
+  var HEALTH_MS = 2000;
+  var STATUS_TIMEOUT_MS = 5000;
+  var ACTIVE = {
+    checking_tv: true,
+    waking_tv: true,
+    starting_stream: true,
+    waiting_for_stream: true,
+    launching: true,
+    reconnecting: true
+  };
+  // Index of the step that is current for each active phase (steps: TV, Stream, Play).
+  var STEP_OF = { checking_tv: 0, waking_tv: 0, starting_stream: 1, waiting_for_stream: 1, launching: 2, reconnecting: 2 };
+  var MSG_NETWORK = "Couldn't reach Beamos. Check your connection.";
+  // A cast refused because the allowed devices list could not be applied: say where it is set.
+  var CLIENTS_HINT = " Try again in a moment, or turn off the list in Settings \u203a Who can play streams.";
+  var SVG_NS = "http://www.w3.org/2000/svg";
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  var el = {
+    boot: byId("boot"),
+    loginView: byId("login-view"),
+    loginForm: byId("login-form"),
+    password: byId("password"),
+    loginError: byId("login-error"),
+    loginSubmit: byId("login-submit"),
+    appView: byId("app-view"),
+    navWatch: byId("nav-watch"),
+    navSettings: byId("nav-settings"),
+    watchView: byId("watch-view"),
+    settingsView: byId("settings-view"),
+    watchTitle: document.querySelector("#watch-view h1"),
+    settingsTitle: document.querySelector("#settings-view .page-title"),
+    status: byId("status"),
+    statusIcon: byId("status-icon"),
+    statusUse: document.querySelector("#status-icon use"),
+    stepPlayer: byId("step-player"),
+    statusTitle: byId("status-title"),
+    statusSeconds: byId("status-seconds"),
+    statusDetail: byId("status-detail"),
+    statusHealth: byId("status-health"),
+    steps: byId("cast-steps"),
+    move: byId("move"),
+    stop: byId("stop"),
+    moveError: byId("move-error"),
+    actionError: byId("action-error"),
+    tvTarget: byId("tv-target"),
+    tvTargetButton: byId("tv-target-button"),
+    tvTargetIcon: byId("tv-target-icon"),
+    tvTargetName: byId("tv-target-name"),
+    tvTargetKind: byId("tv-target-kind"),
+    picker: byId("picker"),
+    pickerTitle: byId("picker-title"),
+    pickerHelp: byId("picker-help"),
+    pickerList: byId("picker-list"),
+    pickerCancel: byId("picker-cancel"),
+    linkForm: byId("link-form"),
+    url: byId("url"),
+    urlError: byId("url-error"),
+    linkCast: byId("link-cast"),
+    linkCastLabel: byId("link-cast-label"),
+    linkReason: byId("link-reason"),
+    linkError: byId("link-error"),
+    watchSide: document.querySelector(".watch-side"),
+    modeSwitch: byId("mode-switch"),
+    modeLink: byId("mode-link"),
+    sourceMain: byId("source-main")
+  };
+
+  // In-memory state only: nothing is written to storage or the URL.
+  var csrf = null;
+  var appShown = false;
+  var lastData = null; // {cast, relay} from the last render
+  var lastOk = 0; // ms timestamp of the last successful status response
+  var failing = false;
+  var pollTimer = null;
+  var healthTimer = null;
+  var pollInFlight = false;
+  var stopInFlight = false;
+  var castInFlight = false;
+  var moveInFlight = false;
+  var movable = false;
+  var moveTarget = null; // name of the TV the last move was sent to
+  // Bumped on sign-out and sign-in: a response that started in an older session is ignored.
+  var generation = 0;
+
+  function clearChildren(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  // Writing the same value again still makes a live region announce or re-render, so only write changes.
+  function setAttrIfChanged(node, name, value) {
+    if (node.getAttribute(name) !== value) {
+      node.setAttribute(name, value);
+    }
+  }
+
+  function setTextIfChanged(node, text) {
+    if (node.textContent !== text) {
+      node.textContent = text;
+    }
+  }
+
+  function setHiddenIfChanged(node, hidden) {
+    if (node.hidden !== hidden) {
+      node.hidden = hidden;
+    }
+  }
+
+  // If the focused control was hidden or removed, focus would fall to <body>; move it to the status title.
+  function focusIfLost() {
+    var active = document.activeElement;
+    if (!active || active === document.body || active.closest("[hidden]")) {
+      el.statusTitle.focus();
+    }
+  }
+
+  function emit(name, detail) {
+    document.dispatchEvent(new CustomEvent(name, { detail: detail }));
+  }
+
+  function setBusy(button, busy) {
+    button.setAttribute("aria-busy", busy ? "true" : "false");
+    var spinner = button.querySelector(".spinner");
+    if (spinner) {
+      spinner.hidden = !busy;
+    }
+  }
+
+  function svgIcon(className, name) {
+    var svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", className);
+    svg.setAttribute("viewBox", "0 0 20 20");
+    svg.setAttribute("width", "20");
+    svg.setAttribute("height", "20");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    var use = document.createElementNS(SVG_NS, "use");
+    use.setAttribute("href", "#i-" + name);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  async function request(method, path, body, signal) {
+    var init = { method: method, credentials: "same-origin", cache: "no-store", headers: {} };
+    if (method !== "GET" && csrf) {
+      init.headers["X-CSRF-Token"] = csrf;
+    }
+    if (body !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    if (signal) {
+      init.signal = signal;
+    }
+    var res = await fetch(path, init);
+    var data = null;
+    if (res.status !== 204) {
+      try {
+        data = await res.json();
+      } catch (err) {
+        data = null;
+      }
+    }
+    return { status: res.status, headers: res.headers, data: data };
+  }
+  BW.request = request;
+
+  BW.errorMessage = function (res, fallback) {
+    var err = res.data && res.data.error;
+    return err && typeof err.message === "string" ? err.message : fallback;
+  };
+
+  BW.errorCode = function (res) {
+    var err = res.data && res.data.error;
+    return err && typeof err.code === "string" ? err.code : null;
+  };
+
+  BW.setError = function (node, input, message) {
+    node.textContent = message;
+    node.hidden = !message;
+    if (input) {
+      if (message) {
+        input.setAttribute("aria-invalid", "true");
+      } else {
+        input.removeAttribute("aria-invalid");
+      }
+    }
+  };
+
+  BW.tvs = [];
+  BW.canSave = false;
+
+  // The cast target lives in memory only. Until the person picks one, it follows the TV of the
+  // latest cast in the status snapshot, else the first saved TV.
+  var selectedId = null;
+  var userChose = false;
+
+  BW.selectedTv = function () {
+    var found = BW.tvs.filter(function (tv) { return tv.id === selectedId; });
+    return found[0] || null;
+  };
+
+  BW.castActive = function () {
+    var phase = lastData && lastData.cast ? lastData.cast.phase : null;
+    return ACTIVE[phase] === true || phase === "moving";
+  };
+
+  BW.formatAge = function (seconds) {
+    if (seconds < 60) {
+      return "just now";
+    }
+    if (seconds < 3600) {
+      return Math.floor(seconds / 60) + " min";
+    }
+    if (seconds < 86400) {
+      var h = Math.floor(seconds / 3600);
+      var m = Math.floor((seconds % 3600) / 60);
+      return h + " h" + (m ? " " + m + " min" : "");
+    }
+    return Math.floor(seconds / 86400) + " d";
+  };
+
+  BW.reducedMotion = function () {
+    return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  };
+
+  function tooManyMessage(header) {
+    var seconds = parseInt(header, 10);
+    if (!isFinite(seconds)) {
+      return "Too many attempts. Try again later.";
+    }
+    return "Too many attempts. Try again in " + Math.ceil(seconds / 60) + " min.";
+  }
+
+  // ---- sources ----
+
+  // A plugin adds one choice beside "Stream link" (PLUGINS.md). The first one registered is the default.
+  var sources = []; // {id, side, main}
+
+  function setMode(id) {
+    byId("mode-" + id).checked = true;
+    el.watchView.setAttribute("data-mode", id);
+    sources.forEach(function (s) {
+      s.side.classList.toggle("is-active", s.id === id);
+      s.main.classList.toggle("is-active", s.id === id);
+    });
+  }
+
+  // The first source that gives a readyHint names what to pick; the page shows it as text.
+  function readyText() {
+    var hint = sources.map(function (s) { return s.readyHint; }).filter(Boolean)[0];
+    return hint ? hint + " or paste a stream link." : "Paste a stream link.";
+  }
+
+  function resetMode() {
+    setMode(sources.length ? sources[0].id : "link");
+  }
+
+  BW.registerSource = function (source) {
+    if (typeof source.id !== "string" || !/^[a-z][a-z0-9-]*$/.test(source.id) || byId("mode-" + source.id)) {
+      throw new Error("Bad source id: " + source.id);
+    }
+    var side = document.createElement("div");
+    side.className = "pane-side";
+    var main = document.createElement("div");
+    main.className = "pane-main";
+    source.mount(side, main);
+
+    var radio = document.createElement("input");
+    radio.className = "seg-radio";
+    radio.type = "radio";
+    radio.id = "mode-" + source.id;
+    radio.name = "mode";
+    radio.value = source.id;
+    radio.addEventListener("change", function () { setMode(source.id); });
+    var label = document.createElement("label");
+    label.htmlFor = radio.id;
+    label.textContent = source.label;
+    el.modeLink.parentNode.insertBefore(radio, el.modeLink);
+    el.modeLink.parentNode.insertBefore(label, el.modeLink);
+
+    el.watchSide.appendChild(side);
+    el.sourceMain.appendChild(main);
+    sources.push({ id: source.id, side: side, main: main, readyHint: typeof source.readyHint === "string" ? source.readyHint : "" });
+    el.watchView.classList.add("has-sources");
+    el.modeSwitch.hidden = false;
+    el.sourceMain.hidden = false;
+    resetMode();
+  };
+
+  // ---- views and routing ----
+
+  function showLogin(message) {
+    appShown = false;
+    generation += 1;
+    stopPolling();
+    lastData = null;
+    csrf = null;
+    moveTarget = null;
+    movable = false;
+    closePicker();
+    selectedId = null;
+    userChose = false;
+    setFailing(false);
+    resetStatusCard();
+    // The stream link can carry a token, so it does not outlive the session.
+    el.url.value = "";
+    BW.setError(el.urlError, el.url, "");
+    BW.setError(el.linkError, null, "");
+    resetMode();
+    history.replaceState(null, "", "#/");
+    el.password.value = "";
+    BW.setError(el.loginError, el.password, message);
+    el.appView.hidden = true;
+    el.loginView.hidden = false;
+    el.password.focus();
+    emit("bw:signedout");
+  }
+  BW.unauthorized = function () {
+    showLogin("");
+  };
+
+  function showApp() {
+    appShown = true;
+    lastData = null;
+    lastOk = Date.now();
+    setFailing(false);
+    el.loginView.hidden = true;
+    el.appView.hidden = false;
+  }
+
+  function setCurrent(link, on) {
+    if (on) {
+      link.setAttribute("aria-current", "page");
+    } else {
+      link.removeAttribute("aria-current");
+    }
+  }
+
+  function route(fromHash) {
+    var settings = location.hash === "#/settings";
+    if (!settings && location.hash !== "#/") {
+      history.replaceState(null, "", "#/");
+    }
+    el.watchView.hidden = settings;
+    el.settingsView.hidden = !settings;
+    setCurrent(el.navWatch, !settings);
+    setCurrent(el.navSettings, settings);
+    document.title = settings ? "Settings \u00b7 Beamos" : "Beamos";
+    if (fromHash) {
+      (settings ? el.settingsTitle : el.watchTitle).focus();
+    }
+    emit("bw:view", { view: settings ? "settings" : "watch" });
+  }
+
+  // ---- TV picker ----
+
+  function updateCastLabel() {
+    var tv = BW.selectedTv();
+    el.linkCastLabel.textContent = tv ? "Cast to " + tv.name : "Cast";
+  }
+
+  // One entry per TV kind, registered by static/devices/<kind>.js (see DEVICES.md). The first is the fallback.
+  BW.devices = [];
+  BW.registerDevice = function (device) { BW.devices.push(device); };
+  BW.device = function (kind) {
+    return BW.devices.filter(function (d) { return d.kind === kind; })[0] || null;
+  };
+  BW.kindLabel = function (tv) {
+    var device = BW.device(tv.kind);
+    return device ? device.label : "TV";
+  };
+  BW.kindIcon = function (tv) { return (BW.device(tv.kind) || BW.devices[0]).icon; };
+  // People look for a TV by its name ("the bedroom one"), so lists are by name, not by kind.
+  BW.byName = function (list) {
+    return list.slice().sort(function (a, b) {
+      return a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+    });
+  };
+
+  function hasTv(id) {
+    return BW.tvs.some(function (tv) { return tv.id === id; });
+  }
+
+  function lastCastTvId() {
+    var cast = lastData && lastData.cast;
+    return cast && cast.tv && hasTv(cast.tv.id) ? cast.tv.id : null;
+  }
+
+  function renderTarget() {
+    var tv = BW.selectedTv();
+    el.tvTarget.hidden = BW.tvs.length < 2 || !tv;
+    if (tv) {
+      el.tvTargetIcon.setAttribute("href", "#i-" + BW.kindIcon(tv));
+      el.tvTargetName.textContent = tv.name;
+      el.tvTargetKind.textContent = BW.kindLabel(tv);
+      el.tvTargetButton.setAttribute("aria-label", "Cast to " + tv.name + ", " + BW.kindLabel(tv) + ". Change device");
+    }
+    updateCastLabel();
+  }
+
+  function selectTv(id) {
+    if (id === selectedId) {
+      return;
+    }
+    selectedId = id;
+    renderTarget();
+    emit("bw:tvs");
+  }
+
+  BW.setTvs = function (list) {
+    BW.tvs = list.slice();
+    if (!hasTv(selectedId)) {
+      userChose = false;
+      selectedId = lastCastTvId() || (list[0] ? list[0].id : null);
+    }
+    renderTarget();
+    updateControls();
+    emit("bw:tvs");
+    if (el.picker.open) {
+      closePicker(); // the list it showed is gone
+    }
+  };
+
+  // ---- device picker (one dialog for choosing the cast target and for moving a cast) ----
+
+  var picker = null; // {mode: "target"|"move", opener}
+
+  function pickerOptions() {
+    return Array.prototype.slice.call(el.pickerList.querySelectorAll('[role="option"]'));
+  }
+
+  function focusOption(option) {
+    pickerOptions().forEach(function (o) { o.tabIndex = o === option ? 0 : -1; });
+    option.focus();
+  }
+
+  function choose(option) {
+    if (!option || option.getAttribute("aria-disabled") === "true") {
+      return;
+    }
+    var mode = picker.mode;
+    var tv = BW.tvs.filter(function (t) { return t.id === option.getAttribute("data-id"); })[0];
+    if (mode === "move") {
+      picker.opener = el.statusTitle; // Change device is disabled, then hidden, while the move runs
+    }
+    closePicker();
+    if (!tv) {
+      return;
+    }
+    if (mode === "move") {
+      moveTo(tv);
+    } else {
+      userChose = true;
+      selectTv(tv.id);
+    }
+  }
+
+  BW.openPicker = function (mode, opener) {
+    var currentId = mode === "move" ? (lastData && lastData.cast && lastData.cast.tv ? lastData.cast.tv.id : null) : selectedId;
+    picker = { mode: mode, opener: opener };
+    el.pickerTitle.textContent = mode === "move" ? "Change device" : "Cast to";
+    el.pickerHelp.textContent = mode === "move"
+      ? "The stream moves to the TV you choose. It keeps playing here until the new TV opens it."
+      : "Every Cast button uses this TV.";
+    clearChildren(el.pickerList);
+    var focusTarget = null;
+    BW.byName(BW.tvs).forEach(function (tv) {
+      var current = tv.id === currentId;
+      var li = document.createElement("li");
+      li.className = "picker-option";
+      li.setAttribute("role", "option");
+      li.setAttribute("data-id", tv.id);
+      li.setAttribute("aria-selected", current ? "true" : "false");
+      if (current && mode === "move") {
+        li.setAttribute("aria-disabled", "true");
+      }
+      li.tabIndex = -1;
+      li.appendChild(svgIcon("tv-kind-icon", BW.kindIcon(tv)));
+      var text = document.createElement("span");
+      text.className = "picker-option-text";
+      var name = document.createElement("span");
+      name.className = "picker-option-name";
+      name.textContent = tv.name;
+      var kind = document.createElement("span");
+      kind.className = "tv-kind";
+      kind.textContent = BW.kindLabel(tv) + (current ? (mode === "move" ? " \u00b7 Playing now" : " \u00b7 Chosen") : "");
+      text.appendChild(name);
+      text.appendChild(kind);
+      li.appendChild(text);
+      if (current) {
+        li.appendChild(svgIcon("picker-check", "check"));
+      }
+      li.addEventListener("click", function () { choose(li); });
+      el.pickerList.appendChild(li);
+      if (!focusTarget && (mode === "move" ? !current : current)) {
+        focusTarget = li;
+      }
+    });
+    el.picker.showModal();
+    focusOption(focusTarget || pickerOptions()[0]);
+  };
+
+  function closePicker() {
+    if (!picker) {
+      return;
+    }
+    var opener = picker.opener;
+    picker = null;
+    if (el.picker.open) {
+      el.picker.close();
+    }
+    if (opener && opener.isConnected && !opener.closest("[hidden]")) {
+      opener.focus();
+    }
+  }
+
+  el.pickerList.addEventListener("keydown", function (e) {
+    var options = pickerOptions();
+    var index = options.indexOf(document.activeElement);
+    var next = null;
+    if (e.key === "ArrowDown") {
+      next = options[Math.min(index + 1, options.length - 1)];
+    } else if (e.key === "ArrowUp") {
+      next = options[Math.max(index - 1, 0)];
+    } else if (e.key === "Home") {
+      next = options[0];
+    } else if (e.key === "End") {
+      next = options[options.length - 1];
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      choose(document.activeElement);
+      return;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    focusOption(next);
+  });
+  el.pickerCancel.addEventListener("click", closePicker);
+  // Escape fires "cancel" and closes the dialog itself; this returns focus to the opener.
+  el.picker.addEventListener("close", closePicker);
+  // A click on the backdrop (outside the dialog box) closes it, as Escape does.
+  el.picker.addEventListener("click", function (e) {
+    if (e.target === el.picker) {
+      var r = el.picker.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+        closePicker();
+      }
+    }
+  });
+  el.tvTargetButton.addEventListener("click", function () {
+    BW.openPicker("target", el.tvTargetButton);
+  });
+
+  // ---- status card ----
+
+  function setIcon(kind) {
+    setAttrIfChanged(el.statusIcon, "class", "icon icon-" + kind);
+    setAttrIfChanged(el.statusUse, "href", "#i-" + kind);
+  }
+
+  function setSteps(current) {
+    el.steps.hidden = current < 0;
+    Array.prototype.forEach.call(el.steps.querySelectorAll("li.step"), function (li, index) {
+      li.classList.toggle("is-done", index < current);
+      li.classList.toggle("is-current", index === current);
+    });
+  }
+
+  function resetStatusCard() {
+    setIcon("ready");
+    el.status.setAttribute("data-kind", "ready");
+    el.statusTitle.textContent = "";
+    el.statusSeconds.textContent = "";
+    el.statusDetail.textContent = "";
+    el.statusDetail.hidden = true;
+    setSteps(-1);
+    el.move.hidden = true;
+    el.stop.hidden = true;
+    BW.setError(el.moveError, null, "");
+    BW.setError(el.actionError, null, "");
+    el.statusHealth.hidden = true;
+  }
+
+  function render(data) {
+    lastData = data;
+    var cast = data.cast || {};
+    var relay = data.relay || {};
+    var phase = cast.phase;
+    var tv = cast.tv && cast.tv.name ? cast.tv.name : "the TV";
+    var active = ACTIVE[phase] === true;
+    // Set while the TV is searched for by name because it did not answer at its saved address.
+    var finding = typeof cast.finding === "string" ? cast.finding : "";
+    var found = typeof cast.found === "string" ? cast.found : "";
+    // Set after a Stop when the TV kept its AirPlay screen (a Roku refuses the Home key without Network access).
+    var leftOpen = typeof cast.leftOpen === "string" ? cast.leftOpen : "";
+    // A failed relay stream holds nothing, except the one this cast is still playing: the TV may still have it open.
+    var running =
+      relay.streamId != null &&
+      (relay.state !== "failed" || (phase === "playing" && relay.streamId === cast.streamId));
+    var elsewhere =
+      running &&
+      (cast.streamId == null || cast.streamId !== relay.streamId) &&
+      !active;
+    var title = "";
+    var seconds = ""; // kept out of the live title so screen readers do not re-announce every tick
+    var detail = "";
+    var icon = "ready";
+
+    if (active) {
+      icon = "working";
+      if (finding) {
+        title = "Looking for " + finding + "\u2026";
+        detail = "It didn't answer at its usual address.";
+      } else if (phase === "checking_tv") {
+        title = "Checking " + tv + "\u2026";
+        detail = "Making sure nothing is playing.";
+      } else if (phase === "waking_tv") {
+        title = "Waking " + tv + "\u2026";
+      } else if (phase === "starting_stream") {
+        title = "Starting stream\u2026";
+      } else if (phase === "waiting_for_stream") {
+        var waited = typeof cast.waitedSeconds === "number" ? cast.waitedSeconds : 0;
+        title = "Waiting for the stream\u2026";
+        seconds = " " + waited + " s";
+        detail = "This can take up to 90 seconds. You can close this page.";
+      } else if (phase === "reconnecting") {
+        title = "Reconnecting to " + tv + "\u2026";
+        detail = "Playback stalled or the connection dropped. Trying to get it back for up to 2 minutes.";
+      } else {
+        title = "Starting playback on " + tv + "\u2026";
+      }
+    } else if (phase === "moving") {
+      var target = moveTarget || "another TV";
+      icon = "moving";
+      title = "Moving to " + target + "\u2026";
+      detail = "Still playing on " + tv + " until " + target + " opens it.";
+      if (finding) {
+        title = "Looking for " + finding + "\u2026";
+        detail = "It didn't answer at its usual address. Still playing on " + tv + ".";
+      }
+    } else if (elsewhere) {
+      icon = "elsewhere";
+      title = "A stream is running";
+      detail = "Started somewhere else. Stop it to cast something new.";
+    } else if (phase === "playing") {
+      icon = "playing";
+      title = "Playing on " + tv;
+      detail = (BW.device(cast.tv && cast.tv.kind) || BW.devices[0]).playing + (relay.state === "recovering" ? " Reconnecting\u2026" : "");
+      if (relay.state === "failed") {
+        icon = "failed";
+        title = "Stream failed";
+        detail = (relay.error ? relay.error + " " : "") + "Stop it to cast something new.";
+      }
+    } else if (phase === "ended") {
+      icon = "stopped";
+      title = "Stream ended";
+      detail = "Nothing is playing from Beamos.";
+    } else if (phase === "failed") {
+      icon = "failed";
+      title = "Couldn't cast to " + tv;
+      detail = cast.error && cast.error.message ? cast.error.message : "";
+      if (cast.error && cast.error.code === "clients_not_applied") {
+        detail += CLIENTS_HINT;
+      }
+    } else if (phase === "paused") {
+      icon = "stopped";
+      title = "Paused on " + tv;
+      detail = cast.error && cast.error.message ? cast.error.message : "Paused by another app. Nothing is streaming.";
+    } else if (phase === "cancelled") {
+      icon = "stopped";
+      title = "Stopped";
+      detail = "The cast was stopped.";
+    } else {
+      title = "Ready";
+      detail = readyText();
+      if (relay.state === "failed") {
+        detail = "The last stream failed." + (relay.error ? " " + relay.error : "") + " " + detail;
+      }
+    }
+
+    if (!userChose && !el.picker.open && cast.tv && hasTv(cast.tv.id)) {
+      selectTv(cast.tv.id);
+    }
+    movable = phase === "playing" && BW.tvs.length >= 2 && !elsewhere && relay.state !== "failed";
+    if (found && !finding && (active || phase === "playing" || phase === "moving")) {
+      detail = (detail ? detail + " " : "") + "Found " + found + " at a new address.";
+    }
+    if (leftOpen && !elsewhere && (phase === "ended" || phase === "cancelled" || phase === "failed")) {
+      detail = (detail ? detail + " " : "") + leftOpen + " stays on its AirPlay screen until you press Home on its remote.";
+    }
+    setIcon(icon);
+    setAttrIfChanged(el.status, "data-kind", icon);
+    setTextIfChanged(el.statusTitle, title);
+    el.statusSeconds.textContent = seconds;
+    setTextIfChanged(el.statusDetail, detail);
+    setHiddenIfChanged(el.statusDetail, !detail);
+    setTextIfChanged(el.stepPlayer, "Play");
+    setSteps(active ? STEP_OF[phase] : -1);
+    el.stop.hidden = !(active || running);
+    var moveErr = phase === "playing" && cast.moveError ? cast.moveError : null;
+    var moveText = moveErr
+      ? "Couldn't move to " + (moveTarget || "the other TV") + ". " + (moveErr.message || "") +
+        (moveErr.code === "clients_not_applied" ? CLIENTS_HINT : "")
+      : "";
+    setTextIfChanged(el.moveError, moveText);
+    setHiddenIfChanged(el.moveError, !moveText);
+    renderHealth();
+    updateControls();
+    emit("bw:cast", { active: BW.castActive() });
+  }
+
+  function renderHealth() {
+    var text = "";
+    var tone = "secondary";
+    var relay = lastData && lastData.relay;
+    if (failing) {
+      text = "Status may be out of date. Last update " + Math.floor((Date.now() - lastOk) / 1000) + " s ago.";
+      tone = "warning";
+    } else if (relay && relay.reachable === true) {
+      text = "Service online";
+    } else if (relay && relay.reachable === false) {
+      text = "Service offline";
+      tone = "danger";
+    }
+    el.statusHealth.textContent = text;
+    el.statusHealth.hidden = !text;
+    el.statusHealth.className = "health tone-" + tone;
+  }
+
+  // The "last update" line ticks every 2 s only while polls are failing.
+  function setFailing(value) {
+    failing = value;
+    if (value && healthTimer === null) {
+      healthTimer = setInterval(renderHealth, HEALTH_MS);
+    }
+    if (!value && healthTimer !== null) {
+      clearInterval(healthTimer);
+      healthTimer = null;
+    }
+    renderHealth();
+  }
+
+  // ---- move ----
+
+  function updateControls() {
+    el.move.hidden = !movable;
+    el.move.disabled = moveInFlight;
+    if (!movable && picker && picker.mode === "move") {
+      closePicker();
+    }
+    setBusy(el.linkCast, castInFlight);
+    el.linkCast.disabled = castInFlight || BW.castActive();
+    el.linkReason.hidden = !BW.castActive();
+  }
+
+  async function moveTo(tv) {
+    if (moveInFlight) {
+      return;
+    }
+    moveInFlight = true;
+    moveTarget = tv.name;
+    BW.setError(el.actionError, null, "");
+    updateControls();
+    var message = "";
+    var gen = generation;
+    try {
+      var res = await request("POST", "/api/cast/move", { tv: tv.id });
+      if (gen !== generation) {
+        return;
+      }
+      if (res.status === 401) {
+        BW.unauthorized();
+        return;
+      }
+      if (res.status === 202 && res.data && res.data.cast) {
+        render({ cast: res.data.cast, relay: (lastData && lastData.relay) || {} });
+        poll();
+      } else {
+        message = BW.errorMessage(res, "Couldn't move the cast. Try again.");
+      }
+    } catch (err) {
+      message = MSG_NETWORK;
+    } finally {
+      moveInFlight = false;
+      updateControls();
+    }
+    if (gen !== generation) {
+      return;
+    }
+    BW.setError(el.actionError, null, message);
+    focusIfLost();
+  }
+
+  // ---- polling ----
+
+  function startPolling() {
+    if (pollTimer === null) {
+      pollTimer = setInterval(poll, POLL_MS);
+    }
+    poll();
+  }
+
+  function stopPolling() {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  async function poll() {
+    if (!appShown || pollInFlight) {
+      return;
+    }
+    pollInFlight = true;
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    var timeout = setTimeout(function () {
+      if (controller) {
+        controller.abort();
+      }
+    }, STATUS_TIMEOUT_MS);
+    var gen = generation;
+    try {
+      var res = await request("GET", "/api/status", undefined, controller ? controller.signal : null);
+      if (!appShown || gen !== generation) {
+        return;
+      }
+      if (res.status === 401) {
+        BW.unauthorized();
+        return;
+      }
+      if (res.status !== 200 || !res.data) {
+        throw new Error("status");
+      }
+      lastOk = Date.now();
+      setFailing(false);
+      render(res.data);
+    } catch (err) {
+      if (appShown && gen === generation) {
+        setFailing(true);
+      }
+    } finally {
+      clearTimeout(timeout);
+      pollInFlight = false;
+    }
+  }
+
+  // ---- cast and stop ----
+
+  BW.startCast = async function (body, ui) {
+    if (castInFlight) {
+      return false;
+    }
+    var tv = BW.selectedTv();
+    BW.setError(ui.error, null, "");
+    if (!tv) {
+      return false;
+    }
+    castInFlight = true;
+    setBusy(ui.button, true);
+    ui.button.disabled = true;
+    updateControls();
+    var message = "";
+    var gen = generation;
+    try {
+      var res = await request("POST", "/api/cast", Object.assign({ tv: tv.id }, body));
+      if (gen !== generation) {
+        return false;
+      }
+      if (res.status === 401) {
+        BW.unauthorized();
+        return false;
+      }
+      if (res.status === 202 && res.data && res.data.cast) {
+        render({ cast: res.data.cast, relay: (lastData && lastData.relay) || {} });
+        if (window.innerWidth < 1024) {
+          el.status.scrollIntoView({ block: "start", behavior: BW.reducedMotion() ? "auto" : "smooth" });
+        }
+        poll();
+        return true;
+      }
+      message = BW.errorMessage(res, "Couldn't start the cast. Try again.");
+    } catch (err) {
+      message = MSG_NETWORK;
+    } finally {
+      castInFlight = false;
+      setBusy(ui.button, false);
+      ui.button.disabled = BW.castActive();
+      updateControls();
+    }
+    if (gen === generation) {
+      BW.setError(ui.error, null, message);
+    }
+    return false;
+  };
+
+  function castBusy(cast) {
+    return ACTIVE[cast.phase] === true || cast.phase === "moving";
+  }
+
+  // A stream_changed 409 means the cast got its stream after our last poll. Retrying with that stream
+  // only ever stops the job the user asked to stop, so one retry is safe.
+  async function onStop() {
+    if (stopInFlight || !lastData) {
+      return;
+    }
+    var relay = lastData.relay || {};
+    var cast = lastData.cast || {};
+    var streamId = ACTIVE[cast.phase] === true ? cast.streamId || null : relay.streamId || null;
+    var sentDuringCast = castBusy(cast);
+    var message = "";
+    var gen = generation;
+    stopInFlight = true;
+    el.stop.disabled = true;
+    setBusy(el.stop, true);
+    BW.setError(el.actionError, null, "");
+    try {
+      var res = await request("POST", "/api/stop", { streamId: streamId });
+      if (gen !== generation) {
+        return;
+      }
+      if (res.status === 401) {
+        BW.unauthorized();
+        return;
+      }
+      if (res.status === 409 && BW.errorCode(res) === "stream_changed" && sentDuringCast) {
+        var fresh = await request("GET", "/api/status");
+        if (gen !== generation) {
+          return;
+        }
+        if (fresh.status === 401) {
+          BW.unauthorized();
+          return;
+        }
+        if (fresh.status === 200 && fresh.data) {
+          render(fresh.data);
+        }
+        var retryId = fresh.status === 200 && fresh.data && fresh.data.cast && castBusy(fresh.data.cast) ? fresh.data.cast.streamId : null;
+        if (typeof retryId === "string" && retryId !== "" && retryId !== streamId) {
+          res = await request("POST", "/api/stop", { streamId: retryId });
+          if (gen !== generation) {
+            return;
+          }
+          if (res.status === 401) {
+            BW.unauthorized();
+            return;
+          }
+        }
+      }
+      if (res.status === 200 && res.data && res.data.cast && res.data.relay) {
+        render(res.data);
+      } else {
+        message = BW.errorMessage(res, "Couldn't stop the stream. Try again.");
+      }
+    } catch (err) {
+      message = MSG_NETWORK;
+    } finally {
+      stopInFlight = false;
+      el.stop.disabled = false;
+      setBusy(el.stop, false);
+    }
+    if (gen !== generation) {
+      return;
+    }
+    BW.setError(el.actionError, null, message);
+    focusIfLost();
+    poll();
+  }
+
+  // ---- stream link form ----
+
+  function isHttpUrl(value) {
+    try {
+      var parsed = new URL(value);
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function checkUrl() {
+    var value = el.url.value.trim();
+    var ok = isHttpUrl(value);
+    BW.setError(el.urlError, el.url, ok ? "" : "Enter a full http or https link.");
+    return ok ? value : null;
+  }
+
+  function onLinkSubmit(event) {
+    event.preventDefault();
+    var url = checkUrl();
+    if (url === null) {
+      el.url.focus();
+      return;
+    }
+    BW.startCast({ url: url }, { button: el.linkCast, error: el.linkError });
+  }
+
+  // ---- sign in and boot ----
+
+  async function onLogin(event) {
+    event.preventDefault();
+    BW.setError(el.loginError, el.password, "");
+    el.loginSubmit.disabled = true;
+    setBusy(el.loginSubmit, true);
+    var signedIn = false;
+    var message = "Couldn't sign in. Try again.";
+    try {
+      var res = await request("POST", "/api/login", { password: el.password.value });
+      if (res.status === 204) {
+        signedIn = true;
+      } else if (res.status === 401) {
+        message = "Wrong password.";
+      } else if (res.status === 429) {
+        message = tooManyMessage(res.headers.get("Retry-After"));
+      }
+    } catch (err) {
+      message = "Couldn't sign in. Try again.";
+    } finally {
+      el.loginSubmit.disabled = false;
+      setBusy(el.loginSubmit, false);
+    }
+    if (signedIn) {
+      el.password.value = "";
+      await boot();
+    } else {
+      BW.setError(el.loginError, el.password, message);
+    }
+  }
+
+  async function boot() {
+    try {
+      var res = await request("GET", "/api/session");
+      if (res.status !== 200 || !res.data) {
+        throw new Error("session");
+      }
+      el.boot.hidden = true;
+      if (res.data.authenticated === true) {
+        generation += 1;
+        csrf = res.data.csrfToken;
+        BW.canSave = res.data.canSave === true;
+        BW.setTvs(res.data.tvs || []);
+        showApp();
+        route(false);
+        if (document.visibilityState === "visible") {
+          startPolling();
+        }
+        emit("bw:signedin");
+      } else {
+        showLogin("");
+      }
+    } catch (err) {
+      el.boot.hidden = true;
+      showLogin(MSG_NETWORK);
+    }
+  }
+
+  // ---- wiring ----
+
+  el.watchTitle.setAttribute("tabindex", "-1");
+  el.settingsTitle.setAttribute("tabindex", "-1");
+  el.statusTitle.setAttribute("tabindex", "-1");
+  el.loginForm.addEventListener("submit", onLogin);
+  el.move.addEventListener("click", function () {
+    BW.openPicker("move", el.move);
+  });
+  el.stop.addEventListener("click", onStop);
+  el.linkForm.addEventListener("submit", onLinkSubmit);
+  // Blur only ever shows the error, so a click on Cast is not moved by a line disappearing.
+  el.url.addEventListener("blur", function () {
+    var value = el.url.value.trim();
+    if (value !== "" && !isHttpUrl(value)) {
+      BW.setError(el.urlError, el.url, "Enter a full http or https link.");
+    }
+  });
+  el.url.addEventListener("input", function () {
+    if (!el.urlError.hidden && isHttpUrl(el.url.value.trim())) {
+      BW.setError(el.urlError, el.url, "");
+    }
+  });
+  el.modeLink.addEventListener("change", function () {
+    setMode("link");
+  });
+  window.addEventListener("hashchange", function () {
+    if (appShown) {
+      route(true);
+    }
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (!appShown) {
+      return;
+    }
+    if (document.visibilityState === "visible") {
+      startPolling();
+    } else {
+      stopPolling();
+    }
+  });
+
+  // Deferred scripts all run before DOMContentLoaded, so every source is registered before the page signs in.
+  if (document.readyState !== "complete") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();
