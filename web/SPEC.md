@@ -1300,7 +1300,7 @@ project cast to a Chromecast uses the same routes and error codes, including `cl
 
 ## Screen
 
-The browser screens (Watch at `#/`, Settings at `#/settings`, sign in), their states, copy,
+The browser screens (Watch at `#/`, with a tab per plugin source at `#/watch/<id>`, Settings at `#/settings`, sign in), their states, copy,
 tokens and the reasons behind each choice are specified in [`DESIGN.md`](DESIGN.md). The
 static files under `beamos_web/static/` follow it, and the CSP above still applies: no inline
 script or style attributes, no external hosts.
@@ -1326,7 +1326,7 @@ use, last TV kept); move (success hands the old TV home, a busy target keeps the
 `moveError`, sleeping target woken once, relay and stream-changed cases); static routes (extensions, traversal);
 no password, PIN or credential in responses or logs.
 
-Plugins (`tests/test_plugins.py`): the `BEAMOS_PLUGINS_DIR` setting, missing and plain entries, bad names, each startup error (one line naming the plugin), symlinks that leave the directory, `add_css`/`add_js` and route checks, route clashes with core and between plugins, the page tags and the plugin files served, the session, Origin and CSRF checks on a plugin route, and `api.read_json` and `api.relay_failed`. `tests/page.test.cjs` is a Node browser test (`node --test web/tests/page.test.cjs`, from the repository root, with Chromium) for the browser contract in PLUGINS.md: no source, one source, `readyHint` values, two or more sources, bad registrations, and a source registered by a slow plugin.
+Plugins (`tests/test_plugins.py`): the `BEAMOS_PLUGINS_DIR` setting, missing and plain entries, bad names, each startup error (one line naming the plugin), symlinks that leave the directory, `add_css`/`add_js` and route checks, route clashes with core and between plugins, the page tags and the plugin files served, the session, Origin and CSRF checks on a plugin route, and `api.read_json` and `api.relay_failed`. `tests/page.test.cjs` is a Node browser test (`node --test web/tests/page.test.cjs`, from the repository root, with Chromium) for the browser contract in PLUGINS.md: no source, one source, `readyHint` values, two or more sources, tab addresses and the stored tab, switching tabs, bad registrations, and a source registered by a slow plugin.
 
 Fire TV: `tests/test_firetv.py` covers every reading, rule and log line of `firetv.py` against a fake
 device behind the connection seam (`tests/fake_adb.py`), with injected clock and short timings. `fake_adb.py` also runs a small

@@ -41,15 +41,17 @@ attention; settings are one tap away but out of the way.
 
 ## Layout and navigation
 
-Three views, switched with the address fragment: `#/` (Watch, the default), `#/plugins` and `#/settings`. The
-fragment only names the view; nothing secret and no filter state goes in the address. Back and
-Forward move between the views because the fragment is in the history.
+Three views, switched with the address fragment: `#/` (Watch, the default), `#/plugins` and `#/settings`.
+With a plugin source, Watch also has one address per tab: `#/watch/link` for the stream link and
+`#/watch/<source id>` for each source. The fragment names only the view and the tab; nothing secret and
+no filter state goes in the address. Back and Forward move between views and tabs because the fragment is
+in the history.
 
 *Why fragments:* the server serves one page and there are no other page routes. Fragments
 give working Back, bookmarks and deep links for free with no server change.
 
-*Rejected:* a hamburger menu (hides the second view behind a tap and is used less), tabs at the
-bottom of the phone screen (two destinations do not justify permanent chrome that covers the
+*Rejected:* a hamburger menu (hides the second view behind a tap and is used less), tabs for the views at
+the bottom of the phone screen (so few destinations do not justify permanent chrome that covers the
 list).
 
 **Header**, on every view: the compact icon and the name in the wordmark style on the left, then three links, `Watch`, `Plugins` and `Settings`, as a
@@ -59,36 +61,63 @@ The three links fit a 320 px screen without horizontal scrolling. Sign out lives
 on a 320 px screen. The compact icon is used here because the brand guidelines require it below 48 px.
 
 **Source.** A plugin can register a *source*: a second way to choose what to cast, with its own
-main part and side part on Watch. Without a source the page is the stream-link form alone. The
-source's layout and copy belong to the plugin.
+side part and main part. Each source is one tab on Watch, beside `Stream link`. Without a source the
+page is the stream-link form alone. The source's layout and copy belong to the plugin.
 
-**Watch, phone (under 1024 px):** one column, in this order:
+**Watch, laptop (1024 px and wider), with a source:** two columns. The left one is a sidebar (22 rem,
+sticky so it stays in view while a list scrolls) with the status card, the `Cast to` control and the list
+of tabs. The right one shows the selected tab only: the stream-link form (at most 40 rem wide, so the
+field and button do not stretch), or a source's side part with its main part under it.
+
+**Watch, phone (under 1024 px), with a source:** one column, in this order:
 
 1. Cast status card.
 2. `Cast to` target control (only when there are two or more TVs), which opens the device picker.
-3. Only when a plugin registers a source: a two-way switch between the source and `Stream link`.
-4. The chosen one: the source, or the stream-link form. Without a source the link form follows
-   the target control directly.
+3. The tabs, as one row.
+4. The selected tab.
 
-What is kept above the list, and why:
+The row never wraps. When the tabs do not fit, it scrolls sideways inside itself and keeps the selected
+tab in view; the page itself never scrolls sideways.
+
+**Watch without a source:** one column at most 40 rem wide, the same as Settings, with the status card,
+the target control and the link form. There is no tab list, because a list with one tab is noise, and the
+address stays `#/`.
+
+What is kept above the tabs on a phone, and why:
 
 - The status card: it is the one thing that must stand out, and Stop must never need a scroll.
   During a cast it grows (steps, Stop, Move) and stays at the top, so Stop is always on screen;
   the list starts lower, which is the right trade while something is starting or playing.
 - The target control: every `Cast to <TV>` button names the chosen TV, but this is where it is
-  changed, and choosing the TV before the item is the natural order.
-- The source switch, when there is one: one line, and it is what reveals the chosen side.
+  changed, and choosing the TV before the item is the natural order. It belongs to every tab, so it
+  is not inside one.
 
-**Watch, laptop (1024 px and wider):** with a source, two columns. The left column (about 22 rem,
-sticky so it stays in view while the list scrolls) holds the status card, the target control, the
-stream-link form and the source's side part. The right column is the source's main part. The
-source switch disappears because both fit. Without a source, one column at most 40 rem wide, the
-same as Settings. *Why one column:* an empty right column would look broken, and a switch with
-one choice is noise.
+*Why tabs at every width:* the person uses one path at a time. Showing every source at once on a laptop
+stacked them, so the second one started below the end of the first one's list. One tab at a time gives
+each source the full width, and the phone and the laptop work the same way. The status stays visible in the
+sidebar while a long list scrolls, which is when you most want to see "Playing on Living Room".
 
-*Why:* on a phone, vertical space is the scarce thing, so the person chooses one path. On a
-laptop, the status stays visible while scrolling a long list, which is when you most want to see
-"Playing on Living Room" without scrolling back up.
+**The tabs** are `Stream link` first, then the sources in the order they registered. The core tab has a
+fixed place, whatever is installed. They are links in a `nav` labelled `Sources`, with
+`aria-current="page"` on the selected one. *Why not an ARIA tablist:* the tabs change the address, so they
+are links: they open in a new window, and they work with Tab and Enter. The selected tab has a bar in the
+accent colour (at its left in the sidebar, under it in the row), a soft background and darker text; the bar
+is a shape, so the tab is never told by colour alone.
+
+**Which tab opens.** `#/` opens the tab used last in this browser, else the first source, else the
+stream link. An unknown tab address does the same. The address is then replaced, not added, so Back never
+lands on an address that sends the person forward again. The id of the last tab is the only thing the page
+stores in the browser (`localStorage`, key `beamos.watchTab`). *Why store it:* most people use one source,
+and it should not cost a tap at every visit; an id says nothing about what was watched. If storage is
+blocked, the tab lasts until the page is closed. With no source installed nothing is stored, so the choice
+is still there when a plugin comes back.
+
+The header's `Watch` link stays `#/` and is marked current on every tab. On Watch it does nothing: the
+person is already there, and an extra history entry would only make Back seem broken.
+
+**Switching tabs** hides a panel and never rebuilds it, so typed text stays. Focus stays on the tab link;
+only a change of view moves it to the page heading. If Back hides the panel that had the focus, the focus
+goes to the selected tab. A tab chosen from far down a long list opens at its top.
 
 **Settings:** one column, at most 40 rem wide, four sections: TVs, Who can play streams,
 Password, Account.
@@ -220,7 +249,7 @@ as a listbox, and `Cancel`.
 **Which TV is chosen at first:** the TV of the most recent cast in the status snapshot, if it is
 still saved, otherwise the first saved TV. It keeps following the latest cast (so after a move
 the next cast goes to where you are watching) until the person picks a TV themselves; from then
-on their choice stays until they sign out or that TV is removed. Nothing is written to storage.
+on their choice stays until they sign out or that TV is removed. The chosen TV is not written to storage.
 
 *Why not a `Change device` button beside every Cast button:* every item in a list would then carry
 two buttons, and the one choice they control is the same for all of them. One target control that
@@ -238,10 +267,9 @@ something.
 
 The original path, unchanged in behaviour: a `Stream link` field (`type="url"`, help `A webpage
 or .m3u8 link.`), checked when the field is left or the form sent, and the primary button
-`Cast to <TV>`. The page never clears the field while you are signed in. With a source, on the
-phone the form is behind the `Stream link` switch and its button is the primary there. On the
-laptop the form sits in the left column beside the source's list, and its button is secondary,
-because the source is the main path. Without a source it is the accent button at every width.
+`Cast to <TV>`. The page never clears the field while you are signed in. With a source, the
+form is the `Stream link` tab. Its button is the accent button at every width, because it is the only way
+to cast in that tab.
 
 While a cast is active, cast buttons stay visible but disabled with the reason under them:
 `Wait for the current cast to finish, or stop it.`
@@ -370,7 +398,7 @@ has its own secret link, and only devices on your home network can open it. You 
 streams to your TVs and the devices you list here.` (The home-network part is the relay's
 firewall, configured outside the page; this setting is the inner layer.)
 
-- A two-way switch (the same segmented control as the source switch), legend `Allow`:
+- A two-way switch (a segmented control), legend `Allow`:
   `Any device` or `Only listed`. *Why not a checkbox:* the house has no checkbox style, and the
   two named outcomes say what each choice means without a sentence of help.
 - With `Only listed`: `Always allowed`, the saved TVs by name with their addresses, read-only,
@@ -444,7 +472,8 @@ One view, `#/plugins`, with three parts: the list of plugins, a form to add one 
 
 Signing out (or the session expiring) clears everything the page holds: the stream link (it can
 carry a token), the pairing fields, password fields, any plugin state, timers, and the next sign-in
-starts on Watch.
+starts on Watch. The id of the last Watch tab stays: it is a preference of this browser, not session data.
+A tab's address also stays through sign-in, so a bookmark to a tab works when the session has ended.
 
 A centred card on the plain background: the compact icon and the name, larger than in the header (see Type), `Password` field, `Sign in`. Errors under
 the field: `Wrong password.`, `Too many attempts. Try again in 5 min.`
@@ -475,8 +504,8 @@ CSS custom properties in `app.css`, light by default and dark through `prefers-c
 
 ### Colour
 
-Neutrals do almost all the work; one teal accent marks the primary action, the chosen TV ring
-and focus; status colours only mean status.
+Neutrals do almost all the work; one teal accent marks the primary action, the chosen TV ring,
+the selected tab and focus; status colours only mean status.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
@@ -487,7 +516,7 @@ and focus; status colours only mean status.
 | `--text-2` | `#535b66` | `#a3abb6` | Secondary text |
 | `--line` | `#dde1e6` | `#2a313d` | Dividers (decorative) |
 | `--line-strong` | `#868e99` | `#6c7480` | Input and control borders (3:1) |
-| `--accent` | `#1a7880` | `#53bdc6` | Primary button, focus, chosen ring |
+| `--accent` | `#1a7880` | `#53bdc6` | Primary button, focus, chosen ring, selected tab's bar |
 | `--on-accent` | `#ffffff` | `#04191c` | Text on the primary button |
 | `--success` | `#17793a` | `#4fcf7f` | Playing |
 | `--warning` | `#8f5300` | `#f0b348` | Stale, stream elsewhere, move failed |
@@ -511,7 +540,7 @@ Measured contrast (WCAG ratio, 4.5 needed for text, 3 for control borders):
 | danger on surface | 6.0 | 6.9 |
 | danger on bg | 5.6 | 7.6 |
 | line-strong on surface (borders) | 3.3 | 3.6 |
-| text on accent-soft (current TV in the picker) | 15.5 | 11.4 |
+| text on accent-soft (current TV in the picker, selected tab) | 15.5 | 11.4 |
 | text-2 on accent-soft (its kind line) | 6.0 | 5.7 |
 | accent on accent-soft (its check mark) | 4.5 | 6.0 |
 | line-strong on bg (kind choice borders inside the add panel) | 3.0 | 4.0 |
@@ -556,7 +585,7 @@ easing `cubic-bezier(0.2, 0.8, 0.2, 1)` (quick start, soft landing) for things a
 | New or re-paired TV row highlight fades out | 1.5 s | Which row just changed |
 | Button colour change | 120 ms | Press and hover feedback |
 
-Not animated: switching views, filters changing the list, status text changes, and the device
+Not animated: switching views or tabs, filters changing the list, status text changes, and the device
 picker opening and closing (it is used before most casts; it appears at once). These happen
 often, and motion there would only slow the person down. Under `prefers-reduced-motion: reduce`
 every animation above stops; spinners show a still ring and the countdown is text only.

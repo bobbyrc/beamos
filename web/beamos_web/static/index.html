@@ -106,7 +106,7 @@
       </div>
     </header>
 
-    <main id="watch-view" class="watch" data-mode="link">
+    <main id="watch-view" class="watch">
       <h1 class="visually-hidden">Watch</h1>
       <div class="watch-side">
         <section id="status" class="card status" aria-labelledby="status-title">
@@ -140,14 +140,12 @@
           </button>
         </div>
 
-        <fieldset id="mode-switch" class="mode-switch" hidden>
-          <legend class="visually-hidden">Source</legend>
-          <div class="segmented">
-            <input class="seg-radio" type="radio" id="mode-link" name="mode" value="link" checked>
-            <label for="mode-link">Stream link</label>
-          </div>
-        </fieldset>
+        <nav id="watch-tabs" class="watch-tabs" aria-label="Sources" hidden>
+          <a id="tab-link" class="watch-tab" href="#/watch/link">Stream link</a>
+        </nav>
+      </div>
 
+      <div id="watch-panels" class="watch-panels">
         <form id="link-form" class="card link-form stack" novalidate>
           <h2 class="section-title">Stream link</h2>
           <div class="field">
@@ -160,10 +158,7 @@
           <p id="link-reason" class="help" hidden>Wait for the current cast to finish, or stop it.</p>
           <p id="link-error" class="field-error" hidden></p>
         </form>
-
       </div>
-
-      <div id="source-main" class="watch-main" hidden></div>
     </main>
 
     <main id="settings-view" class="settings" hidden>

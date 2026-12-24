@@ -46,12 +46,17 @@ function serve(plugin) {
   };
 }
 
-// Opens the page at the given width and waits until it has signed in and shows Ready.
-async function open({ plugin = null, width = 1280 } = {}) {
+// Opens the page at the given width and address and waits until it has signed in and shows Ready.
+// init runs in the page before its own scripts; saved is the last tab stored by an earlier visit.
+async function open({ plugin = null, width = 1280, hash = '', init, saved } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 900 } });
   const page = await context.newPage();
+  if (init) await page.addInitScript(init);
+  if (saved !== undefined) {
+    await page.addInitScript(id => { if (!localStorage.length) localStorage.setItem('beamos.watchTab', id); }, saved);
+  }
   await page.route('http://beamos.test/**', serve(plugin));
-  await page.goto('http://beamos.test/');
+  await page.goto('http://beamos.test/' + hash);
   await page.waitForFunction(() => document.getElementById('status-title')?.textContent === 'Ready');
   return { page, context };
 }
@@ -74,13 +79,31 @@ function sourceScript(id, { readyHint, label = id } = {}) {
   } });`;
 }
 
+const TABS = '#watch-tabs a';
+const tab = (page, id) => page.locator(`${TABS}[href="#/watch/${id}"]`);
+const hashOf = page => page.evaluate(() => location.hash);
+const stored = page => page.evaluate(() => localStorage.getItem('beamos.watchTab'));
+const atTab = (page, id) => page.waitForFunction(h => location.hash === h
+  && document.querySelector('#watch-tabs [aria-current="page"]')?.getAttribute('href') === h, '#/watch/' + id);
+
+// Exactly one tab is current and only its panel shows. Every source here came from sourceScript.
+async function assertOnly(page, id) {
+  await atTab(page, id);
+  assert.equal(await page.locator(`${TABS}[aria-current]`).count(), 1);
+  const hrefs = await page.locator(TABS).evaluateAll(links => links.map(a => a.getAttribute('href').slice('#/watch/'.length)));
+  for (const other of hrefs) {
+    const parts = other === 'link' ? ['#link-form'] : [`#${other}-side`, `#${other}-main`];
+    for (const part of parts) assert.equal(await page.locator(part).isVisible(), other === id, `${part} on ${id}`);
+  }
+}
+
 const detail = page => page.locator('#status-detail').textContent();
 
 describe('no source', () => {
   test('shows the link form only, with the paste prompt', () => withPage({}, async page => {
     assert.equal(await detail(page), 'Paste a stream link.');
-    assert.equal(await page.locator('#mode-switch').isVisible(), false);
-    assert.equal(await page.locator('#source-main').isVisible(), false);
+    assert.equal(await page.locator('#watch-tabs').isVisible(), false);
+    assert.equal(await hashOf(page), '#/');
     assert.equal(await page.locator('#link-form').isVisible(), true);
     const box = await page.locator('.watch').boundingBox();
     assert.ok(box.width <= 640, `watch is ${box.width} px wide`);
@@ -89,6 +112,12 @@ describe('no source', () => {
 
   test('link form is visible on a phone', () => withPage({ width: 390 }, async page => {
     assert.equal(await page.locator('#link-form').isVisible(), true);
+  }));
+
+  test('a tab address goes to #/, and the stored tab of a missing plugin is kept', () => withPage({ hash: '#/watch/demo', saved: 'demo' }, async page => {
+    assert.equal(await hashOf(page), '#/');
+    assert.equal(await page.locator('#link-form').isVisible(), true);
+    assert.equal(await stored(page), 'demo');
   }));
 });
 
@@ -99,23 +128,65 @@ describe('one source', () => {
     assert.equal(await detail(page), 'Pick a film or paste a stream link.');
   }));
 
-  test('phone: the source is the default and the link form is hidden until chosen', () => withPage({ plugin, width: 390 }, async page => {
-    assert.equal(await page.locator('#mode-demo').isChecked(), true);
-    assert.equal(await page.locator('#demo-side').isVisible(), true);
-    assert.equal(await page.locator('#demo-main').isVisible(), true);
-    assert.equal(await page.locator('#link-form').isVisible(), false);
-    await page.locator('label[for="mode-link"]').click();
-    assert.equal(await page.locator('#demo-side').isVisible(), false);
-    assert.equal(await page.locator('#demo-main').isVisible(), false);
-    assert.equal(await page.locator('#link-form').isVisible(), true);
+  for (const width of [390, 1280]) {
+    test(`${width}: the source is the default tab, and only the selected tab shows`, () => withPage({ plugin, width }, async page => {
+      assert.deepEqual(await page.locator(TABS).allTextContents(), ['Stream link', 'demo']);
+      await assertOnly(page, 'demo');
+      await tab(page, 'link').click();
+      await assertOnly(page, 'link');
+    }));
+  }
+
+  test('side comes before main, both as wide as the panel, and an empty side leaves no gap', () => withPage({
+    plugin: { script: sourceScript('demo') + `
+      window.BW.registerSource({ id: "bare", label: "Bare", mount: function (side, main) { main.id = "bare-main"; main.textContent = "Main"; } });` },
+  }, async page => {
+    const boxes = await page.evaluate(() => {
+      const box = node => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, width: r.width }; };
+      const side = document.querySelector('.pane-side:has(#demo-side)');
+      const main = document.querySelector('.pane-main:has(#demo-main)');
+      return { side: box(side), main: box(main), panel: box(side.parentNode), same: side.parentNode === main.parentNode };
+    });
+    assert.equal(boxes.same, true);
+    assert.ok(boxes.side.bottom <= boxes.main.top);
+    assert.equal(boxes.side.width, boxes.panel.width);
+    assert.equal(boxes.main.width, boxes.panel.width);
+    await tab(page, 'bare').click();
+    await atTab(page, 'bare');
+    assert.equal(await page.evaluate(() => {
+      const main = document.getElementById('bare-main');
+      return main.getBoundingClientRect().top - main.parentNode.getBoundingClientRect().top;
+    }), 0);
   }));
 
-  test('laptop: the source and the link form all show, and no switch', () => withPage({ plugin, width: 1280 }, async page => {
-    assert.equal(await page.locator('#demo-side').isVisible(), true);
-    assert.equal(await page.locator('#demo-main').isVisible(), true);
-    assert.equal(await page.locator('#link-form').isVisible(), true);
-    assert.equal(await page.locator('#mode-switch').isVisible(), false);
-  }));
+  test('no scroll container around a panel, so a plugin can use position: sticky', async () => {
+    for (const width of [390, 1280]) {
+      await withPage({ plugin, width }, async page => {
+        const bad = await page.evaluate(() => {
+          const found = [];
+          for (let n = document.querySelector('.pane-main'); n; n = n.parentElement) {
+            const style = getComputedStyle(n);
+            if (style.overflowX !== 'visible' || style.overflowY !== 'visible') found.push(n.className || n.tagName);
+          }
+          return found;
+        });
+        assert.deepEqual(bad, [], `${width}`);
+      });
+    }
+  });
+
+  test('Cast is the primary button at every width', async () => {
+    for (const width of [390, 1280]) {
+      await withPage({ plugin, width, hash: '#/watch/link' }, async page => {
+        const colours = await page.evaluate(() => {
+          const probe = document.body.appendChild(document.createElement('button'));
+          probe.className = 'btn btn-primary';
+          return [getComputedStyle(document.getElementById('link-cast')).backgroundColor, getComputedStyle(probe).backgroundColor];
+        });
+        assert.equal(colours[0], colours[1], `${width}`);
+      });
+    }
+  });
 });
 
 describe('readyHint values', () => {
@@ -136,7 +207,182 @@ describe('two or more sources', () => {
     plugin: { script: [sourceScript('one'), sourceScript('two', { readyHint: 'Pick a show' }), sourceScript('three', { readyHint: 'Pick a song' })].join('\n') },
   }, async page => {
     assert.equal(await detail(page), 'Pick a show or paste a stream link.');
-    assert.equal(await page.locator('#mode-one').isChecked(), true);
+    assert.deepEqual(await page.locator(TABS).allTextContents(), ['Stream link', 'one', 'two', 'three']);
+    await assertOnly(page, 'one');
+  }));
+
+  const labels = ['Films from the shared family library', 'Public lectures and long talks', 'Radio', 'Home videos, 1998 to 2026'];
+  const plugin = { script: labels.map((label, i) => sourceScript('s' + i, { label })).join('\n') };
+
+  test('1280: only the selected tab shows, and long labels stay inside the sidebar', () => withPage({ plugin }, async page => {
+    for (const id of ['s3', 'link', 's1']) {
+      await tab(page, id).click();
+      await assertOnly(page, id);
+    }
+    assert.ok(await page.evaluate(() => {
+      const nav = document.getElementById('watch-tabs');
+      return nav.scrollWidth <= nav.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+    }));
+  }));
+
+  for (const width of [320, 390]) {
+    test(`${width}: one row that scrolls inside itself and keeps the selected tab in view`, () => withPage({ plugin, width }, async page => {
+      for (const id of ['s3', 'link', 's1']) {
+        // By address, so that the click's own scrolling does not hide a missing one.
+        await page.evaluate(h => { location.hash = h; }, '#/watch/' + id);
+        await assertOnly(page, id);
+        const seen = await page.evaluate(() => {
+          const nav = document.getElementById('watch-tabs');
+          const links = [...nav.children].map(a => a.getBoundingClientRect());
+          const row = nav.getBoundingClientRect();
+          const now = nav.querySelector('[aria-current]').getBoundingClientRect();
+          return {
+            rows: new Set(links.map(r => r.top)).size, scrolls: nav.scrollWidth > nav.clientWidth,
+            page: document.documentElement.scrollWidth, start: now.left >= row.left - 1 && now.left < row.right,
+            end: now.right <= row.right + 1 || now.width > row.width,
+          };
+        });
+        assert.deepEqual(seen, { rows: 1, scrolls: true, page: width, start: true, end: true }, id);
+      }
+      await page.locator(TABS).last().focus();
+      for (let i = labels.length; i > 0; i--) {
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await page.evaluate(() => document.activeElement.getAttribute('href')), '#/watch/' + ['link', 's0', 's1', 's2'][i - 1]);
+        const [left, right, row] = await page.evaluate(() => {
+          const now = document.activeElement.getBoundingClientRect();
+          return [now.left, now.right, document.getElementById('watch-tabs').getBoundingClientRect()];
+        });
+        assert.ok(left >= row.left - 1 && (right <= row.right + 1 || right - left > row.width), `focused tab ${i - 1} at ${left}-${right}`);
+      }
+    }));
+  }
+});
+
+describe('tab addresses', () => {
+  const plugin = { script: [sourceScript('one'), sourceScript('two')].join('\n') };
+
+  test('address, Back, Forward and reload', () => withPage({ plugin, hash: '#/watch/two' }, async page => {
+    await assertOnly(page, 'two');
+    await tab(page, 'link').click();
+    await assertOnly(page, 'link');
+    await tab(page, 'one').click();
+    await assertOnly(page, 'one');
+    await page.goBack();
+    await assertOnly(page, 'link');
+    await page.goBack();
+    await assertOnly(page, 'two');
+    await page.goForward();
+    await assertOnly(page, 'link');
+    await page.reload();
+    await assertOnly(page, 'link');
+  }));
+
+  test('#/ opens the last tab used, and replaces the address so Back is not trapped', () => withPage({ plugin, saved: 'two' }, async page => {
+    await assertOnly(page, 'two');
+    await page.locator('#nav-settings').click();
+    await page.waitForFunction(() => !document.getElementById('settings-view').hidden);
+    assert.equal(await page.locator('#nav-watch').getAttribute('aria-current'), null);
+    await page.locator('#nav-watch').click();
+    await assertOnly(page, 'two');
+    assert.equal(await page.locator('#nav-watch').getAttribute('href'), '#/');
+    assert.equal(await page.locator('#nav-watch').getAttribute('aria-current'), 'page');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Watch', 'a change of view moves focus');
+    await page.goBack();
+    await page.waitForFunction(() => location.hash === '#/settings');
+    await page.goBack();
+    await assertOnly(page, 'two');
+  }));
+
+  test('opening a tab stores only its id', () => withPage({ plugin }, async page => {
+    await tab(page, 'link').click();
+    await assertOnly(page, 'link');
+    assert.equal(await stored(page), 'link');
+    assert.equal(await page.evaluate(() => localStorage.length), 1);
+  }));
+
+  test('the header link on Watch keeps the tab and adds no history', () => withPage({ plugin, hash: '#/watch/two' }, async page => {
+    const before = await page.evaluate(() => history.length);
+    await page.locator('#nav-watch').click();
+    await assertOnly(page, 'two');
+    assert.equal(await page.evaluate(() => history.length), before);
+  }));
+
+  test('a stored tab that is not registered opens the first source', () => withPage({ plugin, saved: 'gone' }, async page => {
+    await assertOnly(page, 'one');
+  }));
+
+  test('an unknown tab address opens the last tab, else the first source', async () => {
+    await withPage({ plugin, hash: '#/watch/nope', saved: 'link' }, page => assertOnly(page, 'link'));
+    await withPage({ plugin, hash: '#/watch/nope' }, page => assertOnly(page, 'one'));
+  });
+
+  test('blocked storage: the page works, and the tab lasts for the visit', () => withPage({
+    plugin, init: () => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('no', 'SecurityError'); } }),
+  }, async page => {
+    await assertOnly(page, 'one');
+    await tab(page, 'two').click();
+    await assertOnly(page, 'two');
+    await page.locator('#nav-settings').click();
+    await page.waitForFunction(() => !document.getElementById('settings-view').hidden);
+    await page.locator('#nav-watch').click();
+    await assertOnly(page, 'two');
+  }));
+
+  test('signing in keeps a bookmarked tab and drops any other address', async () => {
+    for (const [hash, kept] of [['#/watch/two', '#/watch/two'], ['#/settings', '#/']]) {
+      await withPage({ plugin, hash }, async page => {
+        await page.evaluate(() => window.BW.unauthorized());
+        assert.equal(await hashOf(page), kept);
+      });
+    }
+  });
+});
+
+describe('switching tabs', () => {
+  const plugin = { script: `
+    window.views = [];
+    document.addEventListener("bw:view", function (e) { window.views.push(e.detail); });
+    ${sourceScript('one')}
+    window.BW.registerSource({ id: "two", label: "two", mount: function (side) {
+      var i = document.createElement("input"); i.id = "two-side"; i.type = "text"; side.appendChild(i);
+    } });` };
+
+  test('typed text survives, and bw:view names the tab', () => withPage({ plugin }, async page => {
+    await tab(page, 'link').click();
+    await page.locator('#url').fill('https://example.test/a');
+    await tab(page, 'two').click();
+    await page.locator('#two-side').fill('abc');
+    await tab(page, 'link').click();
+    assert.equal(await page.locator('#url').inputValue(), 'https://example.test/a');
+    await tab(page, 'two').click();
+    assert.equal(await page.locator('#two-side').inputValue(), 'abc');
+    await page.locator('#nav-settings').click();
+    await page.waitForFunction(() => window.views.length === 6);
+    assert.deepEqual(await page.evaluate(() => window.views), [
+      ...['one', 'link', 'two', 'link', 'two'].map(id => ({ view: 'watch', tab: id })), { view: 'settings' }]);
+  }));
+
+  test('focus stays on the tab link, and Back never leaves it in a hidden panel', () => withPage({ plugin, hash: '#/watch/link' }, async page => {
+    const focused = () => page.evaluate(() => document.activeElement.getAttribute('href'));
+    await tab(page, 'two').focus();
+    await page.keyboard.press('Enter');
+    await atTab(page, 'two');
+    assert.equal(await focused(), '#/watch/two');
+    await page.locator('#two-side').focus();
+    await page.goBack();
+    await atTab(page, 'link');
+    assert.equal(await focused(), '#/watch/link');
+  }));
+
+  test('a tab opened from far down a long one starts at its top', () => withPage({
+    plugin: { script: ['one', 'two'].map(id => sourceScript(id) + `
+      document.addEventListener("bw:signedin", function () { document.getElementById("${id}-main").style.height = "4000px"; });`).join('\n') },
+  }, async page => {
+    await page.evaluate(() => scrollTo(0, 3000));
+    await tab(page, 'two').click();
+    await atTab(page, 'two');
+    const top = await page.evaluate(() => document.getElementById('two-side').getBoundingClientRect().top);
+    assert.ok(top > 56 && top < 200, `two starts at ${top}`);
   }));
 });
 
@@ -157,8 +403,8 @@ describe('bad registrations', () => {
     },
   }, async page => {
     assert.equal(await page.evaluate(() => window.errs.length), 5);
-    assert.equal(await page.locator('#mode-throws').count(), 0);
-    assert.equal(await page.locator('#mode-switch input[type=radio]').count(), 2);
+    assert.deepEqual(await page.locator(TABS).evaluateAll(links => links.map(a => a.getAttribute('href'))), ['#/watch/link', '#/watch/dup']);
+    await tab(page, 'link').click();
     await page.locator('#url').fill('https://example.test/a');
     assert.equal(await page.locator('#url').inputValue(), 'https://example.test/a');
   }));
@@ -175,7 +421,7 @@ describe('timing', () => {
     },
   }, async page => {
     await page.waitForFunction(() => window.gotSignedin === true, null, { timeout: 2000 });
-    assert.equal(await page.locator('#mode-slow').isChecked(), true);
+    await assertOnly(page, 'slow');
   }));
 });
 

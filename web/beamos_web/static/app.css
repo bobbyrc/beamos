@@ -529,8 +529,59 @@ input.pin-input {
   min-width: 0;
 }
 
-.watch-main {
+.watch-panels {
   min-width: 0;
+}
+
+/* Never a scroll container: a plugin may use position: sticky against the page. */
+.watch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.watch-panel > :empty {
+  display: none;
+}
+
+/* Watch tabs: one row that scrolls inside itself; a list in the sidebar from 1024 px */
+
+.watch-tabs {
+  position: relative; /* the tabs' offsetLeft is measured from here */
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--line);
+}
+
+.watch-tab {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: var(--control);
+  padding: var(--s2) var(--s3);
+  border-bottom: 3px solid transparent;
+  border-radius: var(--r-control) var(--r-control) 0 0;
+  color: var(--text-2);
+  font: 600 var(--t-body) var(--font);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.watch-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.watch-tab[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* Inside, because the scrolling row would cut off an outline around the tab. */
+.watch-tab:focus-visible {
+  outline-offset: -2px;
 }
 
 .settings {
@@ -547,7 +598,7 @@ input.pin-input {
   margin-bottom: var(--s4);
 }
 
-/* Segmented control (mode switch, TV picker) */
+/* Segmented control */
 
 .segmented {
   position: relative;
@@ -783,15 +834,6 @@ input.pin-input {
   border: 0;
 }
 
-@media (max-width: 1023.98px) {
-  .watch:not([data-mode="link"]) .link-form,
-  .watch[data-mode="link"] .watch-main,
-  .pane-side:not(.is-active),
-  .pane-main:not(.is-active) {
-    display: none;
-  }
-}
-
 @media (min-width: 1024px) {
   .watch.has-sources {
     grid-template-columns: 22rem minmax(0, 1fr);
@@ -806,24 +848,29 @@ input.pin-input {
     overflow: auto;
   }
 
-  /* shortcut: every source shows at once in the right column; show the switch here too when a second source exists */
-  .mode-switch {
-    display: none;
+  /* Inside, because the sidebar scrolls and would cut off an outline around the button. */
+  .has-sources .tv-target-button:focus-visible {
+    outline-offset: -2px;
   }
 
-  .has-sources #link-cast {
-    min-height: var(--control);
-    background: var(--surface);
-    color: var(--text);
-    border-color: var(--line-strong);
+  .watch-tabs {
+    flex: none;
+    flex-direction: column;
+    gap: var(--s1);
+    overflow: visible;
+    border-bottom: 0;
   }
 
-  .has-sources #link-cast:hover:not(:disabled) {
-    background: var(--hover);
+  .watch-tab {
+    border-bottom: 0;
+    border-left: 3px solid transparent;
+    border-radius: var(--r-control);
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
-  .watch-main {
-    min-width: 0;
+  .link-form {
+    max-width: 40rem;
   }
 }
 
