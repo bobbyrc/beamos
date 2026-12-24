@@ -1370,6 +1370,29 @@ class CastTests(IsolatedAsyncioTestCase):
         m.release_tv(m.stream_id)
         await m.close()
         self.assertEqual(tv.ended, ["living-room"])
+        m.release_tv(m.stream_id)  # a second end of the same stream: nothing more is sent
+        await m.close()
+        self.assertEqual(tv.ended, ["living-room"])
+
+    async def test_each_pause_of_a_cast_ends_playback_on_the_tv(self):
+        tv = FakeTv([TvState.IDLE])
+        m, cid = await self.api_cast(tv)
+        for ends in (1, 2):
+            await m.pause(cid, self.OWNER)
+            await self._until(lambda: len(tv.ended) == ends)
+            m.resume(cid, self.OWNER)
+            self.assertEqual((await settle(m))["phase"], "playing")
+
+    async def test_a_failed_end_can_be_tried_again(self):
+        tv = FakeTv([TvState.IDLE])
+        m = await self.playing(tv)
+        tv.unreachable = True
+        m.release_tv(m.stream_id)
+        await m.close()
+        tv.unreachable = False
+        m.release_tv(m.stream_id)
+        await m.close()
+        self.assertEqual(tv.ended, ["living-room"])
 
     async def test_end_failure_does_not_break_pause(self):
         tv = FakeTv([TvState.IDLE])
@@ -2394,7 +2417,10 @@ class CastTests(IsolatedAsyncioTestCase):
         m = await self.launched_early(tv)
         await m.cancel()  # its caller stops the stream
         self.assertEqual(m.snapshot()["phase"], "cancelled")
-        await self._until(lambda: tv.ended == ["living-room"])
+        m.release_tv(m.stream_id)  # as the page's Stop does next
+        await self._until(lambda: tv.ended)
+        await m.close()
+        self.assertEqual(tv.ended, ["living-room"])
 
     async def test_a_viewer_who_closes_the_player_ends_the_start(self):
         tv = FakeTv([TvState.IDLE])

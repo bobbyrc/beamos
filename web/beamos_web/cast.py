@@ -116,7 +116,7 @@ def _blank(phase: str) -> dict[str, Any]:
             "pausedAt": None, "resume": False, "stopped": False, "moveError": None, "moveTarget": None,
             "playlist": None, "heal_since": None, "heal_delay": None, "healed_at": None, "heal_starts": [], "reading": None,
             "finding": None, "found": None, "found_at": None, "leftOpen": None, "began": None, "times": {},
-            "launched": False, "screen": None}
+            "launched": False, "screen": None, "closed": None}
 
 
 def _now() -> str:
@@ -646,10 +646,12 @@ class CastManager:
             self._end(st)
 
     def _end_on_tv(self, st: dict) -> None:
-        """Ends playback on the TV of this cast without making the reply wait for it."""
+        """Ends playback on the TV of this cast without making the reply wait for it. Once for each stream: a stop and the
+        monitor can both see its end, and a second Home could close what the viewer opened since."""
         tv = self._tvs.get(st["tv"]["id"]) if st["tv"] is not None else None
-        if tv is None:
+        if tv is None or st["closed"] == (tv.id, st["streamId"]):
             return
+        st["closed"] = (tv.id, st["streamId"])
         self._spawn(self._end_quietly(tv, st))
 
     def _spawn(self, coro: Awaitable[None]) -> None:
@@ -663,6 +665,7 @@ class CastManager:
             left = await asyncio.wait_for(self._tv.end(tv), self._tv_timeout)
         except Exception:
             log.warning("cast tv=%s end_failed", tv.id)
+            st["closed"] = None  # a later stop may try again
             return
         if left is None or st["phase"] == "paused":  # nothing ended here, or paused: an earlier answer stands
             return

@@ -908,7 +908,7 @@ Resume (`resume`) runs the same job steps, except that it never wakes a TV, so t
 its launch too. A resume of a Chromecast starts the player again.
 
 Ending playback: after a pause, a stop of a playing cast, or a browser stop of its stream, the cast
-calls `end` on its TV in the background (`_end_on_tv`). The reply does not wait for it, failures are
+calls `end` on its TV in the background (`_end_on_tv`), once for each stream unless it failed. The reply does not wait for it, failures are
 logged as `end_failed` only, and `close()` awaits these calls. A pause on a Chromecast therefore closes
 its player, and on a Fire TV sends Home, which closes the page; resume starts it again. When a stream ends on its own (the relay stream ended or was replaced, or a
 paused cast expired), the same `end` call runs on its TV, best effort. When `end` returns True (a Roku left on its AirPlay screen), the cast sets `leftOpen` to the TV's name in the background (a None answer, nothing ended on a Roku, leaves `leftOpen` as it was); the page then shows the sentence "<TV> stays on its AirPlay screen until you press Home on its remote." It is not set after a move or a pause.
