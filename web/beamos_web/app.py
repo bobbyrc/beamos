@@ -23,7 +23,11 @@ from beamos_web.cast import ACTIVE, MESSAGES, STREAM_ERRORS, CastBusy, CastConfl
 from beamos_web.config import MAX_NETWORKS, Config, ConfigError, TvConfig, network_of, parse_networks
 from beamos_web.discovery import Prober
 from beamos_web.finder import Finder, NoNetworks
-from beamos_web.plugins import add_tags, file_in, load_plugins, register_routes
+from beamos_web.github_login import GitHubLogin
+from beamos_web.plugin_admin import CASTING, CHECK_TTL, PluginAdmin
+from beamos_web.plugin_fetch import GitHub, PluginRefused
+from beamos_web.plugin_store import PluginStore
+from beamos_web.plugins import LivePlugins, file_in, load_plugins
 from beamos_web.relay import RelayClient, RelayError
 from beamos_web.settings import MAX_TVS, Pairings, SettingsError, derive_id, public_tvs
 from beamos_web.state import SavedState, StateUnavailable
@@ -85,7 +89,9 @@ PAIRINGS = web.AppKey("pairings", Pairings)
 FINDER = web.AppKey("finder", Finder)
 PAIRING_TTL = web.AppKey("pairing_ttl", float)
 TV = web.AppKey("tv", object)
-PLUGIN_STATIC = web.AppKey("plugin_static", dict)
+PLUGINS = web.AppKey("plugins", LivePlugins)
+PLUGIN_ADMIN = web.AppKey("plugin_admin", PluginAdmin)
+GITHUB_LOGIN = web.AppKey("github_login", GitHubLogin)
 
 
 class _Refused(Exception):
@@ -208,13 +214,6 @@ class RelayStatus:
 
     def invalidate(self) -> None:
         self._value = None
-
-
-def _asset(data: bytes, content_type: str) -> Callable[[web.Request], Any]:
-    async def handler(request: web.Request) -> web.Response:
-        return web.Response(body=data, content_type=content_type, charset="utf-8")
-
-    return handler
 
 
 def _raw_asset(data: bytes, content_type: str) -> Callable[[web.Request], Any]:
@@ -449,6 +448,21 @@ async def _clients_applied(app: web.Application) -> bool:
     return set(current) == set(desired)
 
 
+async def _require_password(request: web.Request, given: str, action: str) -> None:
+    """Checks the password for a sensitive change. The caller holds LOGIN_LOCK; a failure raises _Refused."""
+    limiter = request.app[LIMITER]
+    retry = limiter.retry_after()
+    if retry > 0:
+        raise _Refused(err(429, "rate_limited", "Too many attempts. Try again later.",
+                           headers={"Retry-After": str(retry)}))
+    if not await asyncio.get_running_loop().run_in_executor(
+            None, verify_password, given, request.app[STATE].password_hash):
+        limiter.record_failure()
+        log.info("%s failed", action)
+        raise _Refused(err(401, "bad_password", "Wrong password."))
+    limiter.reset()
+
+
 async def password(request: web.Request) -> web.Response:
     session = require_session(request)
     check_origin(request)
@@ -462,21 +476,10 @@ async def password(request: web.Request) -> web.Response:
         raise _Refused(err(400, "weak_password", _SETTINGS_MESSAGES["weak_password"]))
 
     state = request.app[STATE]
-    limiter = request.app[LIMITER]
-    loop = asyncio.get_running_loop()
     # Held from the limit check to the recorded outcome, as in login.
     async with request.app[LOGIN_LOCK]:
-        retry = limiter.retry_after()
-        if retry > 0:
-            return err(
-                429, "rate_limited", "Too many attempts. Try again later.", headers={"Retry-After": str(retry)}
-            )
-        if not await loop.run_in_executor(None, verify_password, current, state.password_hash):
-            limiter.record_failure()
-            log.info("password change failed")
-            return err(401, "bad_password", "Wrong password.")
-        limiter.reset()
-        hashed = await loop.run_in_executor(None, hash_password, new)
+        await _require_password(request, current, "password change")
+        hashed = await asyncio.get_running_loop().run_in_executor(None, hash_password, new)
         try:
             state.save_password_hash(hashed)
         except OSError:
@@ -780,11 +783,115 @@ async def device_file(request: web.Request) -> web.Response:
     return _file_response(STATIC / "devices", request.match_info["name"])
 
 
+async def index(request: web.Request) -> web.Response:
+    return web.Response(body=request.app[PLUGINS].page, content_type="text/html", charset="utf-8")
+
+
 async def plugin_file(request: web.Request) -> web.Response:
-    directory = request.app[PLUGIN_STATIC].get(request.match_info["plugin"])
+    directory = request.app[PLUGINS].static.get(request.match_info["plugin"])
     if directory is None:
         raise web.HTTPNotFound()
     return _file_response(directory, request.match_info["name"])
+
+
+@web.middleware
+async def plugin_routes(request: web.Request, handler: Callable[..., Any]) -> web.StreamResponse:
+    if request.match_info.http_exception is None:
+        return await handler(request)  # core's routes always win
+    match = await request.app[PLUGINS].resolve(request)
+    failure = match.http_exception
+    if failure is None:
+        request.match_info.update(match)
+        return await match.handler(request)
+    if failure.status == 405 and request.match_info.http_exception.status == 404:
+        raise failure
+    return await handler(request)
+
+
+def _plugin_route(handler: Callable[[web.Request], Any]) -> Callable[[web.Request], Any]:
+    """Sends a plugin change's refusal as the browser error shape."""
+
+    async def wrapped(request: web.Request) -> web.Response:
+        try:
+            return await handler(request)
+        except PluginRefused as refused:
+            return err(refused.status, refused.code, refused.message)
+
+    return wrapped
+
+
+def _plugin_body_check(request: web.Request) -> None:
+    session = require_session(request)
+    check_origin(request)
+    check_csrf(request, session)
+
+
+async def _casting(request: web.Request) -> bool:
+    request.app[RELAY_STATUS].invalidate()
+    relay = await _fresh_relay(request)
+    phase = request.app[CAST].snapshot()["phase"]
+    return phase in ACTIVE or phase == "playing" or relay["state"] not in (None, "idle", "failed")
+
+
+async def plugins_get(request: web.Request) -> web.Response:
+    require_session(request)
+    return web.json_response(await request.app[PLUGIN_ADMIN].view())
+
+
+@_plugin_route
+async def plugins_check(request: web.Request) -> web.Response:
+    _plugin_body_check(request)
+    body = await read_json(request)
+    return web.json_response(await request.app[PLUGIN_ADMIN].check(body.get("repo")))
+
+
+@_plugin_route
+async def plugins_check_update(request: web.Request) -> web.Response:
+    _plugin_body_check(request)
+    await read_json(request)
+    return web.json_response(await request.app[PLUGIN_ADMIN].check_update(request.match_info["name"]))
+
+
+@_plugin_route
+async def plugins_install(request: web.Request) -> web.Response:
+    _plugin_body_check(request)
+    body = await read_json(request)
+    check_id, password_given = body.get("checkId"), body.get("password")
+    if not isinstance(check_id, str) or not isinstance(password_given, str) or len(password_given) > 1024:
+        raise _Refused(err(400, "bad_request", "Send a checkId and a password of at most 1024 characters."))
+    async with request.app[LOGIN_LOCK]:
+        await _require_password(request, password_given, "plugin install")
+    if await _casting(request):
+        return err(409, "casting", CASTING)
+    return web.json_response(await request.app[PLUGIN_ADMIN].install(check_id))
+
+
+@_plugin_route
+async def plugins_remove(request: web.Request) -> web.Response:
+    _plugin_body_check(request)
+    name = request.match_info["name"]
+    if await _casting(request):
+        return err(409, "casting", CASTING)
+    return web.json_response(await request.app[PLUGIN_ADMIN].remove(name))
+
+
+@_plugin_route
+async def github_start(request: web.Request) -> web.Response:
+    _plugin_body_check(request)
+    await read_json(request)
+    return web.json_response(await request.app[GITHUB_LOGIN].start())
+
+
+async def github_status(request: web.Request) -> web.Response:
+    require_session(request)
+    return web.json_response(request.app[GITHUB_LOGIN].status())
+
+
+@_plugin_route
+async def github_sign_out(request: web.Request) -> web.Response:
+    _plugin_body_check(request)
+    await request.app[GITHUB_LOGIN].sign_out()
+    return web.Response(status=204)
 
 
 def _relay_failed(failure: RelayError) -> web.Response:
@@ -927,20 +1034,23 @@ def create_app(
     health: dict[str, float] | None = None,
     prober: Prober | None = None,
     plugins_dir: Path | None = None,
+    github: GitHub | None = None,
+    github_login_web: str = "https://github.com",
+    check_ttl: float = CHECK_TTL,
+    plugin_store: Path | None = None,
 ) -> web.Application:
     state = SavedState(config.state_dir, config.password_hash, config.tvs)  # ConfigError propagates to serve()
-    app = web.Application(client_max_size=16 * 1024, middlewares=[security_headers])
+    app = web.Application(client_max_size=16 * 1024, middlewares=[security_headers, plugin_routes])
     app[CONFIG] = config
     app[STATE] = state
     app[PAIRING_TTL] = pairing_ttl
     app[TV] = tv
     app[LOGIN_LOCK] = asyncio.Lock()
     app[CLIENTS_LOCK] = asyncio.Lock()
-    plugins = load_plugins(
-        plugins_dir, error=err, read_json=read_json, relay_failed=_relay_failed,
-        relay=lambda method, path, **kwargs: app[RELAY].request(method, path, **kwargs),
-    )
-    app[PLUGIN_STATIC] = {api.name: api.static for api in plugins}
+    def relay_call(method: str, path: str, **kwargs: Any) -> Any:
+        return app[RELAY].request(method, path, **kwargs)
+
+    builtin = load_plugins(plugins_dir, error=err, read_json=read_json, relay_failed=_relay_failed, relay=relay_call)
     owns_session = relay_session is None
     if prober is None:
         prober = Prober(dial=lambda host, port: None)  # nothing is dialled unless a test or the server gives one
@@ -977,8 +1087,11 @@ def create_app(
         app[RELAY_STATUS] = RelayStatus(relay, clock)
         app[STORE] = SessionStore(clock=clock)
         app[LIMITER] = LoginLimiter(clock=clock)
+        await app[PLUGIN_ADMIN].start()
 
     async def on_cleanup(app: web.Application) -> None:
+        await app[PLUGIN_ADMIN].close()
+        await app[GITHUB_LOGIN].close()
         await app[PAIRINGS].close()
         await app[FINDER].close()
         await app[CAST].close()
@@ -992,14 +1105,22 @@ def create_app(
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
 
-    index = add_tags((STATIC / "index.html").read_text(encoding="utf-8"), plugins).encode("utf-8")
-    app.router.add_get("/", _asset(index, "text/html"))
+    app.router.add_get("/", index)
     app.router.add_get("/favicon.ico", _raw_asset((STATIC / "favicon.ico").read_bytes(), "image/x-icon"))
     app.router.add_get("/static/manifest.webmanifest",
                        _raw_asset((STATIC / "manifest.webmanifest").read_bytes(), "application/manifest+json"))
     app.router.add_get("/static/{name}", static_file)
     app.router.add_get("/static/devices/{name}", device_file)
     app.router.add_get("/plugins/{plugin}/{name}", plugin_file)
+    # Before the {name} routes below, so "github" is never read as a plugin name.
+    app.router.add_get("/api/plugins", plugins_get)
+    app.router.add_post("/api/plugins/check", plugins_check)
+    app.router.add_post("/api/plugins/install", plugins_install)
+    app.router.add_post("/api/plugins/github", github_start)
+    app.router.add_get("/api/plugins/github", github_status)
+    app.router.add_delete("/api/plugins/github", github_sign_out)
+    app.router.add_post("/api/plugins/{name}/check", plugins_check_update)
+    app.router.add_delete("/api/plugins/{name}", plugins_remove)
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/api/session", session_info)
     app.router.add_post("/api/login", login)
@@ -1027,5 +1148,21 @@ def create_app(
     app.router.add_delete("/api/v1/casts/{castId}", api_stop)
     app.router.add_post("/api/v1/casts/{castId}/pause", api_pause)
     app.router.add_post("/api/v1/casts/{castId}/resume", api_resume)
-    register_routes(app.router, plugins, _guarded)
+    # Plugin routes live in their own router, replaced whole on each change; core's routes are the clash check.
+    app[PLUGINS] = LivePlugins(app.router, _guarded, (STATIC / "index.html").read_text(encoding="utf-8"), builtin)
+    store = None
+    if plugin_store is not None:
+        try:
+            store = PluginStore(plugin_store)
+        except OSError:
+            log.warning("plugin store unavailable")
+    github = github or GitHub()
+    sign_in = GitHubLogin(config.github_client_id, config.github_app_slug, state, github, web=github_login_web)
+    app[GITHUB_LOGIN] = sign_in
+    app[PLUGIN_ADMIN] = PluginAdmin(
+        store=store, live=app[PLUGINS], builtin_dir=plugins_dir, helpers=dict(
+            error=err, read_json=read_json, relay_failed=_relay_failed, relay=relay_call),
+        relay=lambda: app[RELAY], github=github, login=sign_in,
+        secrets=(config.token, state.password_hash), check_ttl=check_ttl,
+    )
     return app

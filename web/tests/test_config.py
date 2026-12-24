@@ -331,6 +331,24 @@ class StateDirConfigTests(ConfigTestCase):
         self.assertIn("BEAMOS_WEB_STATE_DIR", str(ctx.exception))
 
 
+class GitHubConfigTests(ConfigTestCase):
+    def test_unset_means_sign_in_is_not_offered(self):
+        config = load_config(self.env())
+        self.assertEqual((config.github_client_id, config.github_app_slug), ("", ""))
+
+    def test_values_are_kept(self):
+        config = load_config(self.env(BEAMOS_GITHUB_CLIENT_ID="Iv1.abc-123", BEAMOS_GITHUB_APP_SLUG="beamos-app"))
+        self.assertEqual((config.github_client_id, config.github_app_slug), ("Iv1.abc-123", "beamos-app"))
+
+    def test_bad_characters_are_refused_by_name(self):
+        for name, value in (("BEAMOS_GITHUB_CLIENT_ID", "Iv 1"), ("BEAMOS_GITHUB_CLIENT_ID", "x" * 101),
+                            ("BEAMOS_GITHUB_APP_SLUG", "Beamos"), ("BEAMOS_GITHUB_APP_SLUG", "-app")):
+            with self.subTest(name=name, value=value):
+                with self.assertRaises(ConfigError) as ctx:
+                    load_config(self.env(**{name: value}))
+                self.assertEqual(str(ctx.exception), f"{name} has characters that aren't allowed")
+
+
 class TvsToJsonTests(ConfigTestCase):
     def test_round_trip_without_companion_port(self):
         tvs = (TvConfig("living-room", "Living Room", "192.0.2.10", "id-lr", "cred-lr"),)

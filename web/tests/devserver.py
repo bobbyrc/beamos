@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import importlib.util
 import json
 import logging
@@ -22,8 +23,11 @@ from beamos_web import auth
 from beamos_web.app import FINDER, create_app
 from beamos_web.config import Config, TvConfig
 from beamos_web.discovery import Prober
+from beamos_web.plugin_fetch import GitHub
 from beamos_web.tv import TvState, TvUnreachable, TvWakeRefused
 from tests.fake_devices import FakeHome
+from tests.fake_github import FakeGitHub, hello_files, make_archive
+from tests.fake_login import FakeLogin
 from tests.fakes import TOKEN, FakeTv, SyntheticRelay, unused_origin
 
 PASSWORD = "beamos-dev-password"
@@ -38,12 +42,14 @@ TVS = (
 ROKU_NO_AIRPLAY = TvConfig("basement", "Basement", "192.0.2.14", "", "", kind="roku")
 # The fake TV answers as a Chromecast only at this address, so adding one from the page needs this host.
 CAST_NAMES = {"192.0.2.40": "Kitchen Chromecast"}
+PLUGIN_SCENARIOS = ("plugins", "plugins_off")
 SCENARIOS = (
     "success", "slow", "failed", "stale_failed", "tv_busy", "tv_unknown", "tv_unreachable", "asleep", "relay_offline",
     "elsewhere", "move_fails", "pair_unreachable", "clients_unapplied", "drops",
     "fire_timeout", "fire_refused", "fire_once", "fire_waiting", "fire_needs_pairing", "roku_asleep",
     "roku_needs_pairing", "roku_stop",
     "find", "find_none", "find_first", "find_slow", "find_partial", "find_moved", "find_lost",
+    *PLUGIN_SCENARIOS,
 )
 # The find scenarios: saved TVs on 192.168.1.x (find_first keeps the 192.0.2.x list, so no network is known).
 FIND_TVS = (
@@ -54,6 +60,25 @@ FIND_TVS = (
     TvConfig("basement", "Basement", "192.168.1.14", "", "", kind="roku", airplay_credentials="ap-ba"),
 )
 GUEST_ROOM = "Guest Room Chromecast Upstairs by Window"  # 40 characters
+# The plugins scenarios: octo/hello (public) changes version when the state dir's `head` file says so.
+HELLO_HEADS = {"a": "a" * 40, "b": "b" * 40, "broken-relay": "c" * 40, "broken-web": "d" * 40}
+HELLO_FILES = {
+    "a": hello_files("one"),
+    "b": hello_files("two"),
+    "broken-relay": {**hello_files("broken-relay"), "relay.cjs": "// THROW\n"},
+    "broken-web": {**hello_files("broken-web"),
+                   "web/plugin.py": "API_VERSION = 1\n\n\ndef setup(api):\n    raise RuntimeError(\"hello can't start\")\n"},
+}
+QUIET_COMMIT = "e" * 40  # a private repository, readable only with the fake access token
+ACCESS_TOKEN = "ghu_fake_access_1"
+QUIET_FILES = {
+    "beamos-plugin.json": json.dumps({"name": "quiet", "title": "Quiet", "description": "Says nothing.",
+                                      "apiVersion": 1}),
+    "relay.cjs": "module.exports = { apiVersion: 1, create() { return {}; } };\n",
+    "web/plugin.py": ("from aiohttp import web\n\nAPI_VERSION = 1\n\n\ndef setup(api):\n"
+                      "    async def quiet(request):\n        return web.json_response({\"quiet\": True})\n\n"
+                      "    api.add_route(\"GET\", \"/api/quiet\", quiet)\n"),
+}
 FIND_CAST_NAMES = {"192.168.1.21": GUEST_ROOM, "192.168.1.23": "Hall Chromecast"}
 LIVING_ROOM_HOST = "192.168.1.10"
 LIVING_ROOM_ID = "aa:bb:cc:00:00:01"  # lower-case, as discovery reads ids
@@ -162,6 +187,14 @@ def dev_hooks(directory: Path | None) -> list:
     return hooks
 
 
+async def _follow_head(github: FakeGitHub, head: Path) -> None:
+    while True:
+        word = head.read_text(encoding="utf-8").strip() if head.is_file() else ""
+        if word in HELLO_HEADS:
+            github.commits[("octo/hello", "HEAD")] = HELLO_HEADS[word]
+        await asyncio.sleep(0.5)
+
+
 async def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="tests.devserver")
     parser.add_argument("--port", type=int, default=18764)
@@ -174,6 +207,25 @@ async def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
     relay = type("DevRelay", (*(hook.RelayMixin for hook in hooks), SyntheticRelay), {})()
+    store_root = Path(tempfile.mkdtemp(prefix="beamos-dev-plugins-")) if args.scenario in PLUGIN_SCENARIOS else None
+    if args.scenario == "plugins_off":
+        store_root = None  # the store is the thing this scenario leaves out
+    relay.plugin_store = store_root
+    github = login = None
+    if args.scenario == "plugins":
+        github = FakeGitHub()
+        await github.start()
+        github.commits[("octo/hello", "HEAD")] = HELLO_HEADS["a"]
+        for word, commit in HELLO_HEADS.items():
+            github.archives[commit] = make_archive(HELLO_FILES[word])
+        github.private["octo/secret-hello"] = ACCESS_TOKEN
+        github.users[ACCESS_TOKEN] = "octo-tester"
+        github.commits[("octo/secret-hello", "HEAD")] = QUIET_COMMIT
+        github.archives[QUIET_COMMIT] = make_archive(QUIET_FILES)
+        login = FakeLogin()
+        login.device["interval"] = 1
+        login.answers = [{"error": "authorization_pending"}] * 3 + [{"access_token": ACCESS_TOKEN}]
+        await login.start()
     tv = FakeTv([TvState.IDLE], cast_names=CAST_NAMES)
     api_url = None
     if args.scenario == "success":
@@ -285,7 +337,18 @@ async def main(argv: list[str]) -> int:
         state_dir=state_dir,
     )
     prober = None if home is None else Prober(dial=home.dial, serial=home.serial)
-    app = create_app(config, tv, ready_timeout=90, poll_interval=1, prober=prober, plugins_dir=args.plugins)
+    if github is not None:
+        config = dataclasses.replace(config, github_client_id="Iv-test", github_app_slug="beamos-test")
+    app = create_app(
+        config, tv, ready_timeout=90, poll_interval=1, prober=prober, plugins_dir=args.plugins,
+        github=None if github is None else GitHub(api=github.api, download=github.download),
+        github_login_web=login.web if login is not None else "https://github.com",
+        plugin_store=store_root,
+    )
+    head = None
+    if github is not None:
+        Path(state_dir, "head").write_text("a", encoding="utf-8")
+        head = asyncio.create_task(_follow_head(github, Path(state_dir, "head")))
     app_runner = web.AppRunner(app, access_log=None)
     try:
         await app_runner.setup()
@@ -305,11 +368,24 @@ async def main(argv: list[str]) -> int:
             print("search networks: 192.168.1.0/24 (find_first: enter it first); add a Chromecast: "
                   "192.168.1.21 or 192.168.1.23 answers")
         print("add a Fire TV: any address answers; approval follows the scenario (Den is saved)")
+        if store_root is not None:
+            print(f"plugin store: {store_root}")
+        if github is not None:
+            print(f"plugins: octo/hello HEAD follows {Path(state_dir, 'head')} (a, b, broken-relay, broken-web); "
+                  "octo/secret-hello is private: sign-in code ABCD-1234")
         sys.stdout.flush()
         await asyncio.Event().wait()
     finally:
         if moved is not None:
             moved.cancel()
+        if head is not None:
+            head.cancel()
+        if login is not None:
+            await login.stop()
+        if github is not None:
+            await github.stop()
+        if store_root is not None:
+            shutil.rmtree(store_root, ignore_errors=True)
         await app_runner.cleanup()
         await runner.cleanup()
         if home is not None:

@@ -19,6 +19,7 @@
   <script src="/static/devices/chromecast.js" defer></script>
   <script src="/static/devices/firetv.js" defer></script>
   <script src="/static/settings.js" defer></script>
+  <script src="/static/plugins.js" defer></script>
 </head>
 <body>
   <svg class="sprite" aria-hidden="true" focusable="false">
@@ -99,6 +100,7 @@
         <span class="app-name"><img class="app-icon" src="/static/beamos-icon-top.svg" alt="" width="36" height="36"><span class="wordmark">Beamos</span></span>
         <nav class="app-nav" aria-label="Views">
           <a id="nav-watch" class="nav-link" href="#/">Watch</a>
+          <a id="nav-plugins" class="nav-link" href="#/plugins">Plugins</a>
           <a id="nav-settings" class="nav-link" href="#/settings">Settings</a>
         </nav>
       </div>
@@ -425,6 +427,99 @@
       <section class="card settings-section" aria-labelledby="account-title">
         <h2 id="account-title" class="section-title">Account</h2>
         <button id="sign-out" class="btn btn-secondary" type="button">Sign out</button>
+      </section>
+    </main>
+
+    <main id="plugins-view" class="settings" hidden>
+      <h1 class="page-title">Plugins</h1>
+      <p id="plugins-result" class="result" role="status" aria-live="polite"></p>
+      <p id="plugins-off" class="note note-warning" hidden>Installing plugins isn't set up on this server. Set BEAMOS_PLUGIN_STORE for the streaming service and for this page's server, then restart both.</p>
+
+      <section class="card settings-section" aria-labelledby="plugins-installed-title">
+        <h2 id="plugins-installed-title" class="section-title">Installed</h2>
+        <ul id="plugin-list" class="tv-list"></ul>
+        <p id="plugins-empty" class="help" hidden>No plugins yet. A plugin adds a new place to get streams from.</p>
+        <p id="plugins-loading" class="help" hidden>Loading…</p>
+        <div id="plugins-load-failed" class="stack" hidden>
+          <p id="plugins-load-error" class="field-error"></p>
+          <div class="button-row"><button id="plugins-retry" class="btn btn-secondary" type="button">Try again</button></div>
+        </div>
+      </section>
+
+      <section id="plugin-add" class="card settings-section" aria-labelledby="plugin-add-title">
+        <h2 id="plugin-add-title" class="section-title" tabindex="-1">Add a plugin</h2>
+        <form id="plugin-form" class="stack" novalidate>
+          <div class="field">
+            <label class="field-label" for="plugin-link">GitHub link</label>
+            <input id="plugin-link" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://github.com/owner/repository" aria-describedby="plugin-link-help plugin-link-error">
+            <p id="plugin-link-help" class="help">The plugin's page on GitHub. Add /tree/ and a name for a branch or tag.</p>
+            <p id="plugin-link-error" class="field-error" hidden></p>
+          </div>
+          <div class="button-row"><button id="plugin-check" class="btn btn-primary" type="submit"><span>Check link</span><span class="spinner" aria-hidden="true" hidden></span></button></div>
+          <p id="plugin-progress" class="help" role="status" aria-live="polite" hidden></p>
+          <p id="plugin-form-error" class="field-error" hidden></p>
+          <div id="plugin-access" class="button-row" hidden>
+            <button id="plugin-access-sign-in" class="btn btn-secondary" type="button" hidden><span>Sign in to GitHub</span><span class="spinner" aria-hidden="true" hidden></span></button>
+            <a id="plugin-access-repos" class="btn btn-secondary" target="_blank" rel="noopener noreferrer" hidden>Choose repositories</a>
+          </div>
+        </form>
+
+        <form id="plugin-review" class="stack" novalidate hidden>
+          <p id="plugin-description" class="help" hidden></p>
+          <dl class="facts">
+            <dt>Repository</dt>
+            <dd id="plugin-review-repo"></dd>
+            <dt>Commit</dt>
+            <dd id="plugin-review-commit" class="num"></dd>
+            <div id="plugin-replaces" hidden>
+              <dt>Replaces</dt>
+              <dd id="plugin-replaces-commit" class="num"></dd>
+            </div>
+          </dl>
+          <p class="note note-warning">A plugin is code with full access to Beamos, including your saved TVs. Install only code you trust.</p>
+          <p id="plugin-other-repo" class="note note-warning" hidden></p>
+          <input type="text" class="visually-hidden" autocomplete="username" value="beamos" tabindex="-1" aria-hidden="true">
+          <div class="field">
+            <label class="field-label" for="plugin-password">Beamos password</label>
+            <input id="plugin-password" type="password" autocomplete="current-password" aria-describedby="plugin-password-error">
+            <p id="plugin-password-error" class="field-error" hidden></p>
+          </div>
+          <div class="button-row">
+            <button id="plugin-install" class="btn btn-primary" type="submit"><span>Install</span><span class="spinner" aria-hidden="true" hidden></span></button>
+            <button id="plugin-cancel" class="btn btn-quiet" type="button">Cancel</button>
+          </div>
+          <p id="plugin-install-progress" class="help" role="status" aria-live="polite" hidden>Installing. Keep this page open.</p>
+          <p id="plugin-review-error" class="field-error" hidden></p>
+        </form>
+      </section>
+
+      <section id="github-card" class="card settings-section" aria-labelledby="github-title" hidden>
+        <h2 id="github-title" class="section-title">GitHub</h2>
+        <div id="github-out" class="stack">
+          <p class="help">Only needed for private plugins. Beamos gets read-only access to the repositories you choose.</p>
+          <div class="button-row"><button id="github-sign-in" class="btn btn-secondary" type="button"><span>Sign in to GitHub</span><span class="spinner" aria-hidden="true" hidden></span></button></div>
+        </div>
+        <div id="github-pending" class="pair-panel" hidden>
+          <div class="stack">
+            <h3 id="github-pending-title" class="sub-title" tabindex="-1">Enter this code on GitHub</h3>
+            <div class="button-row">
+              <p id="github-code" class="github-code"></p>
+              <button id="github-copy" class="btn btn-secondary btn-small" type="button">Copy</button>
+            </div>
+            <p id="github-hint" class="help" role="status" hidden></p>
+            <div class="button-row"><a id="github-open" class="btn btn-primary" target="_blank" rel="noopener noreferrer" hidden>Open GitHub</a></div>
+            <div class="find-status"><span class="spinner" aria-hidden="true"></span><p id="github-wait" class="help"></p></div>
+            <div class="button-row"><button id="github-cancel" class="btn btn-quiet" type="button">Cancel</button></div>
+          </div>
+        </div>
+        <div id="github-in" class="stack" hidden>
+          <p id="github-signed-in" class="help" tabindex="-1"></p>
+          <div class="button-row">
+            <a id="github-repos" class="btn btn-secondary" target="_blank" rel="noopener noreferrer" hidden>Choose repositories</a>
+            <button id="github-sign-out" class="btn btn-secondary" type="button">Sign out of GitHub</button>
+          </div>
+        </div>
+        <p id="github-error" class="field-error" hidden></p>
       </section>
     </main>
   </div>

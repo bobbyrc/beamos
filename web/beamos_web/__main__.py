@@ -13,7 +13,7 @@ from beamos_web.app import create_app
 from beamos_web.config import ConfigError, load_config
 from beamos_web.devices import RoutingController, controllers
 from beamos_web.discovery import Prober
-from beamos_web.plugins import plugins_dir
+from beamos_web.plugins import plugins_dir, store_dir
 
 USAGE = ("usage: python -m beamos_web [hash-password | diagnose --tv <id> [--wait <seconds>]"
          " | pair --id <id> --name <name> --host <ipv4> --file <path>"
@@ -29,7 +29,7 @@ def serve() -> int:
         config = load_config(os.environ)
         controller = RoutingController(**controllers(config.state_dir))
         app = create_app(config, controller, prober=Prober(serial=controller.serial),
-                         plugins_dir=plugins_dir(os.environ))
+                         plugins_dir=plugins_dir(os.environ), plugin_store=store_dir(os.environ))
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return 2

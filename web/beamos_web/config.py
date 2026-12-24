@@ -16,8 +16,12 @@ from beamos_web.tv import TvConfig
 DEFAULT_TVS_FILE = "/run/secrets/beamos-tvs"
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 18764
+GITHUB_CLIENT_ID = ""  # the GitHub App people sign in with; not secret; empty means sign-in is not offered
+GITHUB_APP_SLUG = ""
 
 _TV_ID = re.compile(r"[a-z0-9-]{1,32}")
+_GITHUB_CLIENT_ID = re.compile(r"[A-Za-z0-9._-]{1,100}")
+_GITHUB_APP_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 MAX_CLIENTS = 32
 _CLIENT_FORBIDDEN = tuple(
     ipaddress.IPv4Network(net) for net in ("127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4"))
@@ -48,6 +52,8 @@ class Config:
     api_socket: str | None = None
     api_keys: Mapping[str, str] | None = field(default=None, repr=False)
     state_dir: str | None = None
+    github_client_id: str = ""
+    github_app_slug: str = ""
 
 
 def _airplay_credentials(item: dict, where: str) -> str | None:
@@ -295,6 +301,13 @@ def _service_address(env: Mapping[str, str]) -> tuple[str | None, str | None]:
     raise ConfigError("Set BEAMOS_API_SOCKET (or BEAMOS_API_URL for development)")
 
 
+def _github_setting(env: Mapping[str, str], name: str, default: str, pattern: re.Pattern) -> str:
+    value = env.get(name) or default
+    if value and not pattern.fullmatch(value):
+        raise ConfigError(f"{name} has characters that aren't allowed")
+    return value
+
+
 def load_config(env: Mapping[str, str]) -> Config:
     from beamos_web.apikeys import DEFAULT_KEYS_FILE, load_keys  # local: apikeys imports ConfigError
 
@@ -324,4 +337,6 @@ def load_config(env: Mapping[str, str]) -> Config:
         api_socket=api_socket,
         api_keys=load_keys(env.get("BEAMOS_API_KEYS_FILE") or DEFAULT_KEYS_FILE),
         state_dir=_parse_state_dir(env.get("BEAMOS_WEB_STATE_DIR") or None),
+        github_client_id=_github_setting(env, "BEAMOS_GITHUB_CLIENT_ID", GITHUB_CLIENT_ID, _GITHUB_CLIENT_ID),
+        github_app_slug=_github_setting(env, "BEAMOS_GITHUB_APP_SLUG", GITHUB_APP_SLUG, _GITHUB_APP_SLUG),
     )

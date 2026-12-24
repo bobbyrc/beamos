@@ -41,9 +41,9 @@ attention; settings are one tap away but out of the way.
 
 ## Layout and navigation
 
-Two views, switched with the address fragment: `#/` (Watch, the default) and `#/settings`. The
+Three views, switched with the address fragment: `#/` (Watch, the default), `#/plugins` and `#/settings`. The
 fragment only names the view; nothing secret and no filter state goes in the address. Back and
-Forward move between the two views because the fragment is in the history.
+Forward move between the views because the fragment is in the history.
 
 *Why fragments:* the server serves one page and there are no other page routes. Fragments
 give working Back, bookmarks and deep links for free with no server change.
@@ -52,9 +52,10 @@ give working Back, bookmarks and deep links for free with no server change.
 bottom of the phone screen (two destinations do not justify permanent chrome that covers the
 list).
 
-**Header**, on every view: the compact icon and the name in the wordmark style on the left, then two links, `Watch` and `Settings`, as a
+**Header**, on every view: the compact icon and the name in the wordmark style on the left, then three links, `Watch`, `Plugins` and `Settings`, as a
 small text navigation with the current one marked (`aria-current="page"`, bold text and a 2 px
-underline). Sign out lives in Settings: it is rare, and keeping it out of the header leaves room
+underline). Under 480 px the name is visually hidden and only the icon shows; the name stays in the page for screen readers.
+The three links fit a 320 px screen without horizontal scrolling. Sign out lives in Settings: it is rare, and keeping it out of the header leaves room
 on a 320 px screen. The compact icon is used here because the brand guidelines require it below 48 px.
 
 **Source.** A plugin can register a *source*: a second way to choose what to cast, with its own
@@ -412,6 +413,32 @@ who can play streams are turned off. Set BEAMOS_WEB_STATE_DIR for the controller
 it.` The TVs section still lists the TVs without actions, `Who can play streams` keeps its
 explanation and adds `This server has no place to save settings, so this can't be turned on.`
 instead of the switch, and Password is hidden. No disabled buttons that do nothing.
+
+## Plugins
+
+One view, `#/plugins`, with three parts: the list of plugins, a form to add one from a GitHub link, and a GitHub card for private plugins. The list and the form sit under the heading "Plugins".
+
+**The list.** One row per plugin, with the plugin's title as its name (semibold) and its description under it. A meta line shows the repository and commit of an installed plugin, with a short commit id; a built-in plugin says it is part of the server's image and can't be removed here. Every row has a state line: an icon and "Working" in secondary text, or an icon and "Not working." with the error in the danger colour. State is always told by the icon and the words, never by colour alone. Installed plugins have `Check for update` and `Remove` (only when installing is set up on the server). Each button's accessible name includes the plugin's name. Remove asks inline, as Settings does, with the text "Remove Hello? What it adds to Beamos goes away at once." and the buttons Remove and Keep; Escape means Keep.
+
+*Why inline and not a dialog:* the row is where the action happened, and the list is short. Dialogs are left out (see What was deliberately left out).
+
+**Add a plugin.** A link field, `Check link`, and help that says what the link looks like. Checking downloads the plugin, which can take a minute, so the page says so while it works. A link Beamos cannot read is an error under the field. A private repository that Beamos can't see gets the sign-in or repository choice as a button, the one that fits the state.
+
+**The review.** A successful check replaces the form with a review, headed "Install Hello?" or "Update Hello?". It shows the description, the repository, and the full commit id as a link to GitHub, wrapped so that it never widens the screen. An update also shows the short id of the commit it replaces. A warning says that a plugin is code with full access to Beamos, including the saved TVs, so install only code you trust. The password field, `Install` and `Cancel` follow. When the plugin would replace one from a different repository, a second note says so.
+
+*Why a review:* the person installs code they have not read. The review names the exact commit that gets installed, and that is the commit that was downloaded and checked. `Cancel` goes back to the form with the link kept. Focus returns to the link, or for an update to the row's button.
+
+**Results and reload.** After an install, update or removal the page reloads, and the result is shown once on the reloaded page with focus on the heading: "Installed Hello.", "Updated Hello.", "Removed Hello." or "Installed Hello, but it isn't working. See below." Wrong passwords stay beside the password field. When an install fails for another reason, the message goes where the person started: under the link form, or on the plugin's row for an update.
+
+*Why reload:* a script that a plugin added can't be unloaded from a page, so the page can only match what is installed after a reload. The result is carried across the reload and never shown twice.
+
+**The GitHub card.** Shown only when sign-in is set up on the server. It has one of three states, one at a time:
+
+- Signed out: a line saying the sign-in is only needed for private plugins and that Beamos gets read-only access to the repositories you choose, and `Sign in to GitHub`.
+- Waiting: `Enter this code on GitHub`, the code in large type with a `Copy` button, `Open GitHub`, and a line with a spinner and the minutes left (rounded down, at least one). While the page is visible and the view is open, it checks again every 2 seconds, and at once when the person comes back to the tab from GitHub.
+- Signed in: "Signed in as <login>", `Choose repositories` and `Sign out of GitHub`.
+
+*Why three states:* the code is only useful for a few minutes, so the page shows one next step at a time.
 
 ## Sign in
 
