@@ -57,18 +57,47 @@ python3.12 -m venv .venv
 
 It prints the address and password to open. The fake TVs and the other scenarios are listed in [web/README.md](web/README.md#development-and-tests).
 
-### Run it for real
+### Run it with Docker Compose
 
-Run both containers with rootless Podman, as [deploy/README.md](deploy/README.md) describes. Build the relay image from the repository root and the web image from `web/`:
+The published images run under Docker Compose. You need a Linux host with Docker Engine 28 or newer and Docker Compose 2.38 or newer (the oldest version tested). Docker Desktop is not supported: it hides the TVs' own addresses, so the relay's firewall drops them. You do not need a checkout.
 
-```sh
-podman build --platform linux/amd64 -t localhost/beamos:$(git rev-parse --short HEAD) .
-cd web
-podman build --platform linux/amd64 -t localhost/beamos-web:$(git rev-parse --short HEAD) .
-cd ..
-```
+1. Make a directory and download the files into it:
 
-**Without a plugin the relay accepts no link at all unless `BEAMOS_PUBLIC_HTTPS=1` is set**, and that setting needs the isolation described in [Residual risks and isolation requirements](docs/relay.md#residual-risks-and-isolation-requirements). Read that section before you set it.
+   ```sh
+   mkdir beamos && cd beamos
+   curl -fsSLO https://raw.githubusercontent.com/bobbyrc/beamos/main/deploy/compose/compose.yaml
+   curl -fsSLO https://raw.githubusercontent.com/bobbyrc/beamos/main/deploy/compose/seccomp.json
+   curl -fsSL https://raw.githubusercontent.com/bobbyrc/beamos/main/deploy/compose/env.example -o .env
+   ```
+
+2. Edit `.env`:
+   - `BEAMOS_LAN_IP` is this host's own fixed LAN IPv4 address. The TVs fetch the video from `http://<that address>:18763`, so do not use `127.0.0.1` or a container address.
+   - `BEAMOS_WEB_ORIGIN` is the `https://` address you will open in the browser. Your own TLS proxy on this host serves it and forwards to `http://127.0.0.1:18764`. Sign-in needs HTTPS.
+   - `BEAMOS_VERSION` is `latest` for the newest release, or `edge` for the newest `main`. Use `edge` if there is no release yet.
+
+3. Run the setup once:
+
+   ```sh
+   docker compose run --rm setup
+   ```
+
+   It asks for the first TV and a password, and makes the relay token. Nothing has a default password or token. An Apple TV is paired right there with two PINs. A Fire TV or Roku is paired afterwards in Settings.
+
+4. **Without a plugin the relay accepts no link at all unless `BEAMOS_PUBLIC_HTTPS=1` is set**, and that setting needs the isolation described in [Residual risks and isolation requirements](docs/relay.md#residual-risks-and-isolation-requirements). Read that section before you set it. `compose.yaml` sets up that isolation. Check it on your own network as that section says. To enable it, set `BEAMOS_PUBLIC_HTTPS=1` in `.env` and run `docker compose up -d` again.
+
+5. Start Beamos and wait until it is healthy:
+
+   ```sh
+   docker compose up -d --wait
+   ```
+
+   Then open the `https://` address from step 2.
+
+On Docker, a file on the plugin and settings volumes can be executed directly, which the Podman setup blocks, so an installed plugin could run a native program or `.node` module from there. Plugin code is not sandboxed on either setup. See [deploy/README.md section 13](deploy/README.md#13-docker-compose) for all the differences, updating, and Podman Compose.
+
+### Run it with Podman and systemd
+
+[deploy/README.md](deploy/README.md) describes rootless Podman under systemd user units. It uses the same published images, and building from source is described there too.
 
 ## Plugins
 
@@ -117,7 +146,7 @@ node --test web/tests/page.test.cjs
 | --- | --- |
 | [docs/relay.md](docs/relay.md) | Relay reference: variables, API, playlist, lifecycle, sources, network protections, isolation requirements |
 | [web/README.md](web/README.md) | Web controller: configuration, TVs, pairing, security model, tests, known gaps |
-| [deploy/README.md](deploy/README.md) | Installing, updating and rolling back both containers on rootless Podman |
+| [deploy/README.md](deploy/README.md) | Installing, updating and rolling back both containers on rootless Podman, and on Docker Compose (section 13) |
 | [PLUGINS.md](PLUGINS.md) | Relay plugin contract: accepted links, stream discovery, API routes |
 | [web/PLUGINS.md](web/PLUGINS.md) | Web plugin contract: server routes, page scripts, source choices |
 | [web/DEVICES.md](web/DEVICES.md) | How a TV kind is found, paired and played, and what a new kind needs |
@@ -126,3 +155,7 @@ node --test web/tests/page.test.cjs
 | [brand/README.md](brand/README.md) | Logo files, colours and fonts |
 | [web/openapi.yaml](web/openapi.yaml) | OpenAPI description of the project API under `/api/v1` |
 | [home-assistant/README.md](home-assistant/README.md) | Home Assistant package: a script that starts a cast and plays it |
+
+## Licence
+
+Beamos is under the MIT licence ([LICENSE](LICENSE)). Third-party files in the repository keep their own licences. Montserrat and Inter are under the SIL Open Font License 1.1 ([montserrat-OFL.txt](web/beamos_web/static/montserrat-OFL.txt), [inter-OFL.txt](web/beamos_web/static/inter-OFL.txt)). [deploy/compose/seccomp.json](deploy/compose/seccomp.json), based on Docker's default profile, is under Apache-2.0 ([seccomp.LICENSE](deploy/compose/seccomp.LICENSE)). The images also contain third-party software under its own licences.

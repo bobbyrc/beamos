@@ -2,17 +2,19 @@
 
 ## 1. What this is
 
-This directory packages two containers as rootless Podman containers on a Linux host. Each runs under its own systemd user unit. No root daemon is involved after setup.
+This directory packages two containers as rootless Podman containers on a Linux host. Each runs under its own systemd user unit. No root daemon is involved after setup. Docker Compose is section 13.
 
-- **Relay** (`beamos.service`, image `localhost/beamos:latest`): the Beamos HLS relay (`service.cjs`). It listens on port 18763 and is built from this repo's `Containerfile`.
-- **Web controller** (`beamos-web.service`, image `localhost/beamos-web:latest`): the web controller. It is built from this repo's `web/` directory, which has its own Containerfile. It listens on port 18764, published only on `127.0.0.1`. A private TLS proxy that you already run fronts it. The proxy is a prerequisite and is not configured here. Do not change what already listens on port 443, or the proxy configuration.
+The images are published as `ghcr.io/bobbyrc/beamos` and `ghcr.io/bobbyrc/beamos-web`, for linux/amd64 and linux/arm64. Each version has the same tags from the same commit: `X.Y.Z` for a release, `latest` for the newest release and `edge` for the newest `main`. The units run them under the local names `localhost/beamos` and `localhost/beamos-web`, which section 4 sets up. You can build them from this repo instead.
+
+- **Relay** (`beamos.service`, image `localhost/beamos:latest`): the Beamos HLS relay (`service.cjs`). It listens on port 18763. It is published as `ghcr.io/bobbyrc/beamos`, or built from this repo's `Containerfile`.
+- **Web controller** (`beamos-web.service`, image `localhost/beamos-web:latest`): the web controller. It is published as `ghcr.io/bobbyrc/beamos-web`, or built from this repo's `web/` directory, which has its own Containerfile. It listens on port 18764, published only on `127.0.0.1`. A private TLS proxy that you already run fronts it. The proxy is a prerequisite and is not configured here. Do not change what already listens on port 443, or the proxy configuration.
 
 ## 2. Security model
 
 - **Relay image:** based on `node:20-bookworm-slim`. It bundles Playwright 1.66's headless Chromium shell at `/opt/ms-playwright`. The app lives in `/app`, which is read-only. The runtime user is uid 10001.
 - **Relay entrypoint:** `deploy/entrypoint.sh` starts as container root. In rootless Podman, container root is your own unprivileged host user. It installs an nftables policy in the container's private network namespace, then runs the service with `setpriv` as uid 10001, with every capability dropped, an empty bounding set and `no_new_privs`. The service and Chromium cannot change the firewall.
 - **Relay outbound:** only TCP 443 to public IPv4, plus DNS (UDP and TCP 53) to the container's own resolvers. Everything else is rejected: loopback (including the service's own port), the container's own and gateway addresses, private, CGNAT, link-local (cloud metadata at 169.254.169.254), reserved and multicast IPv4 ranges, `BEAMOS_EGRESS_DENY` entries, and all IPv6. The rules match destination IPs, so a DNS answer or HTTP redirect that points at a private address is blocked too. This applies to Node and Chromium alike.
-- **Relay inbound (firewall, layer 1):** new TCP connections to port 18763 are accepted in one of two modes, chosen by `BEAMOS_ALLOWED_CLIENTS` in the env file. Unset or empty: any private IPv4 address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). TVs change address, and editing an address list for every TV is more trouble than it is worth. Set: only the listed IPv4 addresses (Home Assistant, the web controller if it calls the API from its own address, and any device you choose). Everything else is dropped. In both modes, connections from the container's own address and its gateway are dropped first. Host-local connections arrive as the gateway through slirp4netns and pasta, so admitting it would admit every local process on the host.
+- **Relay inbound (firewall, layer 1):** new TCP connections to port 18763 are accepted in one of two modes, chosen by `BEAMOS_ALLOWED_CLIENTS` in the env file. Unset or empty: any private IPv4 address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). TVs change address, and editing an address list for every TV is more trouble than it is worth. Set: only the listed IPv4 addresses (Home Assistant, the web controller if it calls the API from its own address, and any device you choose). Everything else is dropped. In both modes, connections from the container's own address and its gateway are dropped first. Host-local connections arrive as the gateway through slirp4netns and pasta, so admitting it would admit every local process on the host. With the list unset, the IPv4 address in `BEAMOS_BASE_URL` is dropped too, because on Docker a program on the host arrives with that address.
 - **Bridge networks:** on a host that uses a Podman bridge network instead of the shipped slirp4netns or pasta modes, other containers on that bridge have private addresses. In the unset mode they would be admitted, so set `BEAMOS_ALLOWED_CLIENTS` there.
 - **Relay fail closed:** when `BEAMOS_ALLOWED_CLIENTS` is set, the container exits before the service starts if it holds an invalid address, or lists a loopback, link-local, multicast, or the container's own or gateway address (exit 64). It also exits if no IPv4 resolver is found (65), if the token file is present but unreadable (66), or if nft fails (70). An unset variable is not an error. systemd retries every 10 seconds.
 - **What protects a stream:** the authenticated API (`/streams`, `/clients`, `/plugins` and plugin routes) needs the bearer token. The video itself (`/<64 hex>/live.m3u8` and its `.ts` segments) needs no token. The unguessable 64-hex path is new for each stream, and it is the only secret for that video. The network layers in this section and the next limit who can reach it. Playlist and segment responses send `access-control-allow-origin: *`, because the Chromecast receiver fetches them cross-origin. API responses do not send it.
@@ -55,24 +57,29 @@ Tested target: Ubuntu 22.04, Podman 3.4.4, kernel 5.19, cgroup v2.
    ```
    The output must include `cpu`. On Ubuntu 22.04 with Podman 3.4.4 it appears after `daemon-reload` alone. Rootless `--cpus=1` then gives a container `cpu.max` of `100000 100000`, and `--cpus=2` gives `200000 100000`. Only if `cpu` is still missing, plan a restart of that user's manager (`sudo systemctl restart user@$U.service`, which stops all of that user's services) or a reboot.
 6. Podman 5 or newer: set `BEAMOS_PODMAN_NETWORK=pasta` in the relay env file, and `BEAMOS_WEB_PODMAN_NETWORK=pasta` in the web env file. Newer Podman removed slirp4netns.
-7. A checkout of this repo on a build machine (for its `web/` directory and its `hash-password` and `pair` commands, section 4).
+7. A checkout of this repo, only to get the files in `deploy/` or to build the images (section 4). The published web image runs the `hash-password` and `pair` commands.
 
 ## 4. Install
 
 ### Relay
 
-1. Build the image. On a build machine, from a checkout of this repo:
+1. Get the image. Pull the published one, and give it the local name the units use:
+   ```sh
+   podman pull ghcr.io/bobbyrc/beamos:<version>
+   podman tag ghcr.io/bobbyrc/beamos:<version> localhost/beamos:latest
+   ```
+   Or build it from source. On a build machine, from a checkout of this repo:
    ```sh
    podman build --platform linux/amd64 -t localhost/beamos:$(git rev-parse --short HEAD) .
    ```
-   Copy it to the host:
+   Copy the built image to the host:
    ```sh
    podman save localhost/beamos:<tag> | ssh <host> podman load
    ```
    Or clone the repo on the host and run the same build command there.
-   Optional, amd64 only: to run Google Chrome stable instead of the bundled Chromium, layer `Containerfile.chrome` on that image. It downloads one pinned Chrome package, checks its SHA256 and sets `BEAMOS_BROWSER_CHANNEL=chrome`. Use its tag in place of `<tag>` below:
+   Optional, amd64 only: to run Google Chrome stable instead of the bundled Chromium, layer `Containerfile.chrome` on that image. It downloads one pinned Chrome package, checks its SHA256 and sets `BEAMOS_BROWSER_CHANNEL=chrome`. This variant is not published, because Google Chrome is presumed not redistributable, so you build it locally. The base can be the published image (`BASE_IMAGE=ghcr.io/bobbyrc/beamos:<version>`) or a locally built one. Use its tag in place of `<tag>` below:
    ```sh
-   podman build --platform linux/amd64 -f Containerfile.chrome --build-arg BASE_IMAGE=localhost/beamos:<tag> -t localhost/beamos:<tag>-chrome .
+   podman build --platform linux/amd64 -f Containerfile.chrome --build-arg BASE_IMAGE=ghcr.io/bobbyrc/beamos:<version> -t localhost/beamos:<tag>-chrome .
    ```
    Verify it with `EXPECT_CHROME_VERSION=159.0.8154.112` (section 10). The Chrome variant is amd64 only. It also carries Playwright's own Firefox, as a second browser a plugin may use, because a plugin cannot install programs itself. That makes the image larger. The default image has no Firefox.
 
@@ -82,8 +89,8 @@ Tested target: Ubuntu 22.04, Podman 3.4.4, kernel 5.19, cgroup v2.
    ```sh
    podman build --platform linux/amd64 -f plugins/<name>/Containerfile.relay --build-arg BASE_IMAGE=localhost/beamos:<tag> -t localhost/beamos:<tag>-<name> plugins/<name>
    ```
-   Then tag the result as `latest` in place of the base image, and copy it to the host as in this step. The web half is built the same way from `plugins/<name>/Containerfile.web`, on the web image (see the web controller section). Without a plugin the relay accepts nothing in the shipped config, because `BEAMOS_PUBLIC_HTTPS` is off.
-2. On the host, tag the image as latest:
+   Then tag the result as `latest` in place of the base image, and copy it to the host as in this step. The base can also be the published image, `BASE_IMAGE=ghcr.io/bobbyrc/beamos:<version>`. The web half is built the same way from `plugins/<name>/Containerfile.web`, on the web image (see the web controller section). Without a plugin the relay accepts nothing in the shipped config, because `BEAMOS_PUBLIC_HTTPS` is off.
+2. If you built the image, tag it on the host as latest. A pulled image is already tagged in step 1:
    ```sh
    podman tag localhost/beamos:<tag> localhost/beamos:latest
    ```
@@ -124,18 +131,23 @@ Tested target: Ubuntu 22.04, Podman 3.4.4, kernel 5.19, cgroup v2.
 
 The relay must be installed first. The web controller's socket comes from the relay (section 9).
 
-1. Build the web image from this repo's `web/` directory, which has its own Containerfile. Run this on the build machine:
+1. Get the web image the same way as the relay image. Pull the published one, and give it the local name the units use:
+   ```sh
+   podman pull ghcr.io/bobbyrc/beamos-web:<version>
+   podman tag ghcr.io/bobbyrc/beamos-web:<version> localhost/beamos-web:latest
+   ```
+   Or build it from this repo's `web/` directory, which has its own Containerfile. Run this on the build machine:
    ```sh
    cd web
    podman build --platform linux/amd64 -t localhost/beamos-web:$(git rev-parse --short HEAD) .
    ```
-   Copy it to the host the same way as the relay image, then tag it as latest:
+   Copy the built image to the host the same way as the relay image, then tag it as latest:
    ```sh
    podman save localhost/beamos-web:<tag> | ssh <host> podman load
    podman tag localhost/beamos-web:<tag> localhost/beamos-web:latest
    ```
    If a plugin has a web half, layer `plugins/<name>/Containerfile.web` on this image in the same way, with `--build-arg BASE_IMAGE=localhost/beamos-web:<tag>`, and tag that result as `latest` in place of the base. See [PLUGINS.md](../PLUGINS.md) for the trust note.
-2. Create the password hash secret. Run the hash command on the build machine, `python -m beamos_web hash-password`, and write its output with an editor to a mode-600 file on the host, `~/.config/beamos/password-hash`. Then load it:
+2. Create the password hash secret. Run the hash command from the image, `podman run --rm -it --user 10001:10001 localhost/beamos-web:latest python -m beamos_web hash-password`, and write its output with an editor to a mode-600 file on the host, `~/.config/beamos/password-hash`. Then load it:
    ```sh
    chmod 600 ~/.config/beamos/password-hash
    podman secret create beamos-web-password-hash ~/.config/beamos/password-hash
@@ -174,15 +186,16 @@ The relay must be installed first. The web controller's socket comes from the re
 
 Update the relay:
 
-1. Load the new image on the host (see section 4, relay step 1), for example `podman save localhost/beamos:<new> | ssh <host> podman load`.
+1. Get the new image on the host. Pull it with `podman pull ghcr.io/bobbyrc/beamos:<new>`, or load a self-built one (see section 4, relay step 1), for example `podman save localhost/beamos:<new> | ssh <host> podman load`.
 2. Keep the current image as the rollback target:
    ```sh
    podman tag localhost/beamos:latest localhost/beamos:previous
    ```
-3. Point latest at the new image:
+3. Point latest at the new image. For a pulled image, use its version tag as the source:
    ```sh
-   podman tag localhost/beamos:<new> localhost/beamos:latest
+   podman tag ghcr.io/bobbyrc/beamos:<new> localhost/beamos:latest
    ```
+   Use the version number for `<new>`, not `latest`, so the tag shows which version runs. A self-built image is tagged from `localhost/beamos:<new>` in the same way.
 4. Restart and check:
    ```sh
    systemctl --user restart beamos
@@ -366,6 +379,7 @@ podman secret rm <the name noted above>
    ```sh
    podman secret rm beamos-token beamos-web-password-hash beamos-tvs beamos-api-keys
    podman rmi localhost/beamos:latest localhost/beamos:previous localhost/beamos-web:latest localhost/beamos-web:previous
+   podman rmi ghcr.io/bobbyrc/beamos:<version> ghcr.io/bobbyrc/beamos-web:<version>
    podman volume rm beamos-control
    podman volume rm beamos-web-state
    podman volume rm beamos-plugins
@@ -483,6 +497,10 @@ PODMAN="podman" IMAGE=localhost/beamos:latest WEB_IMAGE=localhost/beamos-web:lat
 
 It aborts if any beamos unit, config directory, container, volume or secret exists, and removes everything it created on exit. Run it inside the session: `UNIT_SRC=<dir with both units> RELAY_IMAGE=... WEB_IMAGE=... bash units-systemd.sh`.
 
+**`compose-smoke.sh`** follows the Docker Compose quick start (section 13) in a temporary directory, with local images in place of the published ones. It checks setup, health, sign-in, that the page reaches the relay, the hardening flags, the volume owners and modes, and the firewall. Its inputs are `ENGINE`, `VERSION`, `RUN_ID`, `LAN_CLIENT` and `PUBLIC_CHECKS`. It creates no fixed-name resources, but it needs ports 18763 and 18764 free.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs `verify.sh`, `service-smoke.sh`, `socket-smoke.sh` and `web-smoke.sh` with rootful Podman, and `compose-smoke.sh` with Docker, on amd64 and arm64, before anything is published. `units-systemd.sh` is not run there, because it needs Podman 5 and the runners have 4.9.
+
 ### Tested with
 
 Results from test hosts. Run the scripts on your own host too.
@@ -563,3 +581,57 @@ Run these steps on the host, as the account that runs the services:
 6. If you use the Home Assistant package, replace it and rename its four keys in `secrets.yaml`.
 
 To go back, stop the new units and enable the old ones. When you no longer need that, remove the old units, images, volumes and config directory. Remove an old secret only when no env file names it.
+
+## 13. Docker Compose
+
+Docker Compose runs the same two published images, with the same protections where Docker allows them. The quick start is in the main [README.md](../README.md#run-it-with-docker-compose). This section says what Docker does differently.
+
+### The files
+
+- `compose.yaml`: the two services (`relay` and `web`), the `setup` service and the volumes.
+- `seccomp.json`: the seccomp profile for the relay (see below).
+- `env.example`: the variables for `.env`. Copy it to `.env` beside `compose.yaml`.
+- `podman.yaml`: an override for Podman Compose (see "Compose with Podman").
+
+### What Docker does differently
+
+- **Root.** The Docker daemon is root. The relay's entrypoint therefore starts as real root on the host, limited to the six capabilities it needs, until it drops to uid 10001 with none before the service starts. In rootless Podman that root is your own user. The setup command also runs as root, with `CHOWN` only.
+- **noexec.** Docker's named volumes cannot take `nosuid`, `nodev` or `noexec`. `no-new-privileges` and the dropped `MKNOD` capability cover the first two. `noexec` is lost on the plugin store and the web state volume: a file there can be executed directly, so an installed plugin could run a native program or `.node` module from there. Plugin code is unsandboxed on either setup. The control-socket volume keeps all three flags, because it is a tmpfs. Docker also mounts `/tmp` with `noexec`, which the Podman units do not.
+- **Secrets.** Compose cannot set the owner and mode of file secrets, so the setup command writes them as 0400 files into two volumes: `relay-secrets` (the token, root only) and `web-secrets` (uid 10001). They are never environment values in the container configuration. Docker keeps volumes unencrypted under `/var/lib/docker`, readable by root.
+- **Seccomp** (the kernel's system call filter). Docker's default profile blocks the user namespaces that Chromium's sandbox needs, so the relay uses `seccomp.json`. It is Docker's default profile from moby/profiles commit `8c7b0d245fcc96dcb12ded02e1c2a976933cda90`, plus `clone` and `unshare`. Podman's default profile already allows both. The file does not follow later changes to Docker's profile.
+- **Network.** The relay is on Docker's default bridge, because on its own networks Docker answers DNS on loopback, which the firewall blocks. So with `BEAMOS_ALLOWED_CLIENTS` unset, other containers on the default bridge can open a connection to port 18763. Set the list if you run containers there that you do not trust. Containers on other networks and programs on the host are refused, as on Podman. If a program on the host itself, such as Home Assistant, must call the relay, list `BEAMOS_LAN_IP` and every TV in `BEAMOS_ALLOWED_CLIENTS`.
+- **Ports.** Docker opens published ports past `ufw` and `firewalld`. Engine 28 or newer is required: older versions let neighbours on the LAN reach ports published on `127.0.0.1`.
+- **Client addresses.** Docker Desktop and rootless Docker's default port forwarder hide client addresses: every TV arrives as the gateway and is dropped. Use Docker Engine on Linux.
+
+### Optional: noexec for the plugin store
+
+This recipe puts the plugin store on a host directory mounted with `noexec`. It was tested on Docker Engine 29.10 with util-linux `mount`. Without the mount, the volume works without `noexec`, and nothing reports it.
+
+1. Stop Beamos: `docker compose down`. The store starts empty, so reinstall plugins from the Plugins tab afterwards.
+2. Remove the volume: `docker volume rm beamos_plugins`.
+3. Create the host directory: `sudo install -d -m 0700 -o 10001 -g 10001 /srv/beamos-plugins`.
+4. Add this line to `/etc/fstab`: `/srv/beamos-plugins /srv/beamos-plugins none bind,nosuid,nodev,noexec 0 0`.
+5. Mount it: `sudo mount /srv/beamos-plugins`.
+6. Write `compose.override.yaml` beside `compose.yaml`, so that the `plugins` volume uses that directory:
+   ```yaml
+   volumes:
+     plugins:
+       driver_opts:
+         type: none
+         o: bind
+         device: /srv/beamos-plugins
+   ```
+7. Start again: `docker compose up -d --wait`.
+8. Check the mount: `docker compose exec web grep beamos-plugins /proc/self/mountinfo` must show `noexec`. Check again after a reboot.
+
+### Everyday commands
+
+- **Update.** Set `BEAMOS_VERSION` in `.env` to the new version, then run `docker compose pull && docker compose up -d --wait`. To roll back, set the old version and run the same two commands.
+- **Show the token for Home Assistant.** `docker compose exec relay cat /run/secrets/beamos-token`.
+- **New token.** Run `docker compose down`, then `docker volume rm beamos_relay-secrets beamos_web-secrets`, then `docker compose run --rm setup`, then `docker compose up -d --wait`. The TVs and the password saved in the web state volume stay, and they win over what setup asked.
+- **Start over completely.** `docker compose down -v` deletes the TVs, the password and the installed plugins. Then run setup again.
+- **A plugin-layered or Chrome image.** Set `image:` for the service in `compose.override.yaml`, for example `image: localhost/beamos-web:<tag>-<name>`.
+
+### Compose with Podman
+
+Podman Compose can run the same files. Download `podman.yaml` as well, and put `COMPOSE_FILE=compose.yaml:podman.yaml` in `.env`. Then use `podman compose` in place of `docker compose`. It was tested with Podman 6.1.4 (rootful machine) and Docker Compose 5.8 as the provider. The difference in noexec is the same, including on the control-socket volume. On Podman, the systemd units in sections 4 and 5 are the better choice.
