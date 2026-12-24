@@ -98,8 +98,8 @@ JSON. Home Assistant keeps using TCP, and so does the Apple TV, which fetches th
 | `BEAMOS_TVS_FILE` | no, default `/run/secrets/beamos-tvs` | JSON file listing allowed TVs (runtime secret) |
 | `BEAMOS_PLUGINS_DIR` | no, absolute path | Directory of built-in plugins, default `/app/plugins` in the image. A missing directory means no plugins. See PLUGINS.md |
 | `BEAMOS_PLUGIN_STORE` | no, absolute path | Folder of plugins installed from the Plugins tab (`installed/`, `.staging/`, `.previous/`, `plugins.json`). The relay reads `installed/` too. Unset: installing is off |
-| `BEAMOS_GITHUB_CLIENT_ID` | no, default `""` in `config.py` | Client ID of the GitHub App for private plugins. Not secret. Sign-in is offered only when it and `BEAMOS_GITHUB_APP_SLUG` are set |
-| `BEAMOS_GITHUB_APP_SLUG` | no, default `""` in `config.py` | URL name of that GitHub App, for the "choose repositories" link. Must match `[a-z0-9][a-z0-9-]{0,99}` |
+| `BEAMOS_GITHUB_CLIENT_ID` | no, default `GITHUB_CLIENT_ID` in `config.py` | Client ID of the GitHub App for private plugins. Not secret. Set it and `BEAMOS_GITHUB_APP_SLUG` together: exactly one of them, or one empty and one not, is a `ConfigError`. Both empty: sign-in is not offered |
+| `BEAMOS_GITHUB_APP_SLUG` | no, default `GITHUB_APP_SLUG` in `config.py` | URL name of that GitHub App, for the "choose repositories" link. Must match `[a-z0-9][a-z0-9-]{0,99}` |
 | `BEAMOS_API_KEYS_FILE` | no, default `/run/secrets/beamos-api-keys` | Project API key hashes; absent = API disabled |
 | `BEAMOS_WEB_HOST` | no, default `0.0.0.0` | Bind address inside the container |
 | `BEAMOS_WEB_PORT` | no, default `18764` | Bind port |
@@ -155,7 +155,7 @@ class Config:
     api_url: str; token: str; origin: str; password_hash: str   # api_url is "http://beamos" in socket mode
     tvs: tuple[TvConfig, ...]; host: str; port: int; api_socket: str | None = None
     api_keys: Mapping[str, str] | None = None; state_dir: str | None = None
-    github_client_id: str = ""; github_app_slug: str = ""    # GITHUB_CLIENT_ID / GITHUB_APP_SLUG constants, env overrides
+    github_client_id: str = ""; github_app_slug: str = ""    # load_config: the GITHUB_* constants, or both from the env; "" = sign-in off
     # repr=False on token and password_hash
 
 class ConfigError(Exception): ...

@@ -332,11 +332,23 @@ class StateDirConfigTests(ConfigTestCase):
 
 
 class GitHubConfigTests(ConfigTestCase):
-    def test_unset_means_sign_in_is_not_offered(self):
+    def test_unset_means_beamos_own_app(self):
         config = load_config(self.env())
+        self.assertEqual((config.github_client_id, config.github_app_slug), ("Iv23liOLQC0a8JbV8CCz", "beamos-plugins"))
+
+    def test_both_empty_turns_sign_in_off(self):
+        config = load_config(self.env(BEAMOS_GITHUB_CLIENT_ID="", BEAMOS_GITHUB_APP_SLUG=""))
         self.assertEqual((config.github_client_id, config.github_app_slug), ("", ""))
 
-    def test_values_are_kept(self):
+    def test_one_without_the_other_is_refused(self):
+        for client_id, slug in (("Iv1.abc", None), (None, "beamos-app"), ("", None), (None, ""),
+                                ("Iv1.abc", ""), ("", "beamos-app")):
+            with self.subTest(client_id=client_id, slug=slug):
+                with self.assertRaises(ConfigError) as ctx:
+                    load_config(self.env(BEAMOS_GITHUB_CLIENT_ID=client_id, BEAMOS_GITHUB_APP_SLUG=slug))
+                self.assertIn("Set both BEAMOS_GITHUB_CLIENT_ID and BEAMOS_GITHUB_APP_SLUG", str(ctx.exception))
+
+    def test_both_replace_the_default(self):
         config = load_config(self.env(BEAMOS_GITHUB_CLIENT_ID="Iv1.abc-123", BEAMOS_GITHUB_APP_SLUG="beamos-app"))
         self.assertEqual((config.github_client_id, config.github_app_slug), ("Iv1.abc-123", "beamos-app"))
 
@@ -345,7 +357,8 @@ class GitHubConfigTests(ConfigTestCase):
                             ("BEAMOS_GITHUB_APP_SLUG", "Beamos"), ("BEAMOS_GITHUB_APP_SLUG", "-app")):
             with self.subTest(name=name, value=value):
                 with self.assertRaises(ConfigError) as ctx:
-                    load_config(self.env(**{name: value}))
+                    load_config(self.env(**{"BEAMOS_GITHUB_CLIENT_ID": "Iv1.abc", "BEAMOS_GITHUB_APP_SLUG": "beamos-app",
+                                            name: value}))
                 self.assertEqual(str(ctx.exception), f"{name} has characters that aren't allowed")
 
 

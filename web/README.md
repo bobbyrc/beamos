@@ -64,8 +64,8 @@ When the allowed devices list is off, what protects video is the random 64-hex l
 | `BEAMOS_WEB_PORT` | no, default `18764` | Bind port |
 | `BEAMOS_PLUGINS_DIR` | no, absolute path | Directory of plugins, default `/app/plugins` in the image. A missing directory means no plugins. See [PLUGINS.md](PLUGINS.md). |
 | `BEAMOS_PLUGIN_STORE` | no, absolute path | Folder of plugins installed from the Plugins tab. The streaming service reads it too, so set it there as well. Unset: installing is off. See [Plugins tab](#plugins-tab). |
-| `BEAMOS_GITHUB_CLIENT_ID` | no | The client ID of the GitHub App people sign in with for private plugins. Unset: sign-in is not offered. See [Private plugins](#private-plugins-signing-in-to-github). |
-| `BEAMOS_GITHUB_APP_SLUG` | no | The URL name of that GitHub App, used for the link that chooses its repositories. Unset: sign-in is not offered. |
+| `BEAMOS_GITHUB_CLIENT_ID` | no | The client ID of the GitHub App people sign in with for private plugins. Default: the Beamos GitHub App. Set it together with `BEAMOS_GITHUB_APP_SLUG`, or leave both unset; one alone stops startup. Both set to empty: sign-in is off. See [Private plugins](#private-plugins-signing-in-to-github). |
+| `BEAMOS_GITHUB_APP_SLUG` | no | The URL name of that GitHub App, used for the link that chooses its repositories. Default: `beamos-plugins`. Set it together with `BEAMOS_GITHUB_CLIENT_ID`. |
 | `BEAMOS_WEB_STATE_DIR` | no, absolute path | Directory for the password hash, TV list, allowed devices list, search networks, TV ids and the GitHub sign-in saved in the browser (see [Settings](#settings-password-and-tvs) and [Allowed devices](#allowed-devices)). Unset: the browser cannot save |
 
 Exactly one of `BEAMOS_API_SOCKET` and `BEAMOS_API_URL` must be set, never both and never neither.
@@ -382,9 +382,11 @@ A private repository needs a sign-in. Beamos uses GitHub's device flow: the tab 
 
 The sign-in is a pair of tokens. Beamos renews the short-lived one itself. The pair is kept only in `github.json` in the state directory, mode 0600. It never goes to the plugin store, the browser or the log. Sign-out deletes `github.json` and keeps the installed plugins. Updating a private plugin then needs a sign-in again.
 
-Signing in needs `BEAMOS_WEB_STATE_DIR`, and it is offered only when `BEAMOS_GITHUB_CLIENT_ID` and `BEAMOS_GITHUB_APP_SLUG` are set.
+Sign-in is offered by default, through the Beamos GitHub App (`beamos-plugins`). It needs `BEAMOS_WEB_STATE_DIR`. The tokens stay on the server that runs Beamos: that server talks to GitHub directly, and no one else receives them, including the people who make Beamos.
 
-To use your own GitHub App, register it with device flow enabled, expiring user tokens turned on, and the permission Contents set to read-only. Set `BEAMOS_GITHUB_CLIENT_ID` to its client ID and `BEAMOS_GITHUB_APP_SLUG` to its URL name, then restart. No client secret is needed.
+To use your own GitHub App, register it with device flow enabled, expiring user tokens turned on, and the permission Contents set to read-only. Set `BEAMOS_GITHUB_CLIENT_ID` to its client ID and `BEAMOS_GITHUB_APP_SLUG` to its URL name, then restart. No client secret is needed. Set both: with only one of them, Beamos refuses to start, so that one app is never mixed with another. A sign-in made with a different app stops working, so sign in again.
+
+To turn sign-in off, set both variables to empty. The tab then has no GitHub card, and only public repositories can be installed.
 
 ## Project API
 
