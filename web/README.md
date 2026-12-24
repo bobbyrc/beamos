@@ -106,12 +106,12 @@ Create each secret from a private file outside every repository, never from a va
 
 ```sh
 podman secret create beamos-token ~/.config/beamos/token
-podman secret create beamos-web-password-hash ~/.config/beamos/web-password-hash
+podman secret create beamos-web-password-hash ~/.config/beamos/password-hash
 ```
 
 `beamos-tvs` is created once, after the first TV is paired (see [Pairing each TV](#pairing-each-tv)).
 
-To make the password hash, run the tool in the image. It asks for the password twice without echoing it and prints the hash. Copy the hash into `~/.config/beamos/web-password-hash` with an editor:
+To make the password hash, run the tool in the image. It asks for the password twice without echoing it and prints the hash. Copy the hash into `~/.config/beamos/password-hash` with an editor:
 
 ```sh
 podman run --rm -it --user 10001:10001 localhost/beamos-web:dev python -m beamos_web hash-password
