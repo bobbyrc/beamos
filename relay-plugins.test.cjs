@@ -362,3 +362,22 @@ test('describe leaves URLs and slashed words alone, keeps one line, and survives
   assert.equal(describe(dir, new Error('a\u0007b\u2028c')), 'abc');
   assert.equal(describe(dir, { get message() { throw new Error('x'); } }), 'unknown error');
 });
+
+test('an instance that is refused after create() is closed, also when create() was async', () => withStore(async (store, builtIn) => {
+  const closed = globalThis.beamosRefusedCloseTest = [];
+  try {
+    installed(store, 'a', 'module.exports = { apiVersion: 1, create: () => ({ routes: "nope", close: () => globalThis.beamosRefusedCloseTest.push("a") }) };\n');
+    installed(store, 'b', 'module.exports = { apiVersion: 1, create: async () => ({ close: () => globalThis.beamosRefusedCloseTest.push("b") }) };\n');
+    assert.deepEqual(loadInstalled(store, {}, builtIn).map(p => p.error), ['routes must be an array', 'create() must return an object']);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(closed.sort(), ['a', 'b']);
+  } finally {
+    delete globalThis.beamosRefusedCloseTest;
+  }
+}));
+
+test('describe gives a reason for an empty message and drops the query of a URL', () => {
+  assert.equal(describe('/p', new Error()), 'unknown error');
+  assert.equal(describe('/p', new Error('\nsecond line')), 'unknown error');
+  assert.equal(describe('/p', new Error('fetch https://site.example/x?sig=abc#d failed')), 'fetch https://site.example/x failed');
+});

@@ -48,7 +48,7 @@ Rules:
 - A built-in plugin with the same name as an installed one wins. The installed one is not loaded and is reported with the error `a built-in plugin has this name`. `GET /plugins` then lists both entries.
 - Files directly in a plugins directory are ignored. Only directories are plugins.
 - A missing plugins directory is fine: the service starts with no plugins.
-- A directory with no `relay.cjs` is not loaded (web-only plugin). Its symlinks are still checked, before any plugin code runs.
+- A directory with no `relay.cjs` is not loaded (web-only plugin). The symlinks of a built-in one are still checked, before any plugin code runs.
 - A problem with a built-in plugin stops the service before it listens. It prints one line and exits with code 2:
 
 ```text

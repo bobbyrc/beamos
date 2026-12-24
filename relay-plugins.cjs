@@ -41,19 +41,19 @@ function forget(prefix) {
   for (const key of Object.keys(pathCache)) if (String(pathCache[key]).startsWith(prefix)) delete pathCache[key];
 }
 
-// One line for a person: the plugin's own path is relative, other absolute paths are hidden.
+// One line for a person: the plugin's own path is relative, other absolute paths and URL queries are hidden.
 function describe(dir, error) {
   let text;
   try { text = String(error?.message ?? error); } catch { return 'unknown error'; }
   return text.split('\n')[0]
     .replaceAll(dir + path.sep, '')
+    .replace(/(https?:\/\/[^\s'"`?#]*)[?#][^\s'"`]*/g, '$1')
     .replace(/(['"`])(?:file:\/\/)?\/(?!\/)[^'"`]*\1/g, '$1[path]$1')
     .replace(/(?:file:\/\/|(?<![\w.\/-]))\/(?!\/)[^\s'"`]+/g, '[path]')
-    .replace(/[\p{C}\u2028\u2029]/gu, '');
+    .replace(/[\p{C}\u2028\u2029]/gu, '') || 'unknown error';
 }
 
 function checkInstance(instance) {
-  if (typeof instance?.then === 'function') Promise.resolve(instance).catch(() => {}); // a rejected async create() must not be an unhandled rejection
   if (!instance || typeof instance !== 'object' || typeof instance.then === 'function') throw new Error('create() must return an object');
   for (const member of ['parseSource', 'open', 'resolveChoice', 'close']) {
     if (instance[member] !== undefined && typeof instance[member] !== 'function') throw new Error(`${member} must be a function`);
@@ -69,7 +69,11 @@ function loadPlugin(root, name, core) {
   if (plugin?.apiVersion !== API_VERSION) throw new Error(`apiVersion must be ${API_VERSION}`);
   if (typeof plugin.create !== 'function') throw new Error('create is missing');
   const instance = plugin.create(core);
-  checkInstance(instance);
+  try { checkInstance(instance); } catch (error) {
+    // What create() started must stop, also when it was async; a rejected one must not be an unhandled rejection.
+    Promise.resolve(instance).then(refused => refused?.close?.()).catch(() => {});
+    throw error;
+  }
   return { name, instance };
 }
 
