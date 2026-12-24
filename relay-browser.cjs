@@ -281,7 +281,7 @@ async function probeFrames(page, { clicks = 0, waiting = new WeakSet() } = {}) {
 
 // Collects playlist candidates from the network and the DOM of every frame until the deadline, or settleMs after the first one,
 // and returns them deduplicated, largest visible player first, likely ads last. Node validates each before any media is used.
-async function discoverCandidates({ url, chromium, timeoutMs = 30000, probeMs = 1000, settleMs = DISCOVERY.settleMs, resolve, signal, diag }) {
+async function discoverCandidates({ url, chromium, timeoutMs = 30000, probeMs = 1000, settleMs = DISCOVERY.settleMs, resolve, signal, diag, onCandidate }) {
   const g = await launchGuarded({ chromium, resolve, signal, diag });
   const seen = new Map();
   let firstAt = 0, clicks = 0;
@@ -297,6 +297,7 @@ async function discoverCandidates({ url, chromium, timeoutMs = 30000, probeMs = 
       seen.set(u, c);
       firstAt ||= Date.now();
       diag?.mark?.('playlist');
+      if (!c.ad && !ad) onCandidate?.(u);
     }
     if (frame && c.frames.size < DISCOVERY.maxFrames) c.frames.add(frame);
     c.ad ||= ad;
@@ -325,7 +326,7 @@ async function discoverCandidates({ url, chromium, timeoutMs = 30000, probeMs = 
     });
     g.page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs }).then(() => diag?.mark?.('page'), () => {});
     while (!over && !(firstAt && Date.now() - firstAt >= settleMs)) {
-      await until(new Promise(r => setTimeout(r, probeMs)));
+      await until(new Promise(r => setTimeout(r, firstAt ? Math.min(probeMs, Math.max(0, firstAt + settleMs - Date.now())) : probeMs)));
       if (over) break;
       const pass = await until(probeFrames(g.page, { clicks: DISCOVERY.maxClicks - clicks, waiting }).catch(() => null));
       if (!pass || over) continue;

@@ -161,7 +161,7 @@ test('probe too_large falls through to webpage discovery', async () => {
   }
 });
 
-test('frozen and repeated-bytes candidates are rejected and the advancing one is committed after three fresh segments', async () => {
+test('frozen and repeated-bytes candidates are rejected and the advancing one is used, with nothing of the others', async () => {
   const PAGE = 'https://news.example/multi';
   const frozen = liveSource('https://b.example/', { mode: 'frozen', seed: 100 });
   const repeat = liveSource('https://c.example/', { mode: 'repeat', seed: 150 });
@@ -171,12 +171,11 @@ test('frozen and repeated-bytes candidates are rejected and the advancing one is
   const s = sinks();
   const h = await openSource({ source: { kind: 'public', url: PAGE }, ...s, fetch, chromium: FAKE_CHROMIUM, stallMs: 2500, discover: async () => [frozen.playlist, repeat.playlist, live.playlist, spare.playlist] });
   try {
-    // Nothing from a rejected candidate reaches the sink: three backlog and three fresh segments, all from the live one.
-    assert.deepEqual(s.segs.map(x => x.backlog), [true, true, true, false, false, false]);
-    assert.deepEqual(s.segs.map(x => x.bytes), [10, 11, 12, 13, 14, 15].map(live.bytes));
+    // Nothing from a rejected candidate reaches the sink: all of it comes from the live one, in order and from its start.
+    assert.deepEqual(s.segs.slice(0, 6).map(x => x.backlog), [true, true, true, false, false, false]);
+    assert.deepEqual(s.segs.map(x => x.bytes), s.segs.map((_, i) => live.bytes(10 + i)));
     assert.deepEqual(s.errors, []);
-    assert.equal(fetch.calls.some(c => c.url.startsWith('https://e.example/')), false);
-    const rejected = ['https://b.example/', 'https://c.example/'];
+    const rejected = ['https://b.example/', 'https://c.example/', 'https://e.example/'];
     const before = fetch.calls.filter(c => rejected.some(d => c.url.startsWith(d))).length;
     await new Promise(r => setTimeout(r, 1500));
     assert.equal(fetch.calls.filter(c => rejected.some(d => c.url.startsWith(d))).length, before);
@@ -224,12 +223,12 @@ test('candidates are deduped, unsafe ones dropped, at most VALIDATE.candidates t
   const list = ['https://cdn.example/bad.m3u8', 'https://cdn.example/bad.m3u8', 'http://cdn.example/x.m3u8', 'https://10.0.0.1/x.m3u8', 42, 'https://cdn.example/good.m3u8', 'https://cdn.example/3.m3u8', 'https://cdn.example/4.m3u8', 'https://cdn.example/5.m3u8'];
   const h = await openSource({ source: { kind: 'public', url: PAGE }, ...s, fetch, chromium: FAKE_CHROMIUM, discover: async () => list, relay });
   late();
-  assert.deepEqual(tried, ['https://cdn.example/bad.m3u8', 'https://cdn.example/good.m3u8']);
+  assert.deepEqual(tried, ['bad', 'good', '3', '4'].map(n => `https://cdn.example/${n}.m3u8`));
   assert.deepEqual(s.segs.map(x => x.bytes), [10, 11, 12, 13].map(ts));
   assert.deepEqual(s.errors, []);
   await h.close();
 
-  // Only the first VALIDATE.candidates are tried; the last one tried is handed on at its first fresh segment.
+  // Only the first VALIDATE.candidates are tried; when all fail, the best-ranked one's code is reported.
   const t2 = [];
   const failing = ({ url, onError }) => { t2.push(url); setImmediate(() => onError('not_live')); return { async close() {} }; };
   await assert.rejects(
@@ -393,4 +392,132 @@ test('findCandidates throws source_error when aborted during discovery', async (
 
 test('relayCandidates with no candidates rejects with no_stream_found', async () => {
   await assert.rejects(relayCandidates({ candidates: [], onSegment: () => {}, onError: () => {} }), e => e.code === 'no_stream_found');
+});
+
+// A scripted relay: play(url, 'b1 b2 n3') delivers backlog and new segments whose bytes follow the number; end(url, code) fails it.
+function scripted() {
+  const open = new Map();
+  const relay = ({ url, onSegment, onError }) => {
+    const run = { onSegment, onError, closed: false, async close() { run.closed = true; } };
+    open.set(url, run);
+    return run;
+  };
+  const play = (url, script) => { for (const x of script.split(' ')) open.get(url).onSegment({ bytes: ts(Number(x.slice(1))), duration: 1, discontinuity: false, backlog: x[0] === 'b' }); };
+  return { relay, open, play, end: (url, code) => open.get(url).onError(code) };
+}
+
+const [A, B, C] = ['a', 'b', 'c'].map(x => `https://${x}.example/index.m3u8`);
+
+async function contestOf(candidates, opts = {}) {
+  const r = scripted(), s = sinks(), state = {};
+  const p = relayCandidates({ candidates, fetch: fakeFetch({}), ...s, relay: r.relay, ...opts });
+  p.then(h => { state.handle = h; }, e => { state.error = e.code; });
+  await waitFor(() => r.open.size === candidates.length);
+  return { ...r, ...s, state, tick: () => new Promise(setImmediate) };
+}
+
+test('with an alternative, a candidate needs 3 new segments, or 6 different ones with a new one among them', async () => {
+  for (const [script, accepted] of [
+    ['b1 b2 b3 n4 n5', false], ['b1 b2 b3 n4 n5 n6', true], ['n1 n2 n3', true],
+    ['b1 b2 b3 b4 b5', false], ['b1 b2 b3 b4 b5 b6 b7', false], ['b1 b2 b3 b4 b5 n6', true],
+    ['b1 b2 b3 b4 b5 n1 n2 n3 n4 n5', false], // a loop of 5 repeats itself
+    ['b1 b2 b3 n4 n5 n1 n2 n3 n4 n5', false],
+  ]) {
+    const t = await contestOf([A, B]);
+    t.play(A, script);
+    await t.tick();
+    assert.equal(!!t.state.handle, accepted, script);
+    assert.equal(t.segs.length > 0, accepted, script);
+    assert.equal(t.open.get(B).closed, accepted, script);
+  }
+});
+
+test('a lower-ranked candidate waits until every better one has failed, and is then used at once', async () => {
+  const t = await contestOf([A, B, C]);
+  t.play(B, 'b1 b2 b3 n4 n5 n6 n7');
+  t.play(C, 'b11 b12 b13 n14 n15 n16');
+  await t.tick();
+  assert.equal(t.state.handle, undefined);
+  t.end(A, 'not_live');
+  await t.tick();
+  assert.equal(t.state.handle, t.open.get(B));
+  assert.deepEqual(t.segs.map(x => x.bytes), [1, 2, 3, 4, 5, 6, 7].map(ts));
+  assert.equal(t.open.get(C).closed, true);
+});
+
+test('once the alternatives have failed, one new segment is enough, but backlog alone never is', async () => {
+  const t = await contestOf([A, B]);
+  t.play(A, 'b1 b2 b3');
+  t.end(B, 'encrypted_media');
+  await t.tick();
+  assert.equal(t.state.handle, undefined);
+  t.play(A, 'n4');
+  await t.tick();
+  assert.equal(t.state.handle, t.open.get(A));
+});
+
+test('an advert that ends after a few segments is never handed on, also when it is ranked first', async () => {
+  const t = await contestOf([A, B]);
+  t.play(B, 'b11 b12 b13 n14');
+  t.play(A, 'b1 b2 b3 n4 n5');
+  t.end(A, 'not_live');
+  await t.tick();
+  assert.equal(t.state.handle, t.open.get(B));
+  assert.deepEqual(t.segs.map(x => x.bytes), [11, 12, 13, 14].map(ts));
+});
+
+test('a master playlist and the level its player loads are one stream, wherever each is ranked', async () => {
+  const live = liveSource('https://cdn.example/hi/');
+  const MASTER = 'https://cdn.example/master.m3u8';
+  const master = Buffer.from('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nhi/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=100\nlo/index.m3u8\n');
+  const LO = 'https://cdn.example/lo/index.m3u8';
+  for (const candidates of [[MASTER, LO], [LO, MASTER], [LO, MASTER, C]]) {
+    const lo = liveSource('https://cdn.example/lo/', { mode: 'frozen', seed: 90 });
+    const other = liveSource('https://c.example/', { seed: 200 });
+    const s = sinks();
+    const h = await relayCandidates({ candidates, fetch: fakeFetch({ [MASTER]: master }, live, lo, other), ...s });
+    await h.close();
+    assert.deepEqual(s.segs.map(x => x.bytes[1]), s.segs.map((_, i) => s.segs[0].bytes[1] + i));
+    assert.ok(s.segs[0].bytes[1] < 90, 'the master\'s best level is used');
+    assert.equal(s.segs.filter(x => !x.backlog).length, candidates.length === 2 ? 1 : 3);
+  }
+});
+
+test('the level a player loaded is still tried when its master fails', async () => {
+  const MASTER = 'https://cdn.example/master.m3u8', LO = 'https://cdn.example/lo/index.m3u8';
+  const master = Buffer.from('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\ngone.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=100\nlo/index.m3u8\n');
+  const lo = liveSource('https://cdn.example/lo/');
+  const s = sinks();
+  const h = await relayCandidates({ candidates: [MASTER, LO], fetch: fakeFetch({ [MASTER]: master }, lo), ...s });
+  await h.close();
+  assert.deepEqual(s.segs.map(x => x.backlog), [true, true, true, false]);
+});
+
+test('candidates are checked while the page is still searched, but none is used before the ranking is known', async () => {
+  const PAGE = 'https://news.example/early';
+  const r = scripted(), s = sinks();
+  let finish;
+  const discover = ({ onCandidate }) => { onCandidate(A); onCandidate(B); onCandidate(C); return new Promise(done => { finish = done; }); };
+  const p = openSource({ source: { kind: 'public', url: PAGE }, ...s, fetch: fakeFetch({ [PAGE]: Buffer.from('<html></html>') }), chromium: FAKE_CHROMIUM, discover, relay: r.relay });
+  await waitFor(() => r.open.size === 3);
+  r.play(A, 'b1 b2 b3 n4 n5 n6 n7');
+  r.play(B, 'b11 b12 b13 n14 n15 n16');
+  await new Promise(setImmediate);
+  assert.equal(s.segs.length, 0);
+  finish([B, A]);
+  assert.equal(await p, r.open.get(B));
+  assert.deepEqual(s.segs.map(x => x.bytes), [11, 12, 13, 14, 15, 16].map(ts));
+  assert.deepEqual([A, B, C].map(u => r.open.get(u).closed), [true, false, true]);
+});
+
+test('a search that fails, finds nothing or is aborted closes the candidates already being checked', async () => {
+  const PAGE = 'https://news.example/early';
+  for (const [end, code] of [[() => { throw coded('browser_unavailable'); }, 'browser_unavailable'], [() => [], 'no_stream_found'], [ac => { ac.abort(); return [A]; }, 'source_error']]) {
+    const r = scripted(), s = sinks(), ac = new AbortController();
+    const discover = async ({ onCandidate }) => { onCandidate(A); await waitFor(() => r.open.size === 1); return end(ac); };
+    await assert.rejects(openSource({ source: { kind: 'public', url: PAGE }, ...s, fetch: fakeFetch({ [PAGE]: Buffer.from('<html></html>') }), chromium: FAKE_CHROMIUM, discover, relay: r.relay, signal: ac.signal }), { code });
+    assert.equal(r.open.get(A).closed, true);
+    r.play(A, 'n1 n2 n3');
+    assert.deepEqual(s.segs, []);
+  }
 });

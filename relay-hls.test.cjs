@@ -266,3 +266,64 @@ test('firstBody is used instead of fetching the playlist URL', async () => {
   assert.deepEqual(f.calls, [seg(0), seg(1), seg(2)]);
   await relay.close();
 });
+
+test('the first segments load 3 at a time and leave in playlist order', async () => {
+  const waiting = [];
+  let most = 0;
+  const fetch = url => (url === BASE ? Promise.resolve({ url, body: Buffer.from(media(200, 5)) })
+    : new Promise(done => { waiting.push({ url, done: () => done({ url, body: ts(Number(url.match(/s(\d+)/)[1])) }) }); most = Math.max(most, waiting.length); }));
+  const h = harness();
+  const relay = relayHls({ url: BASE, fetch, history: 5, ...h });
+  while (h.segs.length < 5) { // the newest request always answers first
+    await new Promise(setImmediate);
+    waiting.pop()?.done();
+  }
+  await relay.close();
+  assert.equal(most, 3);
+  assert.deepEqual(h.segs.map(s => s.duration), [200.5, 201.5, 202.5, 203.5, 204.5]);
+  assert.deepEqual(h.segs.map(s => s.backlog), [true, true, true, true, true]);
+});
+
+test('after a failed download the segments load one at a time', async () => {
+  let active = 0, most = 0, failed = false;
+  const fetch = async url => {
+    if (url === BASE) return { url, body: Buffer.from(media(0, 3)) };
+    active++;
+    if (failed) most = Math.max(most, active);
+    await new Promise(r => setTimeout(r, 20));
+    active--;
+    if (!failed) { failed = true; throw err('timeout'); }
+    return { url, body: ts(Number(url.match(/s(\d+)/)[1])) };
+  };
+  const h = harness();
+  const relay = relayHls({ url: BASE, fetch, ...h });
+  await waitFor(() => h.segs.length === 3);
+  await relay.close();
+  assert.equal(most, 1);
+  assert.deepEqual(h.segs.map(s => s.duration), [0.5, 1.5, 2.5]);
+});
+
+test('a longer history is read only from a stream that had been running for 2 minutes', async () => {
+  for (const [first, count] of [[0, 3], [119, 3], [120, 5]]) {
+    const h = harness();
+    const relay = relayHls({ url: BASE, fetch: async url => ({ url, body: url === BASE ? Buffer.from(media(first, 6)) : ts(Number(url.match(/s(\d+)/)[1])) }), history: 5, ...h });
+    await waitFor(() => h.segs.length === count);
+    await new Promise(r => setTimeout(r, 30));
+    await relay.close();
+    assert.equal(h.segs.length, count, `first listed ${first}`);
+  }
+});
+
+test('until the first new segment the playlist is read every second, then at half its target duration', async () => {
+  let at = [], first = 0;
+  const f = fakeFetch({ ...SEGS, [BASE]: () => { at.push(Date.now()); return Buffer.from(media(first, 3).replace('TARGETDURATION:1', 'TARGETDURATION:6')); } });
+  const h = harness();
+  const relay = relayHls({ url: BASE, fetch: f, ...h });
+  await waitFor(() => at.length === 3, 4000);
+  first = 1;
+  await waitFor(() => at.length === 5, 6000);
+  await relay.close();
+  const gaps = at.slice(1).map((t, i) => t - at[i]);
+  assert.ok(gaps.slice(0, 2).every(g => g < 1500), String(gaps));
+  assert.ok(gaps[3] >= 2900, String(gaps));
+});
