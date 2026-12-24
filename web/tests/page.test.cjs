@@ -80,6 +80,7 @@ function sourceScript(id, { readyHint, label = id } = {}) {
 }
 
 const TABS = '#watch-tabs a';
+const HEADING = 'h2:text-is("Choose what to cast")';
 const tab = (page, id) => page.locator(`${TABS}[href="#/watch/${id}"]`);
 const hashOf = page => page.evaluate(() => location.hash);
 const stored = page => page.evaluate(() => localStorage.getItem('beamos.watchTab'));
@@ -122,6 +123,7 @@ describe('no source', () => {
   test('shows the link form only, with the paste prompt', () => withPage({}, async page => {
     assert.equal(await detail(page), 'Paste a stream link.');
     assert.equal(await page.locator('#watch-tabs').isVisible(), false);
+    assert.equal(await page.locator(HEADING).isVisible(), false);
     assert.equal(await hashOf(page), '#/');
     assert.equal(await page.locator('#link-form').isVisible(), true);
     const box = await page.locator('.watch').boundingBox();
@@ -153,6 +155,19 @@ describe('one source', () => {
       await assertOnly(page, 'demo');
       await tab(page, 'link').click();
       await assertOnly(page, 'link');
+    }));
+  }
+
+  for (const width of [320, 1280]) {
+    test(`${width}: the heading names the tabs and is closer to them than to the TV control`, () => withPage({
+      plugin, width, tvs: [{ id: 'a', name: 'Den', kind: 'appletv' }, { id: 'b', name: 'Office', kind: 'roku' }],
+    }, async page => {
+      assert.equal(await page.locator(HEADING).isVisible(), true);
+      assert.equal(await page.getByRole('navigation', { name: 'Choose what to cast', exact: true }).locator('a').count(), 2);
+      const [control, heading, tabs] = await Promise.all(['#tv-target', HEADING, '#watch-tabs'].map(s => page.locator(s).boundingBox()));
+      const above = heading.y - (control.y + control.height);
+      const below = tabs.y - (heading.y + heading.height);
+      assert.ok(below >= 0 && below < above, `${above} px above, ${below} px below`);
     }));
   }
 

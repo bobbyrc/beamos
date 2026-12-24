@@ -546,6 +546,10 @@ input.pin-input {
 
 /* Watch tabs: one row that scrolls inside itself; a list in the sidebar from 1024 px */
 
+.watch-tabs-title {
+  margin: 0 0 var(--s1);
+}
+
 .watch-tabs {
   position: relative; /* the tabs' offsetLeft is measured from here */
   display: flex;
@@ -854,7 +858,6 @@ input.pin-input {
   }
 
   .watch-tabs {
-    flex: none;
     flex-direction: column;
     gap: var(--s1);
     overflow: visible;
