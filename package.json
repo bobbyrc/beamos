@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "Local HLS relay for Apple TV",
+  "license": "MIT",
   "scripts": {
     "service": "node service.cjs",
     "test": "node --test *.test.cjs $(ls plugins/*/test/*.test.cjs 2>/dev/null)"

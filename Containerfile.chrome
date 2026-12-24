@@ -1,6 +1,7 @@
 # Opt-in amd64 variant of the relay image that runs Google Chrome stable instead of Playwright's bundled Chromium, plus Playwright's Firefox.
 # Layers on an already built relay image; the default Containerfile and its Chromium (including ARM) are unchanged.
-#   podman build --platform linux/amd64 -f Containerfile.chrome --build-arg BASE_IMAGE=localhost/beamos:<tag> -t localhost/beamos:<tag>-chrome .
+# This variant is never published, because Google Chrome is presumed not redistributable. Build it locally.
+#   podman build --platform linux/amd64 -f Containerfile.chrome --build-arg BASE_IMAGE=ghcr.io/bobbyrc/beamos:<version> -t localhost/beamos:<tag>-chrome .
 ARG BASE_IMAGE=localhost/beamos:latest
 
 FROM ${BASE_IMAGE} AS chrome-deb

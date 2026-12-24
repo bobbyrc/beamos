@@ -1,0 +1,246 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# A run on main or a tag may publish, so only pull request runs are cancelled.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  relay-tests:
+    name: Relay tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # Ubuntu 24.04 blocks the user namespaces that Chromium's sandbox needs, and these tests keep the sandbox on.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm test
+
+  page-tests:
+    name: Page tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: node --test web/tests/page.test.cjs web/tests/plugins-page.test.cjs
+
+  web-tests:
+    name: Web tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: pip install --require-hashes -r requirements.txt
+        working-directory: web
+      - run: python -m unittest discover -s tests -t .
+        working-directory: web
+
+  build:
+    name: Build ${{ matrix.arch }} images
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and save images
+        run: |
+          # A failing tag script must fail this step, so no pipe or process substitution here.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tags=$(sh .github/image-tags.sh "$GITHUB_REF")
+            version=${tags%% *}
+          else
+            version=pull-request
+          fi
+          # Podman, because Docker ignores .containerignore.
+          podman build -f Containerfile -t ghcr.io/bobbyrc/beamos:ci \
+            --label org.opencontainers.image.version="$version" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" .
+          podman build -f web/Containerfile -t ghcr.io/bobbyrc/beamos-web:ci \
+            --label org.opencontainers.image.version="$version" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" web
+          mkdir images
+          podman save --format docker-archive -o images/beamos.tar ghcr.io/bobbyrc/beamos:ci
+          podman save --format docker-archive -o images/beamos-web.tar ghcr.io/bobbyrc/beamos-web:ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images-${{ matrix.arch }}
+          path: images/
+          compression-level: 1
+          retention-days: 7
+          if-no-files-found: error
+
+  compose:
+    name: Compose smoke (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images-${{ matrix.arch }}
+          path: images/
+      - run: |
+          docker load -i images/beamos.tar
+          docker load -i images/beamos-web.tar
+      - run: VERSION=ci bash deploy/verify/compose-smoke.sh
+
+  podman:
+    name: Podman smoke (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    env:
+      PODMAN: sudo podman
+      IMAGE: ghcr.io/bobbyrc/beamos:ci
+      WEB_IMAGE: ghcr.io/bobbyrc/beamos-web:ci
+      RELAY_NETWORK: bridge
+      WEB_NETWORK: bridge
+    # units-systemd.sh is not run: it needs Podman 5 and the runner has Podman 4.9.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images-${{ matrix.arch }}
+          path: images/
+      - run: |
+          sudo podman load -i images/beamos.tar
+          sudo podman load -i images/beamos-web.tar
+      - run: bash deploy/verify/verify.sh
+      # The three steps below run even if an earlier one failed, so every report appears.
+      # They share secret names, so they stay sequential.
+      - if: ${{ !cancelled() }}
+        run: bash deploy/verify/service-smoke.sh
+      - if: ${{ !cancelled() }}
+        run: bash deploy/verify/socket-smoke.sh
+      - if: ${{ !cancelled() }}
+        run: bash deploy/verify/web-smoke.sh
+
+  # Never published, and publishing does not wait for it: it needs a pinned package that Google may withdraw.
+  chrome:
+    name: Chrome variant (amd64, never published)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images-amd64
+          path: images/
+      - run: |
+          sudo podman load -i images/beamos.tar
+          sudo podman build -f Containerfile.chrome --build-arg BASE_IMAGE=ghcr.io/bobbyrc/beamos:ci -t localhost/beamos:ci-chrome .
+      - run: |
+          version=$(sed -n 's/.*Google Chrome \([0-9][0-9.]*\).*/\1/p' Containerfile.chrome)
+          EXPECT_CHROME_VERSION="$version" bash deploy/verify/verify.sh
+        env:
+          PODMAN: sudo podman
+          IMAGE: localhost/beamos:ci-chrome
+
+  manifest:
+    name: Assemble both architectures (no push)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh .github/image-tags.test.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: images-*
+          merge-multiple: false
+      - run: bash .github/publish.sh "oci:$RUNNER_TEMP" dry-run
+
+  publish:
+    name: Publish images
+    # No status function: the implicit success() still applies, so a failed job blocks publishing.
+    if: github.event_name == 'push'
+    needs: [relay-tests, page-tests, web-tests, build, compose, podman, manifest]
+    # One release at a time, so that latest never mixes two versions. A running publish is never cancelled.
+    concurrency:
+      group: publish-${{ github.ref_type }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: images-*
+          merge-multiple: false
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GITHUB_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Publish
+        run: |
+          tags=$(sh .github/image-tags.sh "$GITHUB_REF")
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            remote=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main)
+            case $remote in
+              "$GITHUB_SHA"*) ;;
+              *) echo "A newer commit is on main; it will publish edge. Skipping."; exit 0 ;;
+            esac
+          fi
+          bash .github/publish.sh docker://ghcr.io/bobbyrc $tags

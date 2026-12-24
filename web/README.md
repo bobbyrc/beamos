@@ -99,6 +99,8 @@ Startup fails with a message that names the bad field and never prints values.
 
 The secrets are Podman file secrets, mounted read-only under `/run/secrets` and readable only by UID 10001. Podman never receives a secret value through an environment variable, a command-line argument or shell history.
 
+The web image is published as `ghcr.io/bobbyrc/beamos-web`. Docker Compose users run `docker compose run --rm setup` instead of the steps in this section ([deploy/README.md section 13](../deploy/README.md#13-docker-compose)).
+
 | Secret | Mounted at | Contents |
 |---|---|---|
 | `beamos-token` | `/run/secrets/beamos-token` | Service bearer token |
@@ -118,7 +120,7 @@ podman secret create beamos-web-password-hash ~/.config/beamos/password-hash
 To make the password hash, run the tool in the image. It asks for the password twice without echoing it and prints the hash. Copy the hash into `~/.config/beamos/password-hash` with an editor:
 
 ```sh
-podman run --rm -it --user 10001:10001 localhost/beamos-web:dev python -m beamos_web hash-password
+podman run --rm -it --user 10001:10001 localhost/beamos-web:latest python -m beamos_web hash-password
 ```
 
 Mount each secret as a file owned by UID 10001:
@@ -173,7 +175,7 @@ The tool mounts only a dedicated pairing directory, `~/.config/beamos/pairing`, 
 ```sh
 mkdir -p ~/.config/beamos/pairing && chmod 700 ~/.config/beamos ~/.config/beamos/pairing
 podman run --rm -it --userns=keep-id --user "$(id -u):$(id -g)" -v ~/.config/beamos/pairing:/pairing:Z \
-  localhost/beamos-web:dev \
+  localhost/beamos-web:latest \
   python -m beamos_web pair --id living-room --name 'Living Room' --host 192.168.1.50 --file /pairing/tvs.json
 ```
 
@@ -399,7 +401,7 @@ The API is off until you add keys. Each project gets its own key.
 ```sh
 mkdir -p ~/.config/beamos/api-keys && chmod 700 ~/.config/beamos/api-keys
 podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" -v ~/.config/beamos/api-keys:/keys:Z \
-  localhost/beamos-web:dev \
+  localhost/beamos-web:latest \
   python -m beamos_web api-key new --project media-bot --keys-file /keys/keys.json --token-file /keys/media-bot.key
 ```
 
@@ -417,7 +419,7 @@ It is mounted with the other secrets (see [Secrets](#secrets)). The file is read
 
 ```sh
 podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" -v ~/.config/beamos/api-keys:/keys:Z \
-  localhost/beamos-web:dev \
+  localhost/beamos-web:latest \
   python -m beamos_web api-key revoke --project media-bot --keys-file /keys/keys.json
 ```
 
@@ -451,7 +453,7 @@ podman run --rm -it --user 10001:10001 \
   --secret beamos-web-password-hash,type=mount,uid=10001,gid=10001,mode=0400 \
   --secret beamos-tvs,type=mount,uid=10001,gid=10001,mode=0400 \
   -e BEAMOS_API_SOCKET=/run/beamos/api.sock -e BEAMOS_WEB_ORIGIN=https://beamos.example.com \
-  localhost/beamos-web:dev \
+  localhost/beamos-web:latest \
   sh -c 'BEAMOS_TOKEN="$(cat /run/secrets/beamos-token)" BEAMOS_WEB_PASSWORD_HASH="$(cat /run/secrets/beamos-web-password-hash)" exec python -m beamos_web diagnose --tv living-room --wait 10'
 ```
 
@@ -482,7 +484,7 @@ podman run --rm -it --user 10001:10001 \
   -v beamos-web-state:/var/lib/beamos-web:ro \
   -e BEAMOS_WEB_STATE_DIR=/var/lib/beamos-web \
   -e BEAMOS_API_SOCKET=/run/beamos/api.sock -e BEAMOS_WEB_ORIGIN=https://beamos.example.com \
-  localhost/beamos-web:dev \
+  localhost/beamos-web:latest \
   sh -c 'BEAMOS_TOKEN="$(cat /run/secrets/beamos-token)" BEAMOS_WEB_PASSWORD_HASH="$(cat /run/secrets/beamos-web-password-hash)" exec python -m beamos_web diagnose --tv <id> --wait 10'
 ```
 
@@ -623,7 +625,7 @@ Run these once on a real Apple TV after deploying. You need the TV, its remote, 
 1. **The pinned pyatv is in the image.** Run `podman exec beamos-web python -c "import beamos_web.devices.airplay, pyatv.protocols.airplay as a; print(a.AirPlayVideoV2Player.__mro__[1].__name__)"`. Expect `AirPlayVideoV2Player` and no error.
 2. **Apple TV saved without AirPlay credentials.** Open Settings. Each such Apple TV shows "Needs pairing again before it can play." Casting to one fails at once with "… needs to be paired again before it can play." (no wait, no spinner on the TV).
 3. **Pair both steps.** In Settings choose **Pair again** on one Apple TV. Because it already has control credentials, the panel asks only for the AirPlay PIN: enter the PIN the TV shows. Then remove a second test TV (or use a new address) and add it with **Add Apple TV**: the TV shows a first PIN (step 2 of 3), then a second PIN for AirPlay (step 3 of 3). Expect "Paired <name>." and no "Needs pairing" line. In the log expect `pairing finished tv=<id>` twice for the new TV and no PIN or credential anywhere.
-   - CLI alternative: `podman run --rm -it --userns=keep-id --user "$(id -u):$(id -g)" -v ~/.config/beamos/pairing:/pairing:Z localhost/beamos-web:dev python -m beamos_web pair --id <id> --name "<name>" --host <ip> --file /pairing/tvs.json` asks for the Companion PIN, then the AirPlay PIN.
+   - CLI alternative: `podman run --rm -it --userns=keep-id --user "$(id -u):$(id -g)" -v ~/.config/beamos/pairing:/pairing:Z localhost/beamos-web:latest python -m beamos_web pair --id <id> --name "<name>" --host <ip> --file /pairing/tvs.json` asks for the Companion PIN, then the AirPlay PIN.
 4. **Cast.** Cast a live stream to that TV. Expect the native player on the TV (no separate app), picture within the usual stream wait, and the page "Playing on <name> · Playing over AirPlay." Log: `tv=<id> airplay=playing`, then `cast tv=<id> phase=playing`. Let it play at least 10 minutes: the picture keeps going and nothing new is logged for that TV.
 5. **Stop.** Press **Stop** on the page. Expect the TV to leave the player within a few seconds. Log: `tv=<id> airplay=ended`.
 6. **Move.** With two paired TVs, cast to TV A, then **Move** to TV B. Expect B to start playing, then A to leave the player and go home. Log: `airplay=playing` for B, `airplay=ended` for A.

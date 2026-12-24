@@ -8,6 +8,7 @@ import logging
 import plistlib
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
@@ -270,9 +271,11 @@ class NameAndIdTests(Base):
 
 class LimitTests(Base):
     async def test_never_more_sockets_than_the_limit(self):
+        # wall-clock limits off: under CPU load a short connect timeout misses devices, and this test checks the socket cap
         for i in range(1, 31):
             await self.home.apple(f"192.0.2.{i}", delay=0.05)
-        found = await self.scan(self.prober(limit=5))
+        with unittest.mock.patch.object(discovery, "SWEEP_BUDGET", 1e6):
+            found = await self.scan(self.prober(limit=5, connect_timeout=30, read_timeout=30))
         self.assertEqual(len(found), 30)
         self.assertLessEqual(self.home.peak, 5)
         self.assertGreater(self.home.peak, 1)

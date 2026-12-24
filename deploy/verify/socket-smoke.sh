@@ -170,9 +170,10 @@ expect_peer_err() {
 }
 
 # Scans /proc for the node process running as uid 10001 and prints its capability sets.
+# Matched by command line, because Node 24 names its main thread MainThread.
 CAPS_SH='for d in /proc/[0-9]*; do
   s=$d/status; [ -r "$s" ] || continue
-  grep -q "^Name:[[:space:]]*node$" "$s" 2>/dev/null || continue
+  tr "\0" " " < "$d/cmdline" 2>/dev/null | grep -q "^node " || continue
   grep -q "^Uid:[[:space:]]*10001[[:space:]]" "$s" 2>/dev/null || continue
   grep -E "^Cap(Eff|Prm|Bnd):" "$s"; exit 0
 done; echo NO_NODE_10001 >&2; exit 1'

@@ -1,0 +1,175 @@
+# Beamos on Docker Compose: the same two containers and protections as deploy/*.service.
+# Quick start: README.md. What Docker does differently from rootless Podman: deploy/README.md, "Docker Compose".
+name: beamos
+
+services:
+  relay:
+    image: ghcr.io/bobbyrc/beamos:${BEAMOS_VERSION:-latest}
+    restart: unless-stopped
+    # The default bridge, because only there does Docker hand over the host's real DNS servers. On its own
+    # networks Docker answers DNS on loopback, which the relay's firewall blocks.
+    network_mode: bridge
+    ports:
+      - "${BEAMOS_LAN_IP:?set it in .env}:18763:18763"
+    environment:
+      BEAMOS_HOST: 0.0.0.0
+      BEAMOS_BASE_URL: http://${BEAMOS_LAN_IP}:18763
+      BEAMOS_PUBLIC_HTTPS: ${BEAMOS_PUBLIC_HTTPS:-}
+      BEAMOS_ALLOWED_CLIENTS: ${BEAMOS_ALLOWED_CLIENTS:-}
+      BEAMOS_EGRESS_DENY: ${BEAMOS_EGRESS_DENY:-}
+      BEAMOS_HLS_LOG: ${BEAMOS_HLS_LOG:-}
+      BEAMOS_API_SOCKET: /run/beamos/api.sock
+      BEAMOS_PLUGIN_STORE: /var/lib/beamos-plugins
+    volumes:
+      - control:/run/beamos
+      - plugins:/var/lib/beamos-plugins:ro
+      - relay-secrets:/run/secrets:ro
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=256m
+    shm_size: 256m
+    # The entrypoint needs these to install the firewall, and drops them all before the service starts.
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETUID, SETGID, SETPCAP, SYS_CHROOT, CHOWN]
+    security_opt:
+      - no-new-privileges
+      # Docker's default profile plus the two calls Chromium's own sandbox needs.
+      - seccomp=./seccomp.json
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 2
+    pids_limit: 512
+    healthcheck:
+      # Over the control socket as uid 10001: the firewall blocks loopback, and 401 proves the API answers.
+      test:
+        - CMD
+        - setpriv
+        - --reuid=10001
+        - --regid=10001
+        - --clear-groups
+        - --inh-caps=-all
+        - --bounding-set=-all
+        - node
+        - -e
+        - "require('http').get({socketPath:'/run/beamos/api.sock',path:'/streams/current'},r=>process.exit(r.statusCode===401?0:1)).on('error',()=>process.exit(1))"
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      start_interval: 2s
+
+  web:
+    image: ghcr.io/bobbyrc/beamos-web:${BEAMOS_VERSION:-latest}
+    restart: unless-stopped
+    depends_on: [relay]
+    # Loopback only: your TLS proxy on this host is the way in.
+    ports:
+      - "127.0.0.1:18764:18764"
+    user: "10001:10001"
+    environment:
+      BEAMOS_API_SOCKET: /run/beamos/api.sock
+      BEAMOS_WEB_ORIGIN: ${BEAMOS_WEB_ORIGIN:?set it in .env}
+      BEAMOS_WEB_STATE_DIR: /var/lib/beamos-web
+      BEAMOS_PLUGIN_STORE: /var/lib/beamos-plugins
+    volumes:
+      - control:/run/beamos:ro
+      - web-state:/var/lib/beamos-web
+      - plugins:/var/lib/beamos-plugins
+      - web-secrets:/run/secrets:ro
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 256
+    command:
+      - /bin/sh
+      - -ec
+      - >-
+        for f in beamos-token beamos-web-password-hash beamos-tvs; do
+        [ -s "/run/secrets/$$f" ] || { echo "beamos-web: secret $$f missing or empty; run: docker compose run --rm setup" >&2; exit 66; }; done;
+        BEAMOS_TOKEN=$$(cat /run/secrets/beamos-token); BEAMOS_WEB_PASSWORD_HASH=$$(cat /run/secrets/beamos-web-password-hash);
+        export BEAMOS_TOKEN BEAMOS_WEB_PASSWORD_HASH; exec python -m beamos_web
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18764/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      start_interval: 2s
+
+  # Run once, by hand: docker compose run --rm setup
+  # Writes the secret files. Compose cannot set the owner and mode of its own file secrets, and the relay's
+  # copy of the token must be readable by root only, so each container gets a volume of its own.
+  setup:
+    image: ghcr.io/bobbyrc/beamos-web:${BEAMOS_VERSION:-latest}
+    profiles: [setup]
+    user: "0:0"
+    volumes:
+      - relay-secrets:/relay
+      - web-secrets:/web
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=16m,mode=0700
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges]
+    command:
+      - python
+      - -c
+      - |
+        import contextlib, io, json, os, secrets, sys
+        from beamos_web import auth, config, pair
+
+        def save(path, text, owner):
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+            os.chown(path, owner, owner)
+
+        if os.listdir("/relay") or os.listdir("/web"):
+            sys.exit("Already set up. To start again, see deploy/README.md, \"Docker Compose\".")
+        print("Your first TV. You can add more on the web page.")
+        kind = input("Kind (appletv, chromecast, firetv or roku): ").strip()
+        name = input("Name: ").strip()
+        host = input("IPv4 address: ").strip()
+        tvs = "/tmp/tvs.json"
+        if kind == "appletv":
+            # A TV paired for control only is kept; its AirPlay half is finished in Settings on the web page.
+            if pair.main(["--id", "tv-1", "--name", name, "--host", host, "--file", tvs]) and not os.path.exists(tvs):
+                sys.exit("Nothing was saved. Run setup again.")
+        else:
+            with open(tvs, "w") as f:
+                json.dump([{"id": "tv-1", "name": name, "host": host, "kind": kind}], f)
+        with open(tvs) as f:
+            tvs = f.read()
+        try:
+            config.parse_tvs(tvs)
+        except config.ConfigError as error:
+            sys.exit(f"{error}. Nothing was saved. Run setup again.")
+        print("Choose the Beamos password.")
+        hashed = io.StringIO()
+        with contextlib.redirect_stdout(hashed):
+            while auth.main_hash_password():
+                pass
+        token = secrets.token_hex(32)
+        save("/relay/beamos-token", token, 0)
+        save("/web/beamos-token", token, 10001)
+        save("/web/beamos-web-password-hash", hashed.getvalue().strip(), 10001)
+        save("/web/beamos-tvs", tvs, 10001)
+        print("Done. Start Beamos with: docker compose up -d --wait")
+
+volumes:
+  # Holds only the socket between the two containers, so it can live in memory with every mount restriction.
+  control:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: nosuid,nodev,noexec,size=1m,mode=0700,uid=10001,gid=10001
+  plugins:
+  web-state:
+  relay-secrets:
+  web-secrets:
