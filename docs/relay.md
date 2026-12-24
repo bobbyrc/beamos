@@ -54,7 +54,7 @@ Every API request needs `Authorization: Bearer <token>` and uses JSON. The playl
 | `POST /plugins/reload` (no body) | Reloads the installed plugins and returns the same body. 409 `{"error":"busy"}` unless the stream state is `idle` or `failed`. Reloads never overlap; a second one waits. |
 | `PUT /clients` with `{"clients": null}` or `{"clients": ["<IPv4 or CIDR>", ...]}` | Sets the list of addresses allowed to fetch video; returns 200 with the same body. At most 64 entries, each an IPv4 address or IPv4 CIDR. 400 `{"error":"invalid_request"}` otherwise. The list is held in memory only and is `null` after a start. When it is not `null`, a playlist or segment request from an address that matches no entry gets 403 `{"error":"forbidden"}`, and that request is not logged with its path token. The API routes above are never restricted by this list. |
 
-A plugin, built in or installed, can add more authenticated routes, and it supplies the listings that `choiceId` refers to. Without a plugin that adds them, its plugin routes answer 404 and every `choiceId` gets 400 `unsupported_url`. See PLUGINS.md.
+A plugin, built in or installed, can add more authenticated routes, and it supplies the listings that `choiceId` refers to. Without one, any other path answers 404 and every `choiceId` gets 400 `unsupported_url`. See PLUGINS.md.
 
 ### Current stream response
 

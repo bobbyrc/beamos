@@ -5,6 +5,9 @@ const relayTvPlayer = require('./relay-tvplayer.cjs');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { createCore, loadInstalled } = require('./relay-plugins.cjs');
 
 const TOKEN = 'x'.repeat(40);
 const OK = 'https://ok.example/watch/1';
@@ -1270,4 +1273,222 @@ test('readConfig refuses a relative or empty BEAMOS_PLUGINS_DIR and returns an a
   assert.throws(() => readConfig({ ...good, BEAMOS_PLUGINS_DIR: '' }), /BEAMOS_PLUGINS_DIR must be an absolute path/);
   assert.equal(readConfig({ ...good, BEAMOS_PLUGINS_DIR: '/opt/beamos/plugins' }).pluginsDir, '/opt/beamos/plugins');
   assert.equal('pluginsDir' in readConfig(good), false);
+});
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const CLAIM_URL = 'https://site.example/live/x';
+
+test('GET /plugins needs auth and lists built-in and installed plugins sorted by name, built-in first on a clash', () => withService(async h => {
+  assert.equal((await h.api('GET', '/plugins', { auth: false })).status, 401);
+  const r = await h.api('GET', '/plugins');
+  assert.deepEqual(r.body, { plugins: [
+    { name: 'alpha', source: 'installed', loaded: true, error: null },
+    { name: 'beta', source: 'built-in', loaded: true, error: null },
+    { name: 'beta', source: 'installed', loaded: false, error: 'a built-in plugin has this name' },
+  ] });
+}, {
+  plugins: [{ name: 'beta', instance: {} }],
+  loadInstalled: () => [{ name: 'beta', error: 'a built-in plugin has this name' }, { name: 'alpha', instance: {} }],
+}));
+
+test('an installed plugin that claims a URL after a reload opens it', () => {
+  const opened = [];
+  let current = [];
+  const claim = { name: 'hello', instance: {
+    parseSource: url => (url === CLAIM_URL ? { kind: 'public', url } : null),
+    open: arg => { opened.push(arg); return Promise.resolve({ close() {} }); },
+  } };
+  return withService(async h => {
+    current = [claim];
+    assert.equal((await h.api('POST', '/plugins/reload')).status, 200);
+    assert.equal((await post(h, CLAIM_URL)).status, 202);
+    assert.equal(opened.length, 1);
+    assert.equal(h.src.opened.length, 0);
+  }, { loadInstalled: () => current });
+});
+
+test('a reload answers 409 busy while a stream is starting, ready or recovering, and 200 when idle or failed', () => withService(async h => {
+  assert.equal((await post(h)).status, 202);
+  assert.deepEqual((await h.api('POST', '/plugins/reload')).body, { error: 'busy' });
+  await h.api('DELETE', '/streams/current');
+  assert.equal((await h.api('POST', '/plugins/reload')).status, 200);
+  await startAndReady(h);
+  assert.equal((await h.api('POST', '/plugins/reload')).status, 409);
+  h.advance(20001);
+  h.service.tick();
+  assert.equal(h.service.snapshot().state, 'recovering');
+  assert.equal((await h.api('POST', '/plugins/reload')).status, 409);
+  await h.api('DELETE', '/streams/current');
+  await post(h);
+  h.src.opened.at(-1).onError('encrypted_media');
+  assert.equal(h.service.snapshot().state, 'failed');
+  assert.equal((await h.api('POST', '/plugins/reload')).status, 200);
+}));
+
+test('two reloads at once never overlap and both answer 200', () => {
+  const calls = [];
+  const slowClose = { name: 'hello', instance: { close: () => { calls.push('close'); return pause(20); } } };
+  return withService(async h => {
+    const [a, b] = await Promise.all([h.api('POST', '/plugins/reload'), h.api('POST', '/plugins/reload')]);
+    assert.deepEqual([a.status, b.status], [200, 200]);
+    assert.deepEqual(calls, ['load', 'close', 'load', 'close', 'load']);
+  }, { loadInstalled: () => { calls.push('load'); return [slowClose]; } });
+});
+
+test('a close that throws or never settles does not block a reload', { timeout: 15000 }, () => {
+  const current = [
+    { name: 'a-throws', instance: { close: () => { throw new Error('boom'); } } },
+    { name: 'b-hangs', instance: { close: () => new Promise(() => {}) } },
+  ];
+  return withService(async h => {
+    const t0 = Date.now();
+    const r = await h.api('POST', '/plugins/reload');
+    assert.equal(r.status, 200);
+    assert.ok(Date.now() - t0 < 8000);
+    assert.equal(r.body.plugins.length, 2);
+  }, { loadInstalled: () => current });
+});
+
+test('a stream posted while a reload waits on a close is handled by the new plugin set', () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const counts = { oldAsked: 0, oldOpened: 0, newOpened: 0 };
+  const claim = (onAsk, onOpen) => ({
+    parseSource: url => { onAsk(); return { kind: 'public', url }; },
+    open: () => { onOpen(); return Promise.resolve({ close() {} }); },
+  });
+  const old = { name: 'old', instance: { ...claim(() => counts.oldAsked++, () => counts.oldOpened++), close: () => gate } };
+  const fresh = { name: 'fresh', instance: claim(() => {}, () => counts.newOpened++) };
+  let current = [old];
+  return withService(async h => {
+    current = [fresh];
+    const reloading = h.api('POST', '/plugins/reload');
+    await pause(20);
+    const posted = post(h, CLAIM_URL);
+    await pause(20);
+    release();
+    assert.equal((await reloading).status, 200);
+    assert.equal((await posted).status, 202);
+    assert.deepEqual(counts, { oldAsked: 0, oldOpened: 0, newOpened: 1 });
+  }, { loadInstalled: () => current });
+});
+
+test('an installed plugin whose route clashes with a core path, a built-in or an earlier installed one is skipped, closed and reported', () => {
+  const closed = [];
+  const handler = () => ({ json: { ok: 1 } });
+  const plug = (name, path) => ({ name, instance: { routes: [{ method: 'GET', path, handler }], close: () => { closed.push(name); } } });
+  return withService(async h => {
+    assert.deepEqual((await h.api('GET', '/hello')).body, { ok: 1 });
+    assert.deepEqual((await h.api('GET', '/site')).body, { ok: 1 });
+    assert.equal((await h.api('GET', '/plugins')).status, 200);
+    const r = await h.api('GET', '/plugins');
+    assert.deepEqual(r.body.plugins.filter(p => p.source === 'installed').map(p => [p.name, p.loaded, p.error]), [
+      ['a-core', false, 'route GET /plugins clashes with a core route'],
+      ['b-built', false, 'route GET /site clashes with plugin "site"'],
+      ['c-first', true, null],
+      ['d-second', false, 'route GET /hello clashes with plugin "c-first"'],
+    ]);
+    assert.deepEqual(closed.sort(), ['a-core', 'b-built', 'd-second']);
+  }, {
+    plugins: [{ name: 'site', instance: { routes: [{ method: 'GET', path: '/site', handler }] } }],
+    loadInstalled: () => [plug('a-core', '/plugins'), plug('b-built', '/site'), plug('c-first', '/hello'), plug('d-second', '/hello')],
+  });
+});
+
+test('a token that appears in a reported plugin error is redacted from the response and the log', () => {
+  const handler = () => ({});
+  const route = `/${TOKEN}`;
+  const plug = name => ({ name, instance: { routes: [{ method: 'GET', path: route, handler }] } });
+  return withService(async h => {
+    const r = await h.api('GET', '/plugins');
+    assert.equal(r.text.includes(TOKEN), false);
+    assert.ok(r.text.includes('[redacted]'));
+    assert.equal(JSON.stringify(h.logLines).includes(TOKEN), false);
+    assert.ok(h.logLines.some(line => line.event === 'plugin_skipped' && line.plugin === 'second'));
+  }, { loadInstalled: () => [plug('first'), plug('second')] });
+});
+
+test('a store that cannot be read is logged and the service stays up with no installed plugins', () => withService(async h => {
+  assert.deepEqual((await h.api('GET', '/plugins')).body, { plugins: [] });
+  assert.deepEqual(h.logLines.filter(line => line.event === 'plugins_unreadable'), [{ event: 'plugins_unreadable', error: 'EACCES' }]);
+  assert.equal((await h.api('GET', '/streams/current')).status, 200);
+}, {
+  loadInstalled: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); },
+}));
+
+test('without an installed store GET /plugins lists the built-ins and a reload answers 200', () => withService(async h => {
+  const expected = { plugins: [{ name: 'site', source: 'built-in', loaded: true, error: null }] };
+  assert.deepEqual((await h.api('GET', '/plugins')).body, expected);
+  const r = await h.api('POST', '/plugins/reload');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, expected);
+}, { plugins: [{ name: 'site', instance: {} }] }));
+
+test('service.close() during a reload closes an installed instance exactly once', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let closes = 0;
+  const h = await setup({ loadInstalled: () => [{ name: 'hello', instance: { close: () => { closes++; return gate; } } }] });
+  const reloading = h.api('POST', '/plugins/reload');
+  await pause(20);
+  const closing = h.service.close();
+  release();
+  await closing;
+  await reloading.catch(() => {});
+  assert.equal(closes, 1);
+});
+
+test('/plugins and /plugins/reload refuse the wrong method with 405 and an allow header', () => withService(async h => {
+  let r = await h.api('POST', '/plugins');
+  assert.equal(r.status, 405);
+  assert.equal(r.headers.get('allow'), 'GET');
+  r = await h.api('GET', '/plugins/reload');
+  assert.equal(r.status, 405);
+  assert.equal(r.headers.get('allow'), 'POST');
+  assert.equal((await h.api('GET', '/plugins', { auth: false })).status, 401);
+}));
+
+test('readConfig takes BEAMOS_PLUGIN_STORE only as an absolute path and returns it as pluginStore', () => {
+  const good = { BEAMOS_HOST: '192.168.1.20', BEAMOS_BASE_URL: 'http://192.168.1.20:18763', BEAMOS_TOKEN: TOKEN };
+  assert.throws(() => readConfig({ ...good, BEAMOS_PLUGIN_STORE: 'store' }), /BEAMOS_PLUGIN_STORE must be an absolute path/);
+  assert.throws(() => readConfig({ ...good, BEAMOS_PLUGIN_STORE: '' }), /BEAMOS_PLUGIN_STORE must be an absolute path/);
+  assert.equal(readConfig({ ...good, BEAMOS_PLUGIN_STORE: '/var/beamos' }).pluginStore, '/var/beamos');
+  assert.equal('pluginStore' in readConfig(good), false);
+});
+
+function socketRequest(socketPath, method, urlPath) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ agent: false, socketPath, method, path: urlPath, headers: { authorization: `Bearer ${TOKEN}` } }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('over the socket, reload reads the installed files: changed code answers, and a removed plugin is 404', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beamos-e2e-'));
+  fs.chmodSync(dir, 0o700);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = path.join(dir, 'store');
+  const socketPath = path.join(dir, 'api.sock');
+  const relay = v => `module.exports = { apiVersion: 1, create: () => ({ routes: [{ method: 'GET', path: '/hello', handler: () => ({ json: { v: ${v} } }) }] }) };\n`;
+  const pluginDir = path.join(store, 'installed', 'hello');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, 'relay.cjs'), relay(1));
+  const service = createService({
+    host: '127.0.0.1', port: 0, baseUrl: 'http://192.168.1.20:18763', token: TOKEN, socketPath, tickMs: 0, log: () => {},
+    loadInstalled: () => loadInstalled(store, createCore(), path.join(dir, 'plugins')),
+  });
+  t.after(() => service.close());
+  await service.listen();
+  assert.deepEqual(await socketRequest(socketPath, 'GET', '/hello'), { status: 200, body: { v: 1 } });
+  fs.writeFileSync(path.join(pluginDir, 'relay.cjs'), relay(2));
+  assert.equal((await socketRequest(socketPath, 'POST', '/plugins/reload')).status, 200);
+  assert.deepEqual(await socketRequest(socketPath, 'GET', '/hello'), { status: 200, body: { v: 2 } });
+  fs.rmSync(pluginDir, { recursive: true });
+  assert.equal((await socketRequest(socketPath, 'POST', '/plugins/reload')).status, 200);
+  assert.equal((await socketRequest(socketPath, 'GET', '/hello')).status, 404);
 });

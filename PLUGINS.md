@@ -32,7 +32,7 @@ plugins/<name>/
 
 ## 2. Trust
 
-A plugin is code you run. It runs with the full rights of the program that loads it. It is not sandboxed. The symlink check (section 3) catches mistakes, such as a link that points outside the directory. It does not stop a hostile plugin. A plugin can read the relay token, the saved TV credentials and the password hash. Anyone who has the Beamos password can install code from the Plugins tab, so the password now protects code execution on the server, not only casting: use a strong one. Install only code you have read. The tab shows the exact commit it found, so read that commit first.
+A plugin is code you run. It runs with the full rights of the program that loads it. It is not sandboxed. The symlink check (section 3) catches mistakes, such as a link that points outside the directory. It does not stop a hostile plugin. The relay half runs in the relay and can read the relay token. The web half runs in the web program and can read the relay token, the saved TV credentials, the password hash and the GitHub sign-in. Anyone who has the Beamos password can install code from the Plugins tab, so the password now protects code execution on the server, not only casting: use a strong one. Install only code you have read. The tab shows the exact commit it found, so read that commit first.
 
 ## 3. Loading
 
@@ -57,7 +57,7 @@ Plugin error: plugin "<name>": <reason>
 
   The reason is the first line of the error. Problems include a bad name, a symlink that leaves the plugins directory (a link into another plugin is allowed), a wrong or missing `apiVersion`, a `create` that throws or does not return an object, a bad route, and a route that clashes with a core route or another plugin's route.
 - An installed plugin that fails to load never stops either program. It is skipped, and its error is shown in the Plugins tab and in `GET /plugins`. The error is one line, with no path outside the plugin and no secret. The relay logs `plugin_skipped` with `plugin` and `error`, and every other plugin loads. If the store cannot be read at all, the relay logs `plugins_unreadable` and runs without installed plugins.
-- For an installed plugin the same checks apply, plus a missing or bad manifest (see Manifest), and a route that clashes (section 4). A symlink in an installed plugin must stay inside that plugin's own directory.
+- For an installed plugin the same checks apply. A symlink in an installed plugin must stay inside that plugin's own directory, and a route that clashes skips the plugin (section 4). The relay does not read the manifest; the web program checks it when it installs.
 - This covers loading only. A plugin that later throws outside a call from core (a timer, an unhandled promise) or calls `process.exit` still ends the program, as any code in it would.
 
 Reload (`POST /plugins/reload`, see [docs/relay.md](docs/relay.md#api)):
@@ -172,7 +172,7 @@ Firefox: the opt-in Chrome image (`Containerfile.chrome`) also holds Playwright'
 
 ### From the Plugins tab
 
-Open the **Plugins** tab of the web page (top level, beside Watch and Settings). Paste a GitHub link. The tab shows what the plugin is and the exact commit it found, and you confirm with the Beamos password. Update and remove are in the same tab. Installing needs no image rebuild, no container restart and no new sign-in. Installed plugins are kept in the store (section 3). Read the commit before you confirm: it is code with the relay's full rights (section 2).
+Open the **Plugins** tab of the web page (top level, beside Watch and Settings). Paste a GitHub link. The tab shows what the plugin is and the exact commit it found, and you confirm with the Beamos password. Update and remove are in the same tab. Installing needs no image rebuild, no container restart and no new sign-in. Installed plugins are kept in the store (section 3). Read the commit before you confirm: it is code with the full rights of the programs that load it (section 2).
 
 For a private repository, sign in to GitHub in the Plugins tab and choose which repositories Beamos may read. The sign-in is saved by the web program in its state volume (`beamos-web-state`), not in the plugin store.
 
