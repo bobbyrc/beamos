@@ -24,13 +24,33 @@ function createCore({ publicHttps = false } = {}) {
 
 const within = (root, p) => fs.realpathSync(p).startsWith(root + path.sep);
 
-function checkLinks(root, dir) {
+function checkLinks(root, dir, owner = 'the plugins directory') {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, entry.name);
     if (entry.isSymbolicLink()) {
-      if (!within(root, p)) throw new Error('a symlink leaves the plugins directory');
-    } else if (entry.isDirectory()) checkLinks(root, p);
+      if (!within(root, p)) throw new Error(`a symlink leaves ${owner}`);
+    } else if (entry.isDirectory()) checkLinks(root, p, owner);
   }
+}
+
+// shortcut: CommonJS only; code loaded with import() and a changed package.json stay cached until a restart, revisit if a plugin needs them
+function forget(prefix) {
+  const { _pathCache: pathCache } = require('node:module');
+  for (const file of Object.keys(require.cache)) if (file.startsWith(prefix)) delete require.cache[file];
+  module.children = module.children.filter(child => !child.filename?.startsWith(prefix));
+  for (const key of Object.keys(pathCache)) if (String(pathCache[key]).startsWith(prefix)) delete pathCache[key];
+}
+
+// One line for a person: the plugin's own path is relative, other absolute paths and URL queries are hidden.
+function describe(dir, error) {
+  let text;
+  try { text = String(error?.message ?? error); } catch { return 'unknown error'; }
+  return text.split('\n')[0]
+    .replaceAll(dir + path.sep, '')
+    .replace(/(https?:\/\/[^\s'"`?#]*)[?#][^\s'"`]*/g, '$1')
+    .replace(/(['"`])(?:file:\/\/)?\/(?!\/)[^'"`]*\1/g, '$1[path]$1')
+    .replace(/(?:file:\/\/|(?<![\w.\/-]))\/(?!\/)[^\s'"`]+/g, '[path]')
+    .replace(/[\p{C}\u2028\u2029]/gu, '') || 'unknown error';
 }
 
 function checkInstance(instance) {
@@ -49,7 +69,11 @@ function loadPlugin(root, name, core) {
   if (plugin?.apiVersion !== API_VERSION) throw new Error(`apiVersion must be ${API_VERSION}`);
   if (typeof plugin.create !== 'function') throw new Error('create is missing');
   const instance = plugin.create(core);
-  checkInstance(instance);
+  try { checkInstance(instance); } catch (error) {
+    // What create() started must stop, also when it was async; a rejected one must not be an unhandled rejection.
+    Promise.resolve(instance).then(refused => refused?.close?.()).catch(() => {});
+    throw error;
+  }
   return { name, instance };
 }
 
@@ -79,6 +103,32 @@ const matches = (route, target) => (typeof route === 'string' ? route === target
 // Two patterns are compared by text only; the service matches its own routes first, so an overlap missed here still cannot shadow one.
 const overlap = (a, b) => (typeof b === 'string' ? matches(a, b) : typeof a === 'string' ? b.test(a) : a.source === b.source);
 
+// Installed plugins: one bad plugin is reported and skipped, never thrown, so the others still load.
+function loadInstalled(store, core, builtInDir) {
+  const root = path.join(fs.realpathSync(store), 'installed');
+  forget(root + path.sep);
+  let entries;
+  try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  const names = entries.filter(entry => !entry.isFile()).map(entry => entry.name).sort();
+  const found = [];
+  for (const name of names) {
+    const dir = path.join(root, name);
+    try {
+      if (!fs.lstatSync(path.join(dir, 'relay.cjs'), { throwIfNoEntry: false })) continue; // a web-only plugin
+      if (!NAME.test(name)) throw new Error(`the name must match ${NAME.source}`);
+      const builtIn = fs.lstatSync(path.join(builtInDir, name), { throwIfNoEntry: false });
+      if (builtIn && !builtIn.isFile()) throw new Error('a built-in plugin has this name');
+      if (fs.realpathSync(dir) !== dir) throw new Error('a symlink leaves the plugin');
+      checkLinks(dir, dir, 'the plugin');
+      found.push(loadPlugin(root, name, core));
+    } catch (error) { found.push({ name, error: describe(dir, error) }); }
+  }
+  return found;
+}
+
 // Flattens the plugins' routes and refuses bad ones, any that a core path covers, and duplicates.
 function pluginRoutes(plugins, corePaths) {
   const routes = [];
@@ -97,4 +147,4 @@ function pluginRoutes(plugins, corePaths) {
   return routes;
 }
 
-module.exports = { createCore, loadPlugins, pluginRoutes, matches };
+module.exports = { createCore, loadPlugins, loadInstalled, describe, pluginRoutes, matches };

@@ -14,6 +14,7 @@ TimeoutStopSec=30
 ExecStartPre=/bin/rm -f %t/%n.ctr-id
 # The token file is root-only (0400); the entrypoint reads it before dropping to uid 10001.
 # CHOWN prepares the socket directory and SYS_CHROOT only unlocks the chroot seccomp rule Chromium's sandbox needs; the entrypoint drops every capability before node starts.
+# The beamos-plugins volume holds plugins installed from the web page; only the web container writes it.
 ExecStart=/usr/bin/podman run --cidfile=%t/%n.ctr-id --cgroups=no-conmon --rm --sdnotify=conmon --replace -d --name beamos \
   --network=${BEAMOS_PODMAN_NETWORK} \
   --publish=${BEAMOS_LAN_IP}:18763:18763 \
@@ -23,7 +24,9 @@ ExecStart=/usr/bin/podman run --cidfile=%t/%n.ctr-id --cgroups=no-conmon --rm --
   --env=BEAMOS_EGRESS_DENY=${BEAMOS_EGRESS_DENY} \
   --env=BEAMOS_HLS_LOG=${BEAMOS_HLS_LOG} \
   --env=BEAMOS_API_SOCKET=/run/beamos/api.sock \
+  --env=BEAMOS_PLUGIN_STORE=/var/lib/beamos-plugins \
   --volume=beamos-control:/run/beamos:rw,nosuid,nodev,noexec \
+  --volume=beamos-plugins:/var/lib/beamos-plugins:ro,nosuid,nodev,noexec \
   --secret=${BEAMOS_TOKEN_SECRET},type=mount,target=beamos-token,uid=0,gid=0,mode=0400 \
   --init --read-only --tmpfs=/tmp:rw,nosuid,nodev,size=256m --shm-size=256m \
   --cap-drop=all --cap-add=NET_ADMIN --cap-add=SETUID --cap-add=SETGID --cap-add=SETPCAP --cap-add=SYS_CHROOT --cap-add=CHOWN \

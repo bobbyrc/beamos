@@ -14,6 +14,7 @@ TimeoutStopSec=30
 ExecStartPre=/bin/rm -f %t/%n.ctr-id
 # The beamos-web-state volume keeps the saved password and TV list, which win over the secrets once it exists. Delete it to go back to the secrets (deploy/README.md).
 # Secrets are 0400 files owned by uid 10001 (Podman 3.4 shows type=env secrets in podman inspect).
+# The beamos-plugins volume holds plugins installed from the web page; only the web container writes it.
 # The shell refuses missing or empty secrets, loads two into the environment and execs the app. $$ is systemd's escape for $.
 # $BEAMOS_WEB_EXTRA_ARGS is empty unless a drop-in sets it (see deploy/README.md, optional API keys).
 ExecStart=/usr/bin/podman run --cidfile=%t/%n.ctr-id --cgroups=no-conmon --rm --sdnotify=conmon --replace -d --name beamos-web \
@@ -23,8 +24,10 @@ ExecStart=/usr/bin/podman run --cidfile=%t/%n.ctr-id --cgroups=no-conmon --rm --
   --env=BEAMOS_API_SOCKET=/run/beamos/api.sock \
   --env=BEAMOS_WEB_ORIGIN=${BEAMOS_WEB_ORIGIN} \
   --env=BEAMOS_WEB_STATE_DIR=/var/lib/beamos-web \
+  --env=BEAMOS_PLUGIN_STORE=/var/lib/beamos-plugins \
   --volume=beamos-control:/run/beamos:ro,nosuid,nodev,noexec \
   --volume=beamos-web-state:/var/lib/beamos-web:rw,nosuid,nodev,noexec \
+  --volume=beamos-plugins:/var/lib/beamos-plugins:rw,nosuid,nodev,noexec \
   --secret=${BEAMOS_TOKEN_SECRET},type=mount,target=beamos-token,uid=10001,gid=10001,mode=0400 \
   --secret=${BEAMOS_WEB_PASSWORD_HASH_SECRET},type=mount,target=beamos-web-password-hash,uid=10001,gid=10001,mode=0400 \
   --secret=${BEAMOS_TVS_SECRET},type=mount,target=beamos-tvs,uid=10001,gid=10001,mode=0400 \

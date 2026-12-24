@@ -15,12 +15,13 @@ This directory packages two containers as rootless Podman containers on a Linux 
 - **Relay inbound (firewall, layer 1):** new TCP connections to port 18763 are accepted in one of two modes, chosen by `BEAMOS_ALLOWED_CLIENTS` in the env file. Unset or empty: any private IPv4 address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). TVs change address, and editing an address list for every TV is more trouble than it is worth. Set: only the listed IPv4 addresses (Home Assistant, the web controller if it calls the API from its own address, and any device you choose). Everything else is dropped. In both modes, connections from the container's own address and its gateway are dropped first. Host-local connections arrive as the gateway through slirp4netns and pasta, so admitting it would admit every local process on the host.
 - **Bridge networks:** on a host that uses a Podman bridge network instead of the shipped slirp4netns or pasta modes, other containers on that bridge have private addresses. In the unset mode they would be admitted, so set `BEAMOS_ALLOWED_CLIENTS` there.
 - **Relay fail closed:** when `BEAMOS_ALLOWED_CLIENTS` is set, the container exits before the service starts if it holds an invalid address, or lists a loopback, link-local, multicast, or the container's own or gateway address (exit 64). It also exits if no IPv4 resolver is found (65), if the token file is present but unreadable (66), or if nft fails (70). An unset variable is not an error. systemd retries every 10 seconds.
-- **What protects a stream:** the authenticated API (`/streams`, `/catalog`, `/clients`) needs the bearer token. The video itself (`/<64 hex>/live.m3u8` and its `.ts` segments) needs no token. The unguessable 64-hex path is new for each stream, and it is the only secret for that video. The network layers in this section and the next limit who can reach it. Playlist and segment responses send `access-control-allow-origin: *`, because the Chromecast receiver fetches them cross-origin. API responses do not send it.
+- **What protects a stream:** the authenticated API (`/streams`, `/clients`, `/plugins` and plugin routes) needs the bearer token. The video itself (`/<64 hex>/live.m3u8` and its `.ts` segments) needs no token. The unguessable 64-hex path is new for each stream, and it is the only secret for that video. The network layers in this section and the next limit who can reach it. Playlist and segment responses send `access-control-allow-origin: *`, because the Chromecast receiver fetches them cross-origin. API responses do not send it.
 - **Allowed devices list (layer 2, Settings):** the web Settings page can hold a list of addresses allowed to fetch video. It is off by default. When it is on, the relay itself answers 403 to any playlist or segment request from an address that is not on the list. Saved TVs of both kinds are always included automatically. The web controller saves the list as `clients.json` in the state volume (mode 0600, beside the password hash and TV list) and pushes it to the relay over the authenticated API (`PUT /clients`). The relay holds the list in memory only and forgets it on restart. The web controller puts it back before handing any playlist to a TV. If the list is on but cannot be applied, it refuses to start a cast (`clients_not_applied`). API routes are never restricted by this list, so Home Assistant cannot be locked out by a Settings change. When the list is off, the relay serves video to anyone who has the link and gets through the firewall.
 - **Relay capabilities granted:** NET_ADMIN, SETUID, SETGID and SETPCAP (to install the firewall and drop privileges), SYS_CHROOT, which only lets Podman's seccomp profile allow the chroot that Chromium's sandbox performs inside its own user namespace, and CHOWN, which prepares the control-socket directory `/run/beamos` (section 9). The entrypoint drops all of them before node starts. There is no privileged mode and no host networking.
 - **Relay hardening:** read-only root filesystem, 256 MiB tmpfs at `/tmp`, 256 MiB `/dev/shm`, `--init`, `no-new-privileges`, 2 GiB memory with no swap, 2 CPUs, 512 PIDs, logs to journald.
 - **Web controller:** runs as uid 10001 with all capabilities dropped, a read-only root filesystem, `no-new-privileges`, and 512 MiB memory. It publishes 18764 on `127.0.0.1` only, and mounts the `beamos-control` volume read-only. It opens no other ports.
-- **Saved settings:** the named volume `beamos-web-state` is mounted at `/var/lib/beamos-web`. It holds the password hash, the TV list (including the TV credentials) and the allowed devices list (`clients.json`). The directory is 0700 and the files are 0600, all owned by uid 10001. On first start the web controller seeds them from the two secrets. The browser settings page writes them. The rest of the container stays read-only.
+- **Saved settings:** the named volume `beamos-web-state` is mounted at `/var/lib/beamos-web`. It holds the password hash, the TV list (including the TV credentials) and the allowed devices list (`clients.json`). The directory is 0700 and the files are 0600, all owned by uid 10001. On first start the web controller seeds them from the two secrets. The browser settings page writes them. The GitHub sign-in for private plugin repositories is saved there too. The rest of the container stays read-only.
+- **Plugin store:** the named volume `beamos-plugins` is mounted at `/var/lib/beamos-plugins`, read-write in the web container and read-only in the relay, always with `nosuid,nodev,noexec`. It is owned by uid 10001, mode 0700. Both images carry the empty directory, so whichever container starts first gives the volume that owner. Only the web program writes to it: `installed/` (the installed plugins), `.staging/`, `.previous/` and `plugins.json` (the web program's record, which the relay does not read). `noexec` means a plugin cannot run a program or load a native `.node` module from the volume. The volume holds plugin code, which may come from private repositories, so keep any copy of it private. A plugin is code and is not sandboxed. A relay half runs in the relay and can read the relay token. A web half runs in the web program and can read the relay token, the saved TV credentials, the password hash and the GitHub sign-in. Anyone with the Beamos password can install code, so use a strong password and install only code you have read.
 - **Secrets:** three Podman secrets are mounted as 0400 files, never as environment variables. Podman 3.4 shows `type=env` secret values in `podman inspect`, so env-type secrets are not used. The relay reads `beamos-token` as root and only then drops privileges. The web controller reads `beamos-token`, `beamos-web-password-hash` and `beamos-tvs` as uid 10001. Section 6 covers rotation.
 - **Token:** Podman secret `beamos-token`, mounted as a root-only 0400 file for the relay and as a uid 10001 0400 file for the web controller.
 - **Public HTTPS mode is off:** the shipped unit does not set `BEAMOS_PUBLIC_HTTPS`, so the service stays in its restricted source mode. Enable it only after the verification in section 10 passes on the target host. To enable it, add `--env=BEAMOS_PUBLIC_HTTPS=1` to the unit.
@@ -73,9 +74,11 @@ Tested target: Ubuntu 22.04, Podman 3.4.4, kernel 5.19, cgroup v2.
    ```sh
    podman build --platform linux/amd64 -f Containerfile.chrome --build-arg BASE_IMAGE=localhost/beamos:<tag> -t localhost/beamos:<tag>-chrome .
    ```
-   Verify it with `EXPECT_CHROME_VERSION=159.0.8154.112` (section 10). The Chrome variant is amd64 only.
+   Verify it with `EXPECT_CHROME_VERSION=159.0.8154.112` (section 10). The Chrome variant is amd64 only. It also carries Playwright's own Firefox, as a second browser a plugin may use, because a plugin cannot install programs itself. That makes the image larger. The default image has no Firefox.
 
-   **Optional: add a plugin.** Site support is not in this image. A plugin is a directory `plugins/<name>` with a relay half (`relay.cjs` and `relay/`), a web half, or both. Read [PLUGINS.md](../PLUGINS.md) first: a plugin is code you run with the relay's full rights, and it is not sandboxed. Install only code you have read. Layer the relay half on the image built above, from a checkout of the plugin:
+   **Optional: add a plugin.** Site support is not in this image. The simplest way is the **Plugins** tab of the web page: paste the plugin's GitHub link, check the exact commit it shows, and confirm with the Beamos password. No image rebuild or container restart is needed. Read [PLUGINS.md](../PLUGINS.md) first: a plugin is code you run with the full rights of the programs that load it, and it is not sandboxed. Install only code you have read.
+
+   To layer it into an image instead, a plugin is a directory `plugins/<name>` with a relay half (`relay.cjs` and `relay/`), a web half, or both. Layer the relay half on the image built above, from a checkout of the plugin:
    ```sh
    podman build --platform linux/amd64 -f plugins/<name>/Containerfile.relay --build-arg BASE_IMAGE=localhost/beamos:<tag> -t localhost/beamos:<tag>-<name> plugins/<name>
    ```
@@ -199,6 +202,44 @@ podman tag localhost/beamos:previous localhost/beamos:latest && systemctl --user
 
 To change a unit file itself, copy the new unit into `~/.config/systemd/user/`, run `systemctl --user daemon-reload`, then restart the unit. Keep the previous unit file so you can copy it back.
 
+### Add the plugin store to an existing install
+
+1. Load both new images on the host (section 4), and tag them as `latest`. Keep the old images as `previous` (section 5).
+2. Copy both new unit files into `~/.config/systemd/user/`:
+   ```sh
+   install -m 644 deploy/beamos.service deploy/beamos-web.service ~/.config/systemd/user/
+   ```
+3. Reload the user manager, then restart the relay first and the web controller second:
+   ```sh
+   systemctl --user daemon-reload
+   systemctl --user restart beamos
+   systemctl --user restart beamos-web
+   ```
+
+The `beamos-plugins` volume is created on the first start. Mount it only with the new images. An older image has no `/var/lib/beamos-plugins` directory, so the volume would take the wrong owner. If that happened, stop both units with `systemctl --user stop beamos-web beamos`, run `podman volume rm beamos-plugins`, and start again with the new images.
+
+### When an installed plugin misbehaves
+
+First remove the plugin in the Plugins tab. If the web page or the relay then does not start, stop both units, remove the store and start again:
+
+```sh
+systemctl --user stop beamos-web beamos
+podman volume rm beamos-plugins
+systemctl --user start beamos beamos-web
+```
+
+This removes every installed plugin. TVs, the Beamos password, the GitHub sign-in (which is kept in the web state volume) and built-in plugins stay.
+
+### Back up installed plugins
+
+To copy the store, export it under a restrictive umask:
+
+```sh
+umask 077; podman volume export beamos-plugins > <file>
+```
+
+The export holds plugin code, which may come from private repositories, so keep it private. Reinstalling from the Plugins tab is the simpler way back. `podman volume import` does not keep the owner and modes (section 12 shows the `cp -a` method).
+
 ## 6. Secret rotation and rollback (Podman 3.4 has no secret --replace)
 
 Podman 3.4 cannot overwrite a secret. A rotation creates a new secret under a new name, points the unit at it, and restarts. The mount inside the container stays at the same path, because each unit uses `target=` in its `--secret` option. Rollback points the variable back to the old name. Keep the old secret until the new one is proven.
@@ -255,7 +296,7 @@ podman volume rm beamos-web-state
 systemctl --user start beamos-web
 ```
 
-The start seeds the volume again from the current `beamos-tvs` and `beamos-web-password-hash` secrets. To keep the saved settings, back them up first with `podman volume export beamos-web-state > <file>`. The backup holds the TV credentials, so keep it private: create it with mode 600 (for example `umask 077` before the export).
+The start seeds the volume again from the current `beamos-tvs` and `beamos-web-password-hash` secrets. To keep the saved settings, back them up first with `podman volume export beamos-web-state > <file>`. The backup holds the TV credentials and the GitHub sign-in, so keep it private: create it with mode 600 (for example `umask 077` before the export).
 
 ## 7. Optional private casting API keys (web only)
 
@@ -321,12 +362,13 @@ podman secret rm <the name noted above>
    rm -rf ~/.config/systemd/user/beamos-web.service.d
    systemctl --user daemon-reload
    ```
-2. Remove the secrets, the images and the volumes (the control socket and the saved settings). Run `podman secret ls` first. Remove the dated names too, for example `beamos-tvs-<stamp>`:
+2. Remove the secrets, the images and the volumes (the control socket, the saved settings and the installed plugins). Run `podman secret ls` first. Remove the dated names too, for example `beamos-tvs-<stamp>`:
    ```sh
    podman secret rm beamos-token beamos-web-password-hash beamos-tvs beamos-api-keys
    podman rmi localhost/beamos:latest localhost/beamos:previous localhost/beamos-web:latest localhost/beamos-web:previous
    podman volume rm beamos-control
    podman volume rm beamos-web-state
+   podman volume rm beamos-plugins
    ```
 3. Remove the config directory. It holds the token and the web credentials:
    ```sh
@@ -369,6 +411,8 @@ podman secret rm <the name noted above>
 
 ## 10. Verification
 
+**Do not run the smoke scripts on a host that holds real Beamos secrets.** `verify.sh`, `service-smoke.sh`, `socket-smoke.sh` and `web-smoke.sh` create and then remove Podman secrets with fixed names: `beamos-token` in all four, and also `beamos-web-password-hash` and `beamos-tvs` in `web-smoke.sh`. `units-systemd.sh` creates the same secrets and more, and runs the real unit names (`beamos.service` and `beamos-web.service`) under `systemd --user`. Each script checks for existing names first, but that check is a safety net, not permission to run on a host with real secrets. Use a disposable host.
+
 The scripts live in `deploy/verify/`. They are reproducible and disposable. They create only uniquely named resources (prefixed with `RUN_ID`) and remove exactly those when they finish.
 
 **`verify.sh`** checks the relay image itself:
@@ -401,11 +445,12 @@ ssh host podman unshare rm -rf $D
 
 Podman 3.4 on Ubuntu 22.04 cannot create new networks (it writes CNI config 1.0.0, which its plugins reject). That is why the remote example sets `VERIFY_NETWORK=podman` to reuse an existing network.
 
-**`service-smoke.sh`** tests the real relay API in the same hardened container, using a synthetic token and synthetic hosts mapped to a private bystander. It runs the service twice, in default mode and with `BEAMOS_PUBLIC_HTTPS=1`. Its inputs `STREAM_URL` (a link a plugin in the image accepts in default mode; empty for a core image without plugins), `STREAM_HOSTS` (host names to point at the bystander) and `EXPECT_CATALOG` (wanted status of `GET /catalog` in public mode, default 404) let a plugin run its own check: it ships a wrapper in `plugins/<name>/verify/`. It checks 401, 200, 400, 404, 202 and 409 responses, that the state never reports `ready` prematurely, that DELETE is idempotent, and that neither the token nor the source URL appears in logs. `service-browser-launch` runs the service's own browser launch as uid 10001 behind the firewall and checks which browser ran with the sandbox on: the bundled Chromium by default, or Google Chrome of exactly `EXPECT_CHROME_VERSION` when that is set. Its inputs are `PODMAN`, `REMOTE`, `IMAGE` (default `localhost/beamos:latest`, so set it to the image you are testing), `PEER_IMAGE`, `RUN_ID`, `VERIFY_NETWORK`, `VERIFY_NO_CPU_LIMIT` and `EXPECT_CHROME_VERSION`. Run it the same way as `verify.sh`.
+**`service-smoke.sh`** tests the real relay API in the same hardened container, using a synthetic token and synthetic hosts mapped to a private bystander. It runs the service twice, in default mode and with `BEAMOS_PUBLIC_HTTPS=1`. Its inputs `STREAM_URL` (a link a plugin in the image accepts in default mode; empty for a core image without plugins), `STREAM_HOSTS` (host names to point at the bystander) and `PLUGIN_GET` and `PLUGIN_GET_STATUS` (a path a plugin in the image serves in public mode, empty by default, and its wanted status there, default 200; in default mode the path must give 404) let a plugin run its own check: it ships a wrapper in `plugins/<name>/verify/`. It checks 401, 200, 400, 404, 202 and 409 responses, that the state never reports `ready` prematurely, that DELETE is idempotent, and that neither the token nor the source URL appears in logs. `service-browser-launch` runs the service's own browser launch as uid 10001 behind the firewall and checks which browser ran with the sandbox on: the bundled Chromium by default, or Google Chrome of exactly `EXPECT_CHROME_VERSION` when that is set. Its inputs are `PODMAN`, `REMOTE`, `IMAGE` (default `localhost/beamos:latest`, so set it to the image you are testing), `PEER_IMAGE`, `RUN_ID`, `VERIFY_NETWORK`, `VERIFY_NO_CPU_LIMIT` and `EXPECT_CHROME_VERSION`. Run it the same way as `verify.sh`.
 
 **`web-smoke.sh`** starts both containers from the real unit `ExecStart` lines of `beamos.service` and `beamos-web.service`, with synthetic secrets. It checks:
 
 - secret file permissions: each web secret is 0400, owned by uid 10001, and the relay's token is root-only
+- plugin store: `beamos-plugins` is owned by uid 10001 with mode 0700 whichever container starts first, the relay mounts it read-only, and a reload over the control socket picks up a plugin added to the store and drops one removed from it
 - socket authentication: a request with the token gets 200 and an idle state, and a request without it gets 401. Both go over the read-only control socket mount
 - the web volume is read-only, and the web process runs as uid 10001 with no capabilities
 - saved settings: the state directory and its two files are 0700 and 0600, owned by uid 10001 (`web-state-perms`)
@@ -429,6 +474,7 @@ PODMAN="podman" IMAGE=localhost/beamos:latest WEB_IMAGE=localhost/beamos-web:lat
 - systemd's `$$`, `${VAR}` and empty `$BEAMOS_WEB_EXTRA_ARGS` expansion (zero words, not an empty argument)
 - ordering, and restart on failure for both units
 - the web login and a session status that reaches the relay through the socket
+- the plugin store: the same owner and mode, the read-only relay mount, and a reload that picks up and drops a plugin
 - API keys: off by default (401); enabled by the drop-in (200); wrong key, relay token or no header (401); rotation (old key 401, new key 200), revocation and disabling
 - TV secret rotation and rollback through the env file
 - saved settings: the state directory and its files are 0700 and 0600, owned by uid 10001 (`web-state-perms`), and the root filesystem is read-only (`web-rootfs-ro`)
@@ -450,6 +496,11 @@ Results from test hosts. Run the scripts on your own host too.
 | same | `web-smoke.sh` | 14 PASS, 0 failed, 1 SKIP: `podman secret create` exits 125 with `secret data must be larger than 0 and less than 512000 bytes` |
 | Local Podman 6 (pasta), arm64 | all four scripts | 0 failed (`api-busy-409` skipped as a logged race in every run) |
 | Local Podman 6 VM, `systemd --user` | `units-systemd.sh` | 31 PASS, 0 failed; with a pre-existing unit, drop-in, config symlink, secret, volume, container or a failing inventory it aborts (exit 2) and leaves the pre-existing resource untouched |
+| Local Podman 6.1.4 machine VM, arm64, bridge networks | `web-smoke.sh` | 24 PASS, 0 failed, 1 SKIP: Podman refuses the empty secret |
+| same | `socket-smoke.sh` | 20 PASS, 0 failed |
+| same | `service-smoke.sh` | 21 PASS, 0 failed, 2 SKIP (409 race, sandbox process) |
+| same | `verify.sh` | 25 PASS, 0 failed; the published-path checks were skipped (`PUBLISHED_NETWORK` unset) |
+| same VM, `systemd --user` | `units-systemd.sh` | 38 PASS, 0 failed |
 
 All values were synthetic.
 
@@ -468,6 +519,8 @@ The host-local refusal through a published port in the unset mode is therefore n
 - The token is readable by the container's runtime user, from its environment. The web controller can read the token, the password hash and the TV credentials as uid 10001. Podman stores the secrets in plain form under your home directory.
 - Base images are pinned by tag, not by digest.
 - The unset-mode published-port check (`published-private-denied-local`, with `PUBLISHED_NETWORK` set) has not run on a production host. Until it passes there, the refusal of host-local connections through a published port in unset mode is unverified.
+- The first-mount ownership of `beamos-plugins` (0700, uid 10001) was tested on Podman 6.1.4 only, not on Podman 3.4. After the first start, check it with `podman exec beamos stat -c '%a %u %g' /var/lib/beamos-plugins`, which must print `700 10001 10001`.
+- The Chrome image with Firefox is not yet built on amd64. Its Firefox step ran on arm64, layered on the default image, where Firefox started as uid 10001.
 - Chromecast playback without the cross-origin header (`access-control-allow-origin: *`) was never tried, so it is not known whether the Chromecast needs that header.
 
 ## 12. Moving from Castaway

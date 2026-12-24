@@ -10,7 +10,7 @@ RUN npm ci --omit=dev && npx playwright install --with-deps --only-shell chromiu
 
 COPY *.cjs ./
 COPY deploy/entrypoint.sh /usr/local/bin/beamos-entrypoint
-RUN chmod 0755 /usr/local/bin/beamos-entrypoint && chmod -R a+rX,go-w /app && useradd --system --uid 10001 --user-group --no-create-home --home-dir /tmp --shell /usr/sbin/nologin beamos
+RUN chmod 0755 /usr/local/bin/beamos-entrypoint && chmod -R a+rX,go-w /app && useradd --system --uid 10001 --user-group --no-create-home --home-dir /tmp --shell /usr/sbin/nologin beamos && install -d -m 0700 -o 10001 -g 10001 /var/lib/beamos-plugins
 
 EXPOSE 18763
 ENTRYPOINT ["/usr/local/bin/beamos-entrypoint"]

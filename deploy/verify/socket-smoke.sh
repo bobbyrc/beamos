@@ -202,6 +202,10 @@ run_checks() {
   peer_req delete DELETE /streams/current yes -v "$RUN_ID-vol:/run/beamos:ro"
   expect_peer socket-delete 200
 
+  # 5b reload on a relay with no plugin store: an empty plugin list
+  peer_req reload POST /plugins/reload yes -v "$RUN_ID-vol:/run/beamos:ro"
+  expect_peer socket-plugins-reload 200 '"plugins":[]'
+
   # 6 no mount, no access
   peer_req no-mount GET /streams/current yes
   expect_peer_err socket-no-mount ENOENT

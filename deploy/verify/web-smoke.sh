@@ -49,7 +49,7 @@ ARGS=()
 cleanup() {
   local rc=$? c s
   for c in $CONTAINERS; do pm rm -f "$c" >/dev/null 2>&1 || true; done
-  if [ "$VOLUME_MADE" = 1 ]; then pm volume rm -f "$RUN_ID-vol" "$RUN_ID-state" >/dev/null 2>&1 || true; fi
+  if [ "$VOLUME_MADE" = 1 ]; then for v in "$RUN_ID-vol" "$RUN_ID-state" "$RUN_ID-plugins" "$RUN_ID-pf-relay" "$RUN_ID-pf-web"; do pm volume rm -f "$v" >/dev/null 2>&1 || true; done; fi
   for s in $SECRETS_MADE; do pm secret rm "$s" >/dev/null 2>&1 || true; done
   # bash 3.2 reports $? as 0 in the EXIT trap after a set -u abort, so status alone cannot be trusted.
   if [ "$FINISHED" = 0 ] && [ "$rc" = 0 ]; then echo "web-smoke: aborted before the summary" >&2; exit 1; fi
@@ -149,6 +149,7 @@ unit_cmd() {
   fi
   s=$(subst "$s" 'beamos-control:' "$RUN_ID-vol:")
   s=$(subst "$s" 'beamos-web-state:' "$RUN_ID-state:")
+  s=$(subst "$s" '--volume=beamos-plugins:' "--volume=$RUN_ID-plugins:")
   printf '%s' "$s"
 }
 
@@ -170,6 +171,33 @@ mksecret() {
   SECRETS_MADE="$SECRETS_MADE $1"
 }
 
+# fresh_side SIDE VOL SCRIPT [USER]: one-off run of SCRIPT with VOL as the plugin store, mounted by the relay or web image.
+# The web side runs as 10001 and writes; the relay side is ro and runs as the image default unless USER is given.
+fresh_side() {
+  local side=$1 vol=$2 script=$3 user=${4:-} img=$IMAGE mode=ro u=()
+  if [ "$side" = web ]; then img=$WEB_IMAGE; mode=rw; user=${user:-10001:10001}; fi
+  if [ -n "$user" ]; then u=(--user "$user"); fi
+  pm run --rm --network none --cap-drop=all --security-opt=no-new-privileges --read-only ${u[@]+"${u[@]}"} \
+    -v "$vol:/var/lib/beamos-plugins:$mode,nosuid,nodev,noexec" --entrypoint sh "$img" -c "$script"
+}
+
+# fresh_plugins NAME FIRST VOL: a new empty volume mounted first by FIRST (relay or web) must show 700 10001 10001 from both
+# images; the web side writes a file that the relay side, as uid 10001, must read back.
+fresh_plugins() {
+  local name=$1 first=$2 vol=$3 second got1 got2 back stat_sh='stat -c "%a %u %g" /var/lib/beamos-plugins'
+  second=relay
+  if [ "$first" = relay ]; then second=web; fi
+  got1=$(fresh_side "$first" "$vol" "$stat_sh" 2>&1) || got1="run failed: $got1"
+  got2=$(fresh_side "$second" "$vol" "$stat_sh" 2>&1) || got2="run failed: $got2"
+  fresh_side web "$vol" 'printf fresh > /var/lib/beamos-plugins/fresh.txt' >/dev/null 2>&1 || true
+  back=$(fresh_side relay "$vol" 'cat /var/lib/beamos-plugins/fresh.txt' 10001:10001 2>&1) || back="read failed: $back"
+  if [ "$got1" = "700 10001 10001" ] && [ "$got2" = "700 10001 10001" ] && [ "$back" = fresh ]; then
+    pass "$name"
+  else
+    fail "$name" "first mount by $first: $got1; second mount: $got2; read back: $back"
+  fi
+}
+
 # ---- 0 static: the units name the documented secrets with the expected owners and modes
 WEB_UNIT="$UNIT_DIR/beamos-web.service"
 RELAY_UNIT="$UNIT_DIR/beamos.service"
@@ -187,8 +215,12 @@ for n in beamos-token beamos-web-password-hash beamos-tvs; do
 done
 track_volume "$RUN_ID-vol"
 track_volume "$RUN_ID-state"
+track_volume "$RUN_ID-plugins"
+track_volume "$RUN_ID-pf-relay"
+track_volume "$RUN_ID-pf-web"
 pm volume create "$RUN_ID-vol" >/dev/null
 pm volume create "$RUN_ID-state" >/dev/null
+pm volume create "$RUN_ID-plugins" >/dev/null
 VOLUME_MADE=1
 
 TOKEN=$(openssl rand -hex 32)
@@ -245,7 +277,8 @@ SOCK_PY='import socket,sys
 h=b""
 if sys.argv[1]=="yes": h=b"Authorization: Bearer "+open("/run/secrets/beamos-token").read().strip().encode()+b"\r\n"
 s=socket.socket(socket.AF_UNIX); s.connect("/run/beamos/api.sock")
-s.sendall(b"GET /streams/current HTTP/1.0\r\n"+h+b"\r\n")
+m=sys.argv[2] if len(sys.argv)>2 else "GET"; p=sys.argv[3] if len(sys.argv)>3 else "/streams/current"
+s.sendall(m.encode()+b" "+p.encode()+b" HTTP/1.0\r\n"+h+b"\r\n")
 d=b""
 while True:
     c=s.recv(65536)
@@ -274,6 +307,45 @@ if pm exec "$WEB_NAME" touch /run/beamos/x >/dev/null 2>&1; then
 else
   pass web-volume-ro
 fi
+
+# Plugin store: the image's directory (700, uid and gid 10001) is copied into the empty volume on first mount.
+got=$(pm exec "$WEB_NAME" stat -c '%a %u %g' /var/lib/beamos-plugins 2>&1) || got="stat failed: $got"
+relay_got=$(pm exec "$RUN_ID-relay" stat -c '%a %u %g' /var/lib/beamos-plugins 2>&1) || relay_got="stat failed: $relay_got"
+if [ "$got" = "700 10001 10001" ] && [ "$relay_got" = "700 10001 10001" ]; then pass plugins-perms; else fail plugins-perms "web: $got; relay: $relay_got"; fi
+
+# The relay mounts the store read-only: the write must fail with EROFS, not a permission error.
+rc=0; ro_out=$(pm exec --user 10001:10001 "$RUN_ID-relay" touch /var/lib/beamos-plugins/x 2>&1) || rc=$?
+if [ "$rc" != 0 ] && case "$ro_out" in *"Read-only file system"*) true ;; *) false ;; esac; then
+  pass relay-plugins-ro
+else
+  fail relay-plugins-ro "want a failed touch with 'Read-only file system', exit $rc: $ro_out"
+fi
+
+# The web container installs a synthetic plugin, the relay reloads and serves it, then the web container removes it.
+HELLO_JS="module.exports = { apiVersion: 1, create: () => ({ routes: [{ method: 'GET', path: '/hello', handler: () => ({ json: { hello: 1 } }) }] }) };"
+rc=0; pm exec "$WEB_NAME" sh -c 'mkdir -p /var/lib/beamos-plugins/installed/hello && printf "%s\n" "$1" > /var/lib/beamos-plugins/installed/hello/relay.cjs' sh "$HELLO_JS" >/dev/null 2>&1 || rc=$?
+reload=$(pm exec "$WEB_NAME" python -c "$SOCK_PY" yes POST /plugins/reload 2>&1) || reload="exec failed: $reload"
+hello=$(pm exec "$WEB_NAME" python -c "$SOCK_PY" yes GET /hello 2>&1) || hello="exec failed: $hello"
+reload_ok=0; hello_ok=0
+case "$reload" in *" 200 "*'"name":"hello","source":"installed","loaded":true,"error":null'*) reload_ok=1 ;; esac
+case "$hello" in *" 200 "*'{"hello":1}'*) hello_ok=1 ;; esac
+if [ "$rc" = 0 ] && [ "$reload_ok" = 1 ] && [ "$hello_ok" = 1 ]; then pass plugins-reload-add; else fail plugins-reload-add "write exit $rc; reload: $(printf '%s' "$reload" | tr '\n' ';'); GET /hello: $(printf '%s' "$hello" | tr '\n' ';')"; fi
+
+rc=0; pm exec "$WEB_NAME" rm -r /var/lib/beamos-plugins/installed/hello >/dev/null 2>&1 || rc=$?
+gone=$(pm exec "$WEB_NAME" python -c "$SOCK_PY" yes POST /plugins/reload 2>&1) || gone="exec failed: $gone"
+gone_hello=$(pm exec "$WEB_NAME" python -c "$SOCK_PY" yes GET /hello 2>&1) || gone_hello="exec failed: $gone_hello"
+gone_ok=0; hello_404=0
+case "$gone" in *" 200 "*) gone_ok=1 ;; esac
+case "$gone" in *'"hello"'*) gone_ok=0 ;; esac
+case "$gone_hello" in *" 404 "*) hello_404=1 ;; esac
+if [ "$rc" = 0 ] && [ "$gone_ok" = 1 ] && [ "$hello_404" = 1 ]; then pass plugins-reload-remove; else fail plugins-reload-remove "rm exit $rc; reload: $(printf '%s' "$gone" | tr '\n' ';'); GET /hello: $(printf '%s' "$gone_hello" | tr '\n' ';')"; fi
+
+unauth_reload=$(pm exec "$WEB_NAME" python -c "$SOCK_PY" no POST /plugins/reload 2>&1) || unauth_reload="exec failed: $unauth_reload"
+case "$unauth_reload" in *" 401 "*) pass plugins-reload-unauth ;; *) fail plugins-reload-unauth "want status 401" ;; esac
+
+# Fresh volumes: the first mount by either image must leave the same directory for the other.
+fresh_plugins plugins-fresh-relay-first relay "$RUN_ID-pf-relay"
+fresh_plugins plugins-fresh-web-first web "$RUN_ID-pf-web"
 
 # Saved settings: the state directory and both files are 0700/0600 owned by uid 10001.
 got=$(pm exec "$WEB_NAME" stat -c '%a %u' /var/lib/beamos-web /var/lib/beamos-web/password-hash /var/lib/beamos-web/tvs.json 2>&1 | tr '\n' ' ') || got="stat failed: $got"

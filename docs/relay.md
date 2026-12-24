@@ -23,7 +23,8 @@ The Fire TV player page uses hls.js 1.7.5, an Apache-2.0 library installed throu
 | `BEAMOS_HLS_LOG` | no | Only the value `1` logs one `hls_request` line per HLS playlist or segment request, and one for each Fire TV player page request (`kind` `page`), with the client address, method, status, whether a Range header was sent, and the User-Agent cut to 80 characters; never the token or path. For diagnosing a TV that will not play; leave it unset otherwise. |
 | `BEAMOS_API_SOCKET` | no | Absolute path of an extra private Unix control socket, e.g. `/run/beamos/api.sock`. |
 | `BEAMOS_BROWSER_CHANNEL` | no | Unset: Playwright's bundled Chromium. `chrome`: Google Chrome stable at `/opt/google/chrome` (set by `Containerfile.chrome`). Any other value fails every browser launch with `browser_unavailable`. |
-| `BEAMOS_PLUGINS_DIR` | no | Absolute path of the plugins directory. Unset: `plugins/` beside `service.cjs`. A missing directory means no plugins. |
+| `BEAMOS_PLUGINS_DIR` | no | Absolute path of the built-in plugins directory. Unset: `plugins/` beside `service.cjs`. A missing directory means no built-in plugins. |
+| `BEAMOS_PLUGIN_STORE` | no | Absolute path of the plugin store. Its `installed/` directory holds the plugins installed from the Plugins tab. Unset: no installed plugins. See [PLUGINS.md](../PLUGINS.md#3-loading). |
 
 The service listens on TCP port 18763. Apart from the optional control socket, service mode writes no files.
 
@@ -32,6 +33,8 @@ The service logs JSON lines to stdout. `stream_requested` carries `kind`; for a 
 ```json
 {"event":"start_failed","error":"no_stream_found","stage":"media","elapsedMs":45210,"playlists":{"200":4},"media":{"403":6},"backlog":0,"fresh":0,"provider":"Example TV","eventName":"Evening News","server":"HD","video":{"paused":true,"readyState":0,"currentTime":0}}
 ```
+
+An installed plugin that fails to load logs `plugin_skipped` with `plugin` and `error`. A store that cannot be read logs `plugins_unreadable`. See [PLUGINS.md](../PLUGINS.md#3-loading).
 
 When `BEAMOS_API_SOCKET` is set, the same authenticated API (same bearer token, same shared stream and `streamId` rules) is also served on that Unix socket, for a trusted local controller such as the web GUI. The socket never serves playlists, segments or the Fire TV player page; Home Assistant and the Apple TV, which fetches the playlist directly, keep using TCP, and `playlistUrl` still uses `BEAMOS_BASE_URL`. Startup fails, and TCP is not left listening, if the socket directory is not owned by the service user with mode 0700, if the path holds anything other than a stale socket owned by the service user, or if another process is listening on it. A stale socket left by a crash is replaced. The socket is created with mode 0600 and removed on shutdown.
 
@@ -47,9 +50,11 @@ Every API request needs `Authorization: Bearer <token>` and uses JSON. The playl
 | `DELETE /streams/current` | 200 and idle. Calling it when idle is harmless. |
 | `DELETE /streams/current?streamId=<id>` | Stops only that stream. 409 with the current body if the id does not match. |
 | `GET /clients` | Returns `{"clients": null}` or `{"clients": ["<IPv4 or CIDR>", ...]}`. |
+| `GET /plugins` | 200 `{"plugins": [{"name", "source": "built-in" or "installed", "loaded": true or false, "error": string or null}]}`, in name order. Lists only plugins with a relay half. |
+| `POST /plugins/reload` (no body) | Reloads the installed plugins and returns the same body. 409 `{"error":"busy"}` unless the stream state is `idle` or `failed`. Reloads never overlap; a second one waits. |
 | `PUT /clients` with `{"clients": null}` or `{"clients": ["<IPv4 or CIDR>", ...]}` | Sets the list of addresses allowed to fetch video; returns 200 with the same body. At most 64 entries, each an IPv4 address or IPv4 CIDR. 400 `{"error":"invalid_request"}` otherwise. The list is held in memory only and is `null` after a start. When it is not `null`, a playlist or segment request from an address that matches no entry gets 403 `{"error":"forbidden"}`, and that request is not logged with its path token. The API routes above are never restricted by this list. |
 
-A plugin can add more authenticated routes, and it supplies the listings that `choiceId` refers to. Without a plugin that adds them, `/catalog` routes answer 404 and every `choiceId` gets 400 `unsupported_url`. See PLUGINS.md.
+A plugin, built in or installed, can add more authenticated routes, and it supplies the listings that `choiceId` refers to. Without one, any other path answers 404 and every `choiceId` gets 400 `unsupported_url`. See PLUGINS.md.
 
 ### Current stream response
 
@@ -106,7 +111,7 @@ Playlist and segment responses send `access-control-allow-origin: *`, because th
 
 ## Sources
 
-Default (`BEAMOS_PUBLIC_HTTPS` unset): without a plugin nothing is accepted. Catalog listing and public URL playback are unavailable.
+Default (`BEAMOS_PUBLIC_HTTPS` unset): without a plugin nothing is accepted. A plugin's listing and public URL playback are unavailable.
 
 Direct URL playback accepts any public HTTPS URL on port 443. If the URL returns an HLS playlist, the relay reads it directly. Otherwise the page loads in headless Chromium only to find playlist candidates:
 

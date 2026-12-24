@@ -5,7 +5,7 @@ const net = require('node:net');
 const nodePath = require('node:path');
 const { makePlaylist, SEGMENT_LIMIT } = require('./relay.cjs');
 const relayTvPlayer = require('./relay-tvplayer.cjs');
-const { pluginRoutes, matches, loadPlugins, createCore } = require('./relay-plugins.cjs');
+const { pluginRoutes, matches, loadPlugins, loadInstalled, createCore } = require('./relay-plugins.cjs');
 
 const STATES = ['idle', 'starting', 'ready', 'recovering', 'failed'];
 const LIVE_STATES = new Set(['starting', 'ready', 'recovering']);
@@ -20,7 +20,7 @@ const HLS_CORS = { 'access-control-allow-origin': '*' };
 const HLS_PATH = /^\/([0-9a-f]{64})\/(live\.m3u8|(\d{1,12})\.ts)$/;
 // Paths a plugin route may not cover: every core route, and a sample of each media path for a plugin's pattern to be tried on.
 const MEDIA_SAMPLE = `/${'0'.repeat(64)}/`;
-const CORE_PATHS = ['/clients', '/streams', '/streams/current', ...['live.m3u8', '1.ts', 'player', 'player.js', 'hls.js', 'player/status'].map(name => MEDIA_SAMPLE + name), HLS_PATH, relayTvPlayer.PAGE_PATH];
+const CORE_PATHS = ['/clients', '/streams', '/streams/current', '/plugins', '/plugins/reload', ...['live.m3u8', '1.ts', 'player', 'player.js', 'hls.js', 'player/status'].map(name => MEDIA_SAMPLE + name), HLS_PATH, relayTvPlayer.PAGE_PATH];
 
 function readConfig(env) {
   const host = env.BEAMOS_HOST;
@@ -42,7 +42,9 @@ function readConfig(env) {
   }
   const pluginsDir = env.BEAMOS_PLUGINS_DIR;
   if (pluginsDir !== undefined && !nodePath.isAbsolute(pluginsDir)) throw new Error('BEAMOS_PLUGINS_DIR must be an absolute path');
-  return { host, baseUrl: raw, token, publicHttps: env.BEAMOS_PUBLIC_HTTPS === '1', ...(env.BEAMOS_HLS_LOG === '1' && { hlsLog: true }), ...(socketPath !== undefined && { socketPath }), ...(pluginsDir !== undefined && { pluginsDir }) };
+  const pluginStore = env.BEAMOS_PLUGIN_STORE;
+  if (pluginStore !== undefined && !nodePath.isAbsolute(pluginStore)) throw new Error('BEAMOS_PLUGIN_STORE must be an absolute path');
+  return { host, baseUrl: raw, token, publicHttps: env.BEAMOS_PUBLIC_HTTPS === '1', ...(env.BEAMOS_HLS_LOG === '1' && { hlsLog: true }), ...(socketPath !== undefined && { socketPath }), ...(pluginsDir !== undefined && { pluginsDir }), ...(pluginStore !== undefined && { pluginStore }) };
 }
 
 // Fails closed: the directory must be ours and private, and only a stale socket we own is removed,
@@ -135,13 +137,46 @@ function validClients(list) {
 }
 
 function createService(options) {
-  const { host, baseUrl, token, publicHttps = false, hlsLog = false, port = 18763, socketPath, parseSource, openSource, log = defaultLog, now = Date.now, tickMs = 1000, plugins = [] } = options;
+  const { host, baseUrl, token, publicHttps = false, hlsLog = false, port = 18763, socketPath, parseSource, openSource, log = defaultLog, now = Date.now, tickMs = 1000, plugins: builtIns = [], loadInstalled: readInstalled = () => [] } = options;
   const timings = { ...DEFAULT_TIMINGS, ...options.timings };
-  const routes = pluginRoutes(plugins, CORE_PATHS);
+  let installed = []; // { name, instance, error }: a skipped plugin keeps its error and no instance
+  let plugins = builtIns;
+  let routes = pluginRoutes(builtIns, CORE_PATHS);
   const tokenDigest = digest(token);
   const relaySource = () => require('./relay-source.cjs');
   const doParse = (input, opts) => (parseSource || relaySource().parseSource)(input, opts);
   const doOpen = arg => (openSource || relaySource().openSource)(arg);
+
+  // Built-ins come first, so an installed plugin cannot take a link a built-in answers.
+  function useInstalled() {
+    let found;
+    try { found = readInstalled(); } catch (error) { log('plugins_unreadable', { error: error?.code ?? 'error' }); found = []; }
+    const redact = text => String(text).replaceAll(token, '[redacted]').slice(0, 200);
+    let active = [...builtIns];
+    let next = pluginRoutes(builtIns, CORE_PATHS);
+    const set = [];
+    for (const { name, instance, error } of found) {
+      let reason = error;
+      if (!reason) {
+        try {
+          next = pluginRoutes([...active, { name, instance }], CORE_PATHS);
+          active = [...active, { name, instance }];
+          set.push({ name, instance, error: null });
+          continue;
+        } catch (failure) {
+          reason = String(failure?.message ?? failure).replace(`plugin ${JSON.stringify(name)}: `, '');
+          closeHandle(instance);
+        }
+      }
+      const message = redact(reason);
+      log('plugin_skipped', { plugin: name, error: message });
+      set.push({ name, instance: null, error: message });
+    }
+    installed = set;
+    plugins = active;
+    routes = next;
+  }
+  useInstalled();
 
   // The first plugin that answers owns the source: it is the one asked to open it, also when the stream recovers.
   function ask(member, ...args) {
@@ -411,6 +446,8 @@ function createService(options) {
     let payload = null;
     try { payload = JSON.parse(raw.toString('utf8')); } catch {}
     if (!payload || typeof payload !== 'object' || (typeof payload.url !== 'string' && typeof payload.choiceId !== 'string') || (payload.url !== undefined && payload.choiceId !== undefined)) return sendJson(res, 400, { error: 'invalid_request' });
+    while (reloading) await reloading; // nothing awaited between here and begin(), so the stream uses the set that is current then
+    if (closing) return sendJson(res, 503, { error: 'shutting_down' });
     if (LIVE_STATES.has(state)) return sendJson(res, 409, snapshot());
     let found = null;
     try {
@@ -444,6 +481,7 @@ function createService(options) {
 
   // Plugin routes sit behind the core's auth. A POST body is read the same way as PUT /clients.
   async function servePlugin(req, res, path) {
+    while (reloading) await reloading;
     const hits = routes.filter(r => matches(r.path, path));
     if (!hits.length) return sendJson(res, 404, { error: 'not_found' });
     const hit = hits.find(r => r.method === req.method);
@@ -464,6 +502,30 @@ function createService(options) {
     return res.writeHead(status, { ...headers, 'content-length': body.length }).end(body);
   }
 
+  function pluginList() {
+    const list = [
+      ...builtIns.map(p => ({ name: p.name, source: 'built-in', loaded: true, error: null })),
+      ...installed.map(p => ({ name: p.name, source: 'installed', loaded: !p.error, error: p.error })),
+    ];
+    return { plugins: list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) }; // stable, so a built-in stays first on a clash
+  }
+
+  let reloading = null; // the reload in progress; requests that would use a plugin wait for it
+  async function reload(res) {
+    while (reloading) await reloading;
+    if (closing) return sendJson(res, 503, { error: 'shutting_down' });
+    if (LIVE_STATES.has(state)) return sendJson(res, 409, { error: 'busy' });
+    reloading = swap().finally(() => { reloading = null; });
+    await reloading;
+    return sendJson(res, 200, pluginList());
+  }
+
+  async function swap() {
+    await Promise.all(installed.filter(p => p.instance && !p.error).map(p => closeHandle(p.instance)));
+    if (!closing) useInstalled();
+    else installed = []; // already closed above; close() must not close them again
+  }
+
   async function route(req, res, media) {
     const path = req.url.split('?')[0];
     const m = path.match(HLS_PATH);
@@ -475,6 +537,14 @@ function createService(options) {
       if (req.method === 'GET') return sendJson(res, 200, { clients });
       if (req.method === 'PUT') return putClients(req, res);
       return sendJson(res, 405, { error: 'method_not_allowed' }, { allow: 'GET, PUT' });
+    }
+    if (path === '/plugins') {
+      if (req.method === 'GET') return sendJson(res, 200, pluginList());
+      return sendJson(res, 405, { error: 'method_not_allowed' }, { allow: 'GET' });
+    }
+    if (path === '/plugins/reload') {
+      if (req.method === 'POST') return reload(res);
+      return sendJson(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
     }
     if (path === '/streams') return postStream(req, res);
     if (path === '/streams/current') {
@@ -547,12 +617,15 @@ function createService(options) {
     clearInterval(interval);
     interval = null;
     const closed = Promise.all([server, socketServer].filter(Boolean).map(srv => new Promise(resolve => (srv.listening ? srv.close(() => resolve()) : resolve()))));
-    const pluginsClosed = Promise.all(plugins.map(p => closeHandle(p.instance)));
+    const builtInsClosed = Promise.all(builtIns.map(p => closeHandle(p.instance)));
+    if (reloading) await reloading; // a reload that is running decides which installed instances are still open
+    const installedClosed = Promise.all(installed.map(p => closeHandle(p.instance)));
     await stop();
     server.closeAllConnections();
     socketServer?.closeAllConnections();
     await closed;
-    await pluginsClosed;
+    await builtInsClosed;
+    await installedClosed;
   }
 
   // Test hook: the playlist path is not in the snapshot until ready, but tests need it while starting.
@@ -573,8 +646,10 @@ if (require.main === module) {
   }
   let service;
   try {
-    const plugins = loadPlugins(config.pluginsDir ?? nodePath.join(__dirname, 'plugins'), createCore(config));
-    service = createService({ ...config, plugins });
+    const pluginsDir = config.pluginsDir ?? nodePath.join(__dirname, 'plugins');
+    const core = createCore(config);
+    const plugins = loadPlugins(pluginsDir, core);
+    service = createService({ ...config, plugins, ...(config.pluginStore !== undefined && { loadInstalled: () => loadInstalled(config.pluginStore, core, pluginsDir) }) });
   } catch (error) {
     console.error(`Plugin error: ${error.message}`);
     process.exit(2);
