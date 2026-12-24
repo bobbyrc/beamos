@@ -1,0 +1,596 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const nodePath = require('node:path');
+const { makePlaylist, SEGMENT_LIMIT } = require('./relay.cjs');
+const relayTvPlayer = require('./relay-tvplayer.cjs');
+const { pluginRoutes, matches, loadPlugins, createCore } = require('./relay-plugins.cjs');
+
+const STATES = ['idle', 'starting', 'ready', 'recovering', 'failed'];
+const LIVE_STATES = new Set(['starting', 'ready', 'recovering']);
+const KNOWN_CODES = new Set(['startup_timeout', 'stream_stale', 'source_error', 'source_unavailable', 'no_stream_found', 'encrypted_media', 'unsupported_media', 'not_live', 'blocked_address', 'browser_unavailable']);
+const DEFAULT_TIMINGS = { startupMs: 75000, readySegments: 3, segmentGapMs: 20000, staleMs: 20000, recoveryMs: 45000, idleMs: 180000, maxLifetimeMs: 3 * 3600 * 1000 };
+const CLOSE_HANDLE_MS = 5000;
+const DEFAULT_DURATION = 4.096;
+const BODY_LIMIT = 4096;
+const CLIENT_LIMIT = 64;
+// Chromecast's receiver fetches HLS cross-origin; the 64-hex path is the media's only secret, so * adds no access.
+const HLS_CORS = { 'access-control-allow-origin': '*' };
+const HLS_PATH = /^\/([0-9a-f]{64})\/(live\.m3u8|(\d{1,12})\.ts)$/;
+// Paths a plugin route may not cover: every core route, and a sample of each media path for a plugin's pattern to be tried on.
+const MEDIA_SAMPLE = `/${'0'.repeat(64)}/`;
+const CORE_PATHS = ['/clients', '/streams', '/streams/current', ...['live.m3u8', '1.ts', 'player', 'player.js', 'hls.js', 'player/status'].map(name => MEDIA_SAMPLE + name), HLS_PATH, relayTvPlayer.PAGE_PATH];
+
+function readConfig(env) {
+  const host = env.BEAMOS_HOST;
+  if (!host) throw new Error('BEAMOS_HOST is required');
+  if (!net.isIPv4(host)) throw new Error('BEAMOS_HOST must be an IPv4 address');
+  const raw = env.BEAMOS_BASE_URL;
+  if (!raw) throw new Error('BEAMOS_BASE_URL is required');
+  let u;
+  try { u = new URL(raw); } catch { throw new Error('BEAMOS_BASE_URL must be an absolute URL'); }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || u.pathname !== '/' || u.search || u.hash || raw !== `${u.protocol}//${u.host}`) {
+    throw new Error('BEAMOS_BASE_URL must be an http(s) origin with no path, query, credentials or trailing slash');
+  }
+  if (u.hostname === '0.0.0.0' || u.hostname === '[::]') throw new Error('BEAMOS_BASE_URL host must not be a wildcard address');
+  const token = env.BEAMOS_TOKEN;
+  if (!token || token.length < 32) throw new Error('BEAMOS_TOKEN must be at least 32 characters');
+  const socketPath = env.BEAMOS_API_SOCKET;
+  if (socketPath !== undefined && (!nodePath.isAbsolute(socketPath) || Buffer.byteLength(socketPath) > 100)) {
+    throw new Error('BEAMOS_API_SOCKET must be an absolute path of at most 100 bytes');
+  }
+  const pluginsDir = env.BEAMOS_PLUGINS_DIR;
+  if (pluginsDir !== undefined && !nodePath.isAbsolute(pluginsDir)) throw new Error('BEAMOS_PLUGINS_DIR must be an absolute path');
+  return { host, baseUrl: raw, token, publicHttps: env.BEAMOS_PUBLIC_HTTPS === '1', ...(env.BEAMOS_HLS_LOG === '1' && { hlsLog: true }), ...(socketPath !== undefined && { socketPath }), ...(pluginsDir !== undefined && { pluginsDir }) };
+}
+
+// Fails closed: the directory must be ours and private, and only a stale socket we own is removed,
+// never another file type or a socket with a live listener.
+async function prepareSocket(socketPath) {
+  const unsafe = message => Object.assign(new Error(message), { code: 'socket_unsafe' });
+  const uid = process.getuid();
+  const dir = fs.statSync(nodePath.dirname(socketPath));
+  if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077)) throw unsafe('socket directory must be owned by this user with mode 0700');
+  let existing;
+  try { existing = fs.lstatSync(socketPath); } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  if (!existing.isSocket() || existing.uid !== uid) throw unsafe('socket path is occupied by another file');
+  const stale = await new Promise(resolve => {
+    const probe = net.connect(socketPath);
+    probe.once('connect', () => { probe.destroy(); resolve(false); });
+    probe.on('error', error => resolve(error.code === 'ECONNREFUSED'));
+  });
+  if (!stale) throw unsafe('socket path has a live listener');
+  fs.unlinkSync(socketPath);
+}
+
+function defaultLog(event, fields = {}) {
+  process.stdout.write(`${JSON.stringify({ event, ...fields })}\n`);
+}
+
+const digest = value => crypto.createHash('sha256').update(String(value)).digest();
+
+function sameToken(a, b) {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+function knownCode(code) {
+  return KNOWN_CODES.has(code) ? code : 'source_error';
+}
+
+// shortcut: a host in capitals or a bare path with no host still passes; tighten if a listing ever carries one.
+const logText = v => String(v ?? '').replace(/[\p{C}\u2028\u2029]/gu, '').replace(/\S*(?:\/\/|[a-z0-9-]\.[a-z]{2,}(?![A-Za-z])|(?:\d{1,3}\.){3}\d)\S*/g, '').slice(0, 80);
+
+async function closeHandle(handle) {
+  let timer;
+  try {
+    await Promise.race([
+      handle?.close?.(),
+      new Promise(resolve => { timer = setTimeout(resolve, CLOSE_HANDLE_MS); timer.unref(); }),
+    ]);
+  } catch {} finally { clearTimeout(timer); }
+}
+
+function sendJson(res, status, body, headers = {}) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
+  res.end(JSON.stringify(body));
+}
+
+function readBody(req, limit = BODY_LIMIT) {
+  return new Promise(resolve => {
+    if (Number(req.headers['content-length'] || 0) > limit) return resolve(null);
+    const chunks = [];
+    let size = 0;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > limit) {
+        req.removeAllListeners('data');
+        return resolve(null);
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', () => resolve(null));
+  });
+}
+
+// An entry is an IPv4 address or a.b.c.d/n; returns its network base and mask, or null.
+function parseClient(entry) {
+  if (typeof entry !== 'string') return null;
+  const [addr, bits = '32', extra] = entry.split('/');
+  if (extra !== undefined || !net.isIPv4(addr) || !/^\d{1,2}$/.test(bits) || Number(bits) > 32) return null;
+  const mask = Number(bits) === 0 ? 0 : (0xffffffff << (32 - Number(bits))) >>> 0;
+  return { base: (ipv4Int(addr) & mask) >>> 0, mask };
+}
+
+const ipv4Int = addr => addr.split('.').reduce((n, octet) => n * 256 + Number(octet), 0);
+
+function validClients(list) {
+  return Array.isArray(list) && list.length <= CLIENT_LIMIT && list.every(entry => parseClient(entry) !== null);
+}
+
+function createService(options) {
+  const { host, baseUrl, token, publicHttps = false, hlsLog = false, port = 18763, socketPath, parseSource, openSource, log = defaultLog, now = Date.now, tickMs = 1000, plugins = [] } = options;
+  const timings = { ...DEFAULT_TIMINGS, ...options.timings };
+  const routes = pluginRoutes(plugins, CORE_PATHS);
+  const tokenDigest = digest(token);
+  const relaySource = () => require('./relay-source.cjs');
+  const doParse = (input, opts) => (parseSource || relaySource().parseSource)(input, opts);
+  const doOpen = arg => (openSource || relaySource().openSource)(arg);
+
+  // The first plugin that answers owns the source: it is the one asked to open it, also when the stream recovers.
+  function ask(member, ...args) {
+    for (const { instance } of plugins) {
+      const source = instance[member]?.(...args);
+      if (source) return { source, plugin: instance };
+    }
+    return null;
+  }
+
+  function sourceForUrl(url) {
+    if (plugins.length) relaySource().checkInput(url);
+    return ask('parseSource', url, { publicHttps }) ?? { source: doParse(url, { publicHttps }), plugin: null };
+  }
+
+  let state = 'idle';
+  let error = null;
+  let stream = null;
+  let currentId = null;
+  let gen = 0;
+  let interval = null;
+  let closing = false;
+  let clients = null; // allow list for HLS requests; null lets everyone through
+
+  function setState(next, code = null) {
+    if (next === state && code === error) return;
+    state = next;
+    error = code;
+    log('state', { state, error });
+  }
+
+  function snapshot() {
+    const body = { state, error };
+    if (state !== 'idle') body.streamId = currentId;
+    if (state === 'ready') body.playlistUrl = `${baseUrl}/${stream.hlsToken}/live.m3u8`;
+    return body;
+  }
+
+  function isCurrent(g) {
+    return stream !== null && stream.gen === g;
+  }
+
+  async function openStream() {
+    const s = stream;
+    const g = ++gen;
+    s.gen = g;
+    s.diag = {};
+    const ac = new AbortController();
+    s.abort = ac;
+    const open = arg => (s.plugin ? s.plugin.open(arg) : doOpen(arg));
+    let handle;
+    try {
+      handle = await open({ source: s.source, onSegment: seg => onSegment(g, seg), onError: code => onError(g, code), signal: ac.signal, diag: s.diag });
+    } catch (err) {
+      if (isCurrent(g)) fail(knownCode(err?.code));
+      return;
+    }
+    if (!isCurrent(g)) return closeHandle(handle);
+    s.handle = handle;
+  }
+
+  function begin(source, choice, plugin) {
+    currentId = crypto.randomBytes(12).toString('hex');
+    stream = {
+      gen: 0, hlsToken: crypto.randomBytes(32).toString('hex'), source, choice, plugin, handle: null, abort: null, segments: [], seen: new Set(), held: [], seq: 0, dsn: 0,
+      startedAt: now(), lastSegmentAt: 0, run: 0, lastViewerAt: 0, recoverStartedAt: 0, pendingDiscontinuity: false,
+    };
+    setState('starting');
+    return openStream();
+  }
+
+  function onSegment(g, { bytes, duration, discontinuity, backlog }) {
+    if (!isCurrent(g) || !LIVE_STATES.has(state)) return;
+    const s = stream;
+    const id = crypto.createHash('sha1').update(bytes).digest('hex');
+    // A restarted source replays media we already have; backlog held before such a replay is older than it.
+    if (s.seen.has(id)) { s.held = []; return; }
+    if (s.held.some(h => h.id === id)) return;
+    if (discontinuity) s.held = []; // a player starting at the oldest segment would run into the break
+    const item = { id, bytes, duration, discontinuity };
+    if (backlog) { // may fill the playlist, but only a new segment is evidence of a live feed
+      s.held.push(item);
+      if (s.held.length > SEGMENT_LIMIT) s.held.shift();
+      return;
+    }
+    const t = now();
+    if (s.lastSegmentAt && t - s.lastSegmentAt > timings.segmentGapMs) s.run = 0;
+    for (const x of [...s.held.splice(0), item]) store(s, x);
+    s.lastSegmentAt = t;
+    if ((state === 'starting' || state === 'recovering') && s.run >= timings.readySegments) {
+      setState('ready');
+      if (s.diag) s.diag.done = true;
+      if (!s.lastViewerAt) s.lastViewerAt = t;
+    }
+  }
+
+  function store(s, { id, bytes, duration, discontinuity }) {
+    const disc = s.seq > 0 && (!!discontinuity || s.pendingDiscontinuity); // nothing before the first segment to break from
+    s.pendingDiscontinuity = false;
+    if (disc) s.dsn++;
+    s.segments.push({ id, seq: ++s.seq, bytes, duration, discontinuity: disc, dsn: s.dsn });
+    s.seen.add(id);
+    while (s.segments.length > SEGMENT_LIMIT) s.seen.delete(s.segments.shift().id);
+    s.run++; // segments of this run in the playlist, backlog included
+  }
+
+  function onError(g, code) {
+    if (!isCurrent(g)) return;
+    if (state === 'ready') recover();
+    else fail(knownCode(code));
+  }
+
+  function recover() {
+    const s = stream;
+    setState('recovering');
+    Object.assign(s, { recoverStartedAt: now(), run: 0, held: [], lastSegmentAt: 0, pendingDiscontinuity: true });
+    const old = s.handle;
+    s.handle = null;
+    s.abort?.abort();
+    closeHandle(old);
+    return openStream();
+  }
+
+  function fail(code) {
+    const old = stream;
+    const starting = state === 'starting';
+    stream = null;
+    if (old) {
+      old.abort?.abort();
+      closeHandle(old.handle);
+    }
+    setState('failed', code);
+    if (starting && old?.diag?.stage) {
+      const { stage, playlists, media, backlog, fresh, video } = old.diag;
+      log('start_failed', { error: code, stage, elapsedMs: now() - old.startedAt, playlists, media, backlog, fresh, ...(video && { video }), ...old.choice });
+    }
+  }
+
+  async function stop() {
+    const old = stream;
+    stream = null;
+    currentId = null;
+    setState('idle');
+    if (old) {
+      old.abort?.abort();
+      await closeHandle(old.handle);
+    }
+  }
+
+  function tick() {
+    if (!stream) return;
+    const s = stream;
+    const t = now();
+    if (t - s.startedAt > timings.maxLifetimeMs) return void stop();
+    if (state === 'starting') {
+      if (t - s.startedAt > timings.startupMs) fail('startup_timeout');
+    } else if (state === 'ready') {
+      if (t - s.lastSegmentAt > timings.staleMs) recover();
+      else if (t - s.lastViewerAt > timings.idleMs) void stop();
+    } else if (state === 'recovering') {
+      if (t - s.recoverStartedAt > timings.recoveryMs) fail('stream_stale');
+      else if (t - s.lastViewerAt > timings.idleMs) void stop();
+    }
+  }
+
+  function authorized(req) {
+    const header = req.headers.authorization;
+    if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
+    return crypto.timingSafeEqual(digest(header.slice(7)), tokenDigest);
+  }
+
+  function clientAllowed(req) {
+    const peer = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    if (!net.isIPv4(peer)) return false;
+    const ip = ipv4Int(peer);
+    return clients.some(entry => { const rule = parseClient(entry); return ((ip & rule.mask) >>> 0) === rule.base; });
+  }
+
+  // Diagnosis only: never log the path or token. Logged on finish so status is what was actually sent.
+  function logRequest(req, res, kind, seq) {
+    if (!hlsLog) return;
+    res.once('finish', () => log('hls_request', {
+      peer: (req.socket.remoteAddress || '').replace(/^::ffff:/, ''), method: req.method,
+      kind, ...(seq !== undefined && { seq }),
+      status: res.statusCode, range: req.headers.range !== undefined,
+      ua: String(req.headers['user-agent'] || '').replace(/[^\x20-\x7e]/g, '').slice(0, 80),
+    }));
+  }
+
+  // Shared by HLS and the player routes: client allow list, then method, then the live stream's token.
+  function gate(req, res, token, { methods, allow, headers = {} }) {
+    if (clients && !clientAllowed(req)) {
+      log('hls_forbidden', { peer: (req.socket.remoteAddress || '').replace(/^::ffff:/, '') });
+      sendJson(res, 403, { error: 'forbidden' }, headers);
+      return false;
+    }
+    if (!methods.includes(req.method)) {
+      res.writeHead(405, { ...headers, ...(allow && { allow }) }).end();
+      return false;
+    }
+    if (!stream || !LIVE_STATES.has(state) || !sameToken(token, stream.hlsToken)) {
+      res.writeHead(404, headers).end();
+      return false;
+    }
+    return true;
+  }
+
+  function serveHls(req, res, m) {
+    logRequest(req, res, m[2] === 'live.m3u8' ? 'playlist' : 'segment', m[3] !== undefined ? Number(m[3]) : undefined);
+    if (!gate(req, res, m[1], { methods: ['GET', 'HEAD'] })) return;
+    stream.lastViewerAt = now();
+    if (m[2] === 'live.m3u8') {
+      return res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store', ...HLS_CORS })
+        .end(makePlaylist(stream.segments, DEFAULT_DURATION));
+    }
+    const seg = stream.segments.find(item => item.seq === Number(m[3]));
+    if (!seg) return res.writeHead(404).end();
+    return res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': seg.bytes.length, 'cache-control': 'no-store', ...HLS_CORS }).end(seg.bytes);
+  }
+
+  function servePage(req, res, m) {
+    const [, token, name] = m;
+    if (name === 'player/status') {
+      if (!gate(req, res, token, { methods: ['POST'], allow: 'POST', headers: relayTvPlayer.SECURITY_HEADERS })) return;
+      return postPlayerStatus(req, res);
+    }
+    logRequest(req, res, 'page');
+    if (!gate(req, res, token, { methods: ['GET', 'HEAD'], headers: relayTvPlayer.SECURITY_HEADERS })) return;
+    stream.lastViewerAt = now();
+    const asset = relayTvPlayer.asset(name);
+    return res.writeHead(200, { 'content-type': asset.type, 'content-length': asset.body.length, ...asset.headers }).end(asset.body);
+  }
+
+  // The viewer's page reports what it is doing; kept only on the stream, and never counts as a viewer.
+  async function postPlayerStatus(req, res) {
+    const H = relayTvPlayer.SECURITY_HEADERS;
+    const type = String(req.headers['content-type'] || '').toLowerCase();
+    if (!type.startsWith('application/json')) return sendJson(res, 415, { error: 'unsupported_media_type' }, H);
+    const current = stream;
+    const raw = await readBody(req, 512);
+    if (stream !== current || !LIVE_STATES.has(state)) return res.writeHead(404, H).end();
+    if (raw === null) {
+      req.resume();
+      return sendJson(res, 413, { error: 'payload_too_large' }, { ...H, connection: 'close' });
+    }
+    const report = relayTvPlayer.parseReport(raw);
+    if (!report) return sendJson(res, 400, { error: 'invalid_request' }, H);
+    const peer = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    const t = now();
+    // An older page in another tab must not speak over the page that replaced it.
+    const held = current.report;
+    const stale = held && held.peer === peer && held.page > report.page && t - held.at < 15000;
+    if (!stale) current.report = { ...report, peer, at: t };
+    return res.writeHead(204, H).end();
+  }
+
+  async function postStream(req, res) {
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
+    if (closing) return sendJson(res, 503, { error: 'shutting_down' });
+    const type = String(req.headers['content-type'] || '').toLowerCase();
+    if (!type.startsWith('application/json')) return sendJson(res, 415, { error: 'unsupported_media_type' });
+    const raw = await readBody(req);
+    if (raw === null) {
+      req.resume();
+      return sendJson(res, 413, { error: 'payload_too_large' }, { connection: 'close' });
+    }
+    let payload = null;
+    try { payload = JSON.parse(raw.toString('utf8')); } catch {}
+    if (!payload || typeof payload !== 'object' || (typeof payload.url !== 'string' && typeof payload.choiceId !== 'string') || (payload.url !== undefined && payload.choiceId !== undefined)) return sendJson(res, 400, { error: 'invalid_request' });
+    if (LIVE_STATES.has(state)) return sendJson(res, 409, snapshot());
+    let found = null;
+    try {
+      if (payload.choiceId === undefined) found = sourceForUrl(payload.url);
+      else if (/^[0-9a-f]{32}$/.test(payload.choiceId)) found = ask('resolveChoice', payload.choiceId);
+    } catch { return sendJson(res, 400, { error: 'unsupported_url' }); }
+    if (!found?.source) return sendJson(res, 400, { error: 'unsupported_url' });
+    const { provider, event, server, ...wanted } = found.source;
+    const choice = payload.choiceId !== undefined && provider ? { provider: logText(provider), eventName: logText(event), server: logText(server) } : null;
+    log('stream_requested', { kind: found.source.kind, ...choice });
+    begin(wanted, choice, found.plugin);
+    return sendJson(res, 202, snapshot());
+  }
+
+  async function putClients(req, res) {
+    const type = String(req.headers['content-type'] || '').toLowerCase();
+    if (!type.startsWith('application/json')) return sendJson(res, 415, { error: 'unsupported_media_type' });
+    const raw = await readBody(req);
+    if (raw === null) {
+      req.resume();
+      return sendJson(res, 413, { error: 'payload_too_large' }, { connection: 'close' });
+    }
+    let payload = null;
+    try { payload = JSON.parse(raw.toString('utf8')); } catch {}
+    const keys = payload && typeof payload === 'object' && !Array.isArray(payload) ? Object.keys(payload) : [];
+    if (keys.length !== 1 || keys[0] !== 'clients') return sendJson(res, 400, { error: 'invalid_request' });
+    if (payload.clients !== null && !validClients(payload.clients)) return sendJson(res, 400, { error: 'invalid_request' });
+    clients = payload.clients;
+    return sendJson(res, 200, { clients });
+  }
+
+  // Plugin routes sit behind the core's auth. A POST body is read the same way as PUT /clients.
+  async function servePlugin(req, res, path) {
+    const hits = routes.filter(r => matches(r.path, path));
+    if (!hits.length) return sendJson(res, 404, { error: 'not_found' });
+    const hit = hits.find(r => r.method === req.method);
+    if (!hit) return sendJson(res, 405, { error: 'method_not_allowed' }, { allow: [...new Set(hits.map(r => r.method))].join(', ') });
+    let payload = null;
+    if (hit.method === 'POST') {
+      const type = String(req.headers['content-type'] || '').toLowerCase();
+      if (!type.startsWith('application/json')) return sendJson(res, 415, { error: 'unsupported_media_type' });
+      const raw = await readBody(req);
+      if (raw === null) {
+        req.resume();
+        return sendJson(res, 413, { error: 'payload_too_large' }, { connection: 'close' });
+      }
+      try { payload = JSON.parse(raw.toString('utf8')); } catch {}
+    }
+    const { status = 200, json, body, headers } = await hit.handler({ match: typeof hit.path === 'string' ? null : path.match(hit.path), payload });
+    if (json !== undefined) return sendJson(res, status, json, headers);
+    return res.writeHead(status, { ...headers, 'content-length': body.length }).end(body);
+  }
+
+  async function route(req, res, media) {
+    const path = req.url.split('?')[0];
+    const m = path.match(HLS_PATH);
+    if (m) return media ? serveHls(req, res, m) : sendJson(res, 404, { error: 'not_found' });
+    const page = path.match(relayTvPlayer.PAGE_PATH);
+    if (page) return media ? servePage(req, res, page) : sendJson(res, 404, { error: 'not_found' });
+    if (!authorized(req)) return sendJson(res, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer' });
+    if (path === '/clients') {
+      if (req.method === 'GET') return sendJson(res, 200, { clients });
+      if (req.method === 'PUT') return putClients(req, res);
+      return sendJson(res, 405, { error: 'method_not_allowed' }, { allow: 'GET, PUT' });
+    }
+    if (path === '/streams') return postStream(req, res);
+    if (path === '/streams/current') {
+      if (req.method === 'GET') {
+        const body = snapshot();
+        if (stream?.report) {
+          const { at, ...player } = stream.report;
+          body.player = { ...player, ageMs: Math.max(0, now() - at) };
+        }
+        return sendJson(res, 200, body);
+      }
+      if (req.method === 'DELETE') {
+        const wanted = new URL(req.url, 'http://x').searchParams.get('streamId');
+        if (wanted !== null && state !== 'idle' && (wanted === '' || wanted.length > 64 || wanted !== currentId)) {
+          return sendJson(res, 409, snapshot());
+        }
+        await stop();
+        return sendJson(res, 200, snapshot());
+      }
+      return sendJson(res, 405, { error: 'method_not_allowed' }, { allow: 'GET, DELETE' });
+    }
+    return servePlugin(req, res, path);
+  }
+
+  // The TCP listener serves HA, the API and VLC media; the optional Unix socket is a private control channel with the same authenticated API and no media.
+  function makeServer(media) {
+    const srv = http.createServer((req, res) => {
+      route(req, res, media).catch(() => res.destroy());
+    });
+    srv.requestTimeout = 10000;
+    srv.headersTimeout = 5000;
+    srv.keepAliveTimeout = 5000;
+    srv.maxConnections = 64;
+    return srv;
+  }
+  const server = makeServer(true);
+  const socketServer = socketPath ? makeServer(false) : null;
+
+  const listenOn = (srv, ...args) => new Promise((resolve, reject) => {
+    srv.once('error', reject);
+    srv.listen(...args, () => {
+      srv.off('error', reject);
+      resolve();
+    });
+  });
+  const closeServer = srv => new Promise(resolve => {
+    if (!srv.listening) return resolve();
+    srv.close(() => resolve());
+    srv.closeAllConnections();
+  });
+
+  async function listen() {
+    await listenOn(server, port, host);
+    if (socketServer) {
+      try {
+        await prepareSocket(socketPath);
+        await listenOn(socketServer, socketPath);
+        fs.chmodSync(socketPath, 0o600);
+      } catch (error) {
+        await closeServer(socketServer);
+        await closeServer(server);
+        throw error;
+      }
+    }
+    if (tickMs > 0) interval = setInterval(tick, tickMs);
+  }
+
+  async function close() {
+    closing = true;
+    clearInterval(interval);
+    interval = null;
+    const closed = Promise.all([server, socketServer].filter(Boolean).map(srv => new Promise(resolve => (srv.listening ? srv.close(() => resolve()) : resolve()))));
+    const pluginsClosed = Promise.all(plugins.map(p => closeHandle(p.instance)));
+    await stop();
+    server.closeAllConnections();
+    socketServer?.closeAllConnections();
+    await closed;
+    await pluginsClosed;
+  }
+
+  // Test hook: the playlist path is not in the snapshot until ready, but tests need it while starting.
+  const playlistPath = () => (stream ? `/${stream.hlsToken}/live.m3u8` : null);
+
+  return { server, socketServer, listen, close, tick, snapshot, playlistPath };
+}
+
+module.exports = { createService, readConfig, STATES };
+
+if (require.main === module) {
+  let config;
+  try {
+    config = readConfig(process.env);
+  } catch (error) {
+    console.error(`Config error: ${error.message}`);
+    process.exit(2);
+  }
+  let service;
+  try {
+    const plugins = loadPlugins(config.pluginsDir ?? nodePath.join(__dirname, 'plugins'), createCore(config));
+    service = createService({ ...config, plugins });
+  } catch (error) {
+    console.error(`Plugin error: ${error.message}`);
+    process.exit(2);
+  }
+  const shutdown = async () => {
+    setTimeout(() => process.exit(1), 10000).unref();
+    await service.close();
+    process.exit(0);
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+  service.listen().then(
+    () => defaultLog('listening'),
+    error => {
+      defaultLog('fatal', { error: error.code || 'listen_failed' });
+      process.exit(1);
+    },
+  );
+}

@@ -1,0 +1,414 @@
+openapi: 3.1.0
+info:
+  title: Beamos project API
+  version: 1.0.0
+  summary: Start, pause, resume and stop casts from other projects.
+  description: |
+    A JSON API for projects (scripts and services) that share the Beamos web controller.
+    There is one cast at a time across the page, the API and every project. A project sees
+    and controls only the casts it created.
+
+    Pause stops this cast's own relay stream (scoped) and keeps the source link in memory.
+    Resume starts a fresh stream from the same link at the live edge; missed content is
+    skipped. Neither action sends Companion play, pause or toggle commands to the TV, so
+    nothing is sent to whatever app owns the TV's now-playing session.
+servers:
+  - url: https://beamos.example.com
+    description: Example controller address. Replace it with your own origin.
+security:
+  - bearerAuth: []
+tags:
+  - name: TVs
+  - name: Casts
+paths:
+  /api/v1/tvs:
+    get:
+      tags: [TVs]
+      operationId: listTvs
+      summary: List the TVs that casts can use.
+      responses:
+        "200":
+          description: The allowed TVs, in display order. Includes TVs paired or removed in the browser settings, without a restart.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tvs]
+                properties:
+                  tvs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Tv"
+              example:
+                tvs:
+                  - {id: living-room, name: Living Room, kind: appletv}
+                  - {id: bedroom, name: Bedroom, kind: chromecast}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/casts:
+    post:
+      tags: [Casts]
+      operationId: startCast
+      summary: Start a cast.
+      description: |
+        Returns at once with the cast in its first phase. The job runs in the background, so
+        poll `GET /api/v1/casts/{castId}` for progress. Only one cast can run at a time.
+        A TV that does not answer at its saved address is searched for, at most once a minute, for up to 12 seconds,
+        while the phase stays `checking_tv`. A TV found at a new address is saved there and used at once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CastRequest"
+      responses:
+        "202":
+          description: The cast was accepted and its job is running.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cast]
+                properties:
+                  cast:
+                    $ref: "#/components/schemas/Cast"
+        "400":
+          description: |
+            The request is invalid. `bad_request` covers a malformed body, `invalid_url` a link
+            that is not a full http or https link, and `unknown_tv` a TV id that is not listed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                invalidUrl:
+                  value: {error: {code: invalid_url, message: "Enter a full http or https link."}}
+                unknownTv:
+                  value: {error: {code: unknown_tv, message: "Use a TV id from GET /api/v1/tvs."}}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: Another cast is in progress (`cast_in_progress`). Nothing was started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: |
+            The request body is larger than 16 KiB. It is rejected with a plain-text body before
+            any job starts.
+
+  /api/v1/casts/{castId}:
+    parameters:
+      - $ref: "#/components/parameters/CastId"
+    get:
+      tags: [Casts]
+      operationId: getCast
+      summary: Read a cast.
+      description: |
+        A `playing` cast is checked against a fresh relay reading. If the relay reports another
+        stream or no stream, the cast becomes `ended`.
+      responses:
+        "200":
+          description: The cast.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cast]
+                properties:
+                  cast:
+                    $ref: "#/components/schemas/Cast"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/CastNotFound"
+    delete:
+      tags: [Casts]
+      operationId: stopCast
+      summary: Stop a cast.
+      description: |
+        Idempotent. A `paused` cast becomes `cancelled`, since there is nothing to stop. An
+        active job is cancelled as on the page, and then its own stream is stopped (scoped). A
+        `playing` cast gets a scoped stop and then becomes `cancelled`; if the relay says the
+        stream already changed, it becomes `ended`. A finished cast is returned unchanged.
+        The TV's AirPlay session is ended, so the TV leaves the player.
+      responses:
+        "200":
+          description: The cast after the stop. Calling it again on a finished cast returns it unchanged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cast]
+                properties:
+                  cast:
+                    $ref: "#/components/schemas/Cast"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/CastNotFound"
+        "502":
+          $ref: "#/components/responses/RelayError"
+
+  /api/v1/casts/{castId}/pause:
+    parameters:
+      - $ref: "#/components/parameters/CastId"
+    post:
+      tags: [Casts]
+      operationId: pauseCast
+      summary: Pause a playing cast.
+      description: |
+        Works only on a `playing` cast that this project owns. The controller sends a
+        conditional scoped stop for this cast's own stream only; it never sends Companion
+        media commands. On success the cast is `paused`, its `streamId` is cleared and the
+        source link is kept in memory only, and its AirPlay session is ended, so the TV leaves the
+        player within seconds.
+      responses:
+        "200":
+          description: The cast is paused.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cast]
+                properties:
+                  cast:
+                    $ref: "#/components/schemas/Cast"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/CastNotFound"
+        "409":
+          description: |
+            The cast cannot be paused. `not_playing`: the cast is not `playing`. `stream_changed`:
+            the relay reports another stream, so the cast becomes `ended`. `cast_expired`: the
+            cast's 3-hour source lifetime has passed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                streamChanged:
+                  value: {error: {code: stream_changed, message: "The stream changed. Check the status and try again."}}
+        "502":
+          $ref: "#/components/responses/RelayError"
+
+  /api/v1/casts/{castId}/resume:
+    parameters:
+      - $ref: "#/components/parameters/CastId"
+    post:
+      tags: [Casts]
+      operationId: resumeCast
+      summary: Resume a paused cast at the live edge.
+      description: |
+        Works only on a `paused` cast that this project owns. The job runs in the background
+        under the same `castId`: relay check, TV check, a fresh stream from the kept link (new
+        `streamId`, starting at the current live edge, so missed content is skipped), then
+        the TV is handed the stream (a new AirPlay session) only if it is idle. Resume never wakes the TV. An
+        asleep TV fails with `tv_asleep`. Starting playback can take as long as a first cast.
+
+        Any failure (busy, unknown, asleep, relay busy, stream failure, timeout) stops the
+        job's own new stream and returns the cast to `paused` with `error` set, so the client
+        may retry.
+      responses:
+        "202":
+          description: The resume job is running. Poll the cast for the result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cast]
+                properties:
+                  cast:
+                    $ref: "#/components/schemas/Cast"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/CastNotFound"
+        "409":
+          description: |
+            The cast cannot be resumed. `not_paused`: the cast is not `paused`. `cast_in_progress`:
+            another job is running. `cast_expired`: the cast's 3-hour source lifetime has passed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        A project's API key, sent as `Authorization: Bearer <key>`. Cookies, `X-CSRF-Token`
+        and `Origin` are ignored on `/api/v1`. The API sends no CORS headers.
+
+  parameters:
+    CastId:
+      name: castId
+      in: path
+      required: true
+      description: The cast's id. A value that does not match the pattern gets `404`.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+        maxLength: 64
+
+  responses:
+    Unauthorized:
+      description: The API key is missing, unknown or revoked. The API is also disabled when no keys file is loaded.
+      headers:
+        WWW-Authenticate:
+          description: Always `Bearer`.
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            unauthorized:
+              value: {error: {code: unauthorized, message: "Send a valid API key."}}
+    CastNotFound:
+      description: |
+        No cast with that id is visible to this project (`cast_not_found`). This covers another
+        project's cast, a page cast, a superseded cast and an unknown id, so existence is never
+        revealed. An id that does not match the pattern also gets `404`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            castNotFound:
+              value: {error: {code: cast_not_found, message: "No cast with that id for this key."}}
+    RelayError:
+      description: |
+        The Beamos service could not be used. The code is the relay code: `relay_unreachable`,
+        `relay_busy`, `relay_rejected`, `relay_auth` or `relay_bad_response`. For pause, the
+        cast stays `playing`; for stop, the cast is unchanged.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Tv:
+      type: object
+      required: [id, name, kind]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z0-9-]{1,32}$"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+        kind:
+          description: "appletv (Apple TV, played over AirPlay), chromecast (Google Cast, played with the Default Media Receiver), firetv (Fire TV, played over ADB) or roku (Roku, played over AirPlay and read over ECP)."
+          type: string
+          enum: [appletv, chromecast, firetv, roku]
+
+    CastRequest:
+      type: object
+      required: [tvId, url]
+      additionalProperties: false
+      properties:
+        tvId:
+          type: string
+          pattern: "^[a-z0-9-]{1,32}$"
+        url:
+          type: string
+          maxLength: 2048
+          format: uri
+
+    CastPhase:
+      description: A reconnecting cast (Beamos is healing a stalled or dropped playback, on any TV kind) is reported as `launching`.
+      type: string
+      enum: [idle, checking_tv, waking_tv, starting_stream, waiting_for_stream, launching, playing, paused, ended, failed, cancelled]
+
+    CastErrorCode:
+      type: string
+      enum:
+        - tv_busy
+        - tv_unknown
+        - tv_unreachable
+        - tv_wake_failed
+        - tv_asleep
+        - tv_wake_refused  # a Roku was not on 8 s after the first AirPlay launch; the cast fails and nothing more is sent
+        - tv_needs_pairing  # the Apple TV has no AirPlay pairing; nothing is started or sent
+        - tv_lost  # the AirPlay session could not be recovered within 2 minutes; the stream is stopped
+        - launch_failed
+        - clients_not_applied
+        - relay_busy
+        - relay_rejected
+        - relay_unreachable
+        - relay_auth
+        - relay_bad_response
+        - stream_failed
+        - stream_stopped
+        - stream_replaced
+        - stream_timeout
+        - cast_expired
+        - internal
+
+    CastErrorDetail:
+      description: The reason a cast failed, was paused with an error, or ended at its 3-hour limit (`cast_expired`).
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          $ref: "#/components/schemas/CastErrorCode"
+        message:
+          type: string
+
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+
+    Cast:
+      type: object
+      required: [castId, tvId, phase, error, startedAt, pausedAt, waitedSeconds]
+      additionalProperties: false
+      properties:
+        castId:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,64}$"
+        tvId:
+          type: string
+          pattern: "^[a-z0-9-]{1,32}$"
+        phase:
+          $ref: "#/components/schemas/CastPhase"
+        error:
+          anyOf:
+            - $ref: "#/components/schemas/CastErrorDetail"
+            - type: "null"
+        startedAt:
+          type: string
+          format: date-time
+        pausedAt:
+          description: When the cast was paused. Set only while it is paused or resuming.
+          anyOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        waitedSeconds:
+          anyOf:
+            - type: integer
+              minimum: 0
+            - type: "null"

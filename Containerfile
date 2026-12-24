@@ -1,0 +1,17 @@
+FROM docker.io/library/node:20-bookworm-slim
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright HOME=/tmp NODE_ENV=production npm_config_update_notifier=false
+
+RUN apt-get update && apt-get install -y --no-install-recommends nftables iproute2 && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npx playwright install --with-deps --only-shell chromium && npm cache clean --force && rm -rf /var/lib/apt/lists/* /tmp/* && chmod -R a+rX /opt/ms-playwright /app
+
+COPY *.cjs ./
+COPY deploy/entrypoint.sh /usr/local/bin/beamos-entrypoint
+RUN chmod 0755 /usr/local/bin/beamos-entrypoint && chmod -R a+rX,go-w /app && useradd --system --uid 10001 --user-group --no-create-home --home-dir /tmp --shell /usr/sbin/nologin beamos
+
+EXPOSE 18763
+ENTRYPOINT ["/usr/local/bin/beamos-entrypoint"]
+CMD ["node", "/app/service.cjs"]

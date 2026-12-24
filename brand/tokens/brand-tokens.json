@@ -1,0 +1,44 @@
+{
+  "brand": "Beamos",
+  "colors": {
+    "background": {
+      "name": "Deep Navy",
+      "hex": "#0B0E15"
+    },
+    "primary": {
+      "name": "Monolith Teal",
+      "hex": "#1A7880"
+    },
+    "secondary": {
+      "name": "Sentinel Gold",
+      "hex": "#E39F03"
+    },
+    "accent": {
+      "name": "Laser Red",
+      "hex": "#F03243"
+    },
+    "text": {
+      "name": "Pure White",
+      "hex": "#FFFFFF"
+    }
+  },
+  "typography": {
+    "heading": {
+      "family": "Montserrat",
+      "weights": [
+        700,
+        800
+      ],
+      "fallback": "sans-serif"
+    },
+    "body": {
+      "family": "Inter",
+      "weights": [
+        400,
+        500,
+        600
+      ],
+      "fallback": "sans-serif"
+    }
+  }
+}

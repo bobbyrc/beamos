@@ -1,0 +1,9 @@
+:root {
+  --beamos-bg: #0B0E15;
+  --beamos-primary: #1A7880;
+  --beamos-secondary: #E39F03;
+  --beamos-accent: #F03243;
+  --beamos-text: #FFFFFF;
+  --beamos-font-heading: 'Montserrat', -apple-system, BlinkMacSystemFont, sans-serif;
+  --beamos-font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}

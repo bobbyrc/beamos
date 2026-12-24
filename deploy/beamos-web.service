@@ -1,0 +1,42 @@
+[Unit]
+Description=Beamos web controller (rootless Podman)
+Wants=network-online.target beamos.service
+After=network-online.target beamos.service
+
+[Service]
+EnvironmentFile=%h/.config/beamos/beamos-web.env
+Type=notify
+NotifyAccess=all
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=120
+TimeoutStopSec=30
+ExecStartPre=/bin/rm -f %t/%n.ctr-id
+# The beamos-web-state volume keeps the saved password and TV list, which win over the secrets once it exists. Delete it to go back to the secrets (deploy/README.md).
+# Secrets are 0400 files owned by uid 10001 (Podman 3.4 shows type=env secrets in podman inspect).
+# The shell refuses missing or empty secrets, loads two into the environment and execs the app. $$ is systemd's escape for $.
+# $BEAMOS_WEB_EXTRA_ARGS is empty unless a drop-in sets it (see deploy/README.md, optional API keys).
+ExecStart=/usr/bin/podman run --cidfile=%t/%n.ctr-id --cgroups=no-conmon --rm --sdnotify=conmon --replace -d --name beamos-web \
+  --network=${BEAMOS_WEB_PODMAN_NETWORK} \
+  --publish=127.0.0.1:18764:18764 \
+  --user=10001:10001 \
+  --env=BEAMOS_API_SOCKET=/run/beamos/api.sock \
+  --env=BEAMOS_WEB_ORIGIN=${BEAMOS_WEB_ORIGIN} \
+  --env=BEAMOS_WEB_STATE_DIR=/var/lib/beamos-web \
+  --volume=beamos-control:/run/beamos:ro,nosuid,nodev,noexec \
+  --volume=beamos-web-state:/var/lib/beamos-web:rw,nosuid,nodev,noexec \
+  --secret=${BEAMOS_TOKEN_SECRET},type=mount,target=beamos-token,uid=10001,gid=10001,mode=0400 \
+  --secret=${BEAMOS_WEB_PASSWORD_HASH_SECRET},type=mount,target=beamos-web-password-hash,uid=10001,gid=10001,mode=0400 \
+  --secret=${BEAMOS_TVS_SECRET},type=mount,target=beamos-tvs,uid=10001,gid=10001,mode=0400 \
+  $BEAMOS_WEB_EXTRA_ARGS \
+  --init --read-only --tmpfs=/tmp:rw,nosuid,nodev,size=64m \
+  --cap-drop=all --security-opt=no-new-privileges \
+  --memory=512m --memory-swap=512m --cpus=1 --pids-limit=256 \
+  --log-driver=journald \
+  localhost/beamos-web:latest \
+  /bin/sh -ec 'for f in beamos-token beamos-web-password-hash beamos-tvs; do [ -s "/run/secrets/$$f" ] || { echo "beamos-web: secret $$f missing or empty" >&2; exit 66; }; done; BEAMOS_TOKEN=$$(cat /run/secrets/beamos-token); BEAMOS_WEB_PASSWORD_HASH=$$(cat /run/secrets/beamos-web-password-hash); export BEAMOS_TOKEN BEAMOS_WEB_PASSWORD_HASH; exec python -m beamos_web'
+ExecStop=/usr/bin/podman stop --ignore -t 10 --cidfile=%t/%n.ctr-id
+ExecStopPost=/usr/bin/podman rm -f --ignore --cidfile=%t/%n.ctr-id
+
+[Install]
+WantedBy=default.target

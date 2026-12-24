@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Beamos</title>
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0e15">
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="preload" href="/static/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/montserrat.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+  <script src="/static/devices/appletv.js" defer></script>
+  <script src="/static/devices/roku.js" defer></script>
+  <script src="/static/devices/chromecast.js" defer></script>
+  <script src="/static/devices/firetv.js" defer></script>
+  <script src="/static/settings.js" defer></script>
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-ready" viewBox="0 0 20 20">
+      <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="2"/>
+    </symbol>
+    <symbol id="i-working" viewBox="0 0 20 20">
+      <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="32 12"/>
+    </symbol>
+    <symbol id="i-playing" viewBox="0 0 20 20">
+      <path d="M6 4.5v11L15.5 10z" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-failed" viewBox="0 0 20 20">
+      <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="2"/>
+      <path d="M7 7l6 6M13 7l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-stopped" viewBox="0 0 20 20">
+      <rect x="5.5" y="5.5" width="9" height="9" rx="1" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-elsewhere" viewBox="0 0 20 20">
+      <circle cx="10" cy="10" r="7" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-moving" viewBox="0 0 20 20">
+      <path d="M3 7h12M12 4l3 3-3 3M17 13H5M8 10l-3 3 3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-clock" viewBox="0 0 20 20">
+      <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="2"/>
+      <path d="M10 6v4l2.5 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-warning" viewBox="0 0 20 20">
+      <path d="M10 3l8 14H2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+      <path d="M10 8v4M10 14.5v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-tv" viewBox="0 0 20 20">
+      <rect x="2.5" y="4" width="15" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <path d="M7 17h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-appletv" viewBox="0 0 20 20">
+      <rect x="2.5" y="7" width="15" height="6.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <path d="M6 16h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-chromecast" viewBox="0 0 20 20">
+      <path d="M2.5 7.5V5.5a1.5 1.5 0 0 1 1.5-1.5h12a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-4.5M2.5 10.5a5.5 5.5 0 0 1 5.5 5.5M2.5 13.5a2.5 2.5 0 0 1 2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-firetv" viewBox="0 0 20 20">
+      <rect x="6.5" y="2.5" width="7" height="11" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.2 13.5v3.8h3.6v-3.8M10 5.8v.01" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-roku" viewBox="0 0 20 20">
+      <rect x="5.5" y="2.5" width="9" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 5.7v3.6M8.2 7.5h3.6M8.6 13.2v.01M11.4 13.2v.01" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-chevron" viewBox="0 0 20 20">
+      <path d="M8 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 20 20">
+      <path d="M5 10.5l3.5 3.5L15 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </svg>
+
+  <p id="boot" class="boot">Loading…</p>
+
+  <div id="login-view" class="login" hidden>
+    <main class="login-card">
+      <h1 class="app-name app-name-large"><img class="app-icon" src="/static/beamos-icon-top.svg" alt="" width="44" height="44"><span class="wordmark">Beamos</span></h1>
+      <form id="login-form" class="stack" novalidate>
+        <div class="field">
+          <label class="field-label" for="password">Password</label>
+          <input id="password" type="password" autocomplete="current-password" required aria-describedby="login-error">
+          <p id="login-error" class="field-error" hidden></p>
+        </div>
+        <button id="login-submit" type="submit" class="btn btn-primary">Sign in</button>
+      </form>
+    </main>
+  </div>
+
+  <div id="app-view" hidden>
+    <header class="app-header">
+      <div class="app-header-inner">
+        <span class="app-name"><img class="app-icon" src="/static/beamos-icon-top.svg" alt="" width="36" height="36"><span class="wordmark">Beamos</span></span>
+        <nav class="app-nav" aria-label="Views">
+          <a id="nav-watch" class="nav-link" href="#/">Watch</a>
+          <a id="nav-settings" class="nav-link" href="#/settings">Settings</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="watch-view" class="watch" data-mode="link">
+      <h1 class="visually-hidden">Watch</h1>
+      <div class="watch-side">
+        <section id="status" class="card status" aria-labelledby="status-title">
+          <div role="status" aria-live="polite" class="status-live">
+            <div class="status-line">
+              <svg id="status-icon" class="icon icon-ready" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use href="#i-ready"></use></svg>
+              <h2 id="status-title" class="status-title"></h2><span id="status-seconds" class="status-seconds" aria-hidden="true"></span>
+            </div>
+            <p id="status-detail" class="status-detail" hidden></p>
+            <p id="move-error" class="note note-warning" hidden></p>
+          </div>
+          <ol id="cast-steps" class="steps" aria-hidden="true" hidden>
+            <li class="step" data-step="tv"><span class="step-bar"></span><span class="step-label">TV</span></li>
+            <li class="step" data-step="stream"><span class="step-bar"></span><span class="step-label">Stream</span></li>
+            <li class="step" data-step="player"><span class="step-bar"></span><span id="step-player" class="step-label">Play</span></li>
+          </ol>
+          <div class="status-actions">
+            <button id="move" class="btn btn-secondary" type="button" aria-haspopup="dialog" hidden>Change device</button>
+            <button id="stop" class="btn btn-secondary btn-danger-text" type="button" hidden>Stop stream</button>
+          </div>
+          <p id="action-error" class="field-error" hidden></p>
+          <p id="status-health" class="health" hidden></p>
+        </section>
+
+        <div id="tv-target" class="tv-target" hidden>
+          <p class="field-label" aria-hidden="true">Cast to</p>
+          <button id="tv-target-button" class="btn btn-secondary tv-target-button" type="button" aria-haspopup="dialog">
+            <svg class="tv-kind-icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use id="tv-target-icon" href="#i-appletv"></use></svg>
+            <span class="tv-target-text"><span id="tv-target-name" class="tv-target-name"></span><span id="tv-target-kind" class="tv-kind"></span></span>
+            <span class="tv-target-change" aria-hidden="true">Change</span>
+          </button>
+        </div>
+
+        <fieldset id="mode-switch" class="mode-switch" hidden>
+          <legend class="visually-hidden">Source</legend>
+          <div class="segmented">
+            <input class="seg-radio" type="radio" id="mode-link" name="mode" value="link" checked>
+            <label for="mode-link">Stream link</label>
+          </div>
+        </fieldset>
+
+        <form id="link-form" class="card link-form stack" novalidate>
+          <h2 class="section-title">Stream link</h2>
+          <div class="field">
+            <label class="field-label" for="url">Stream link</label>
+            <input id="url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" aria-describedby="url-help url-error">
+            <p id="url-help" class="help">A webpage or .m3u8 link.</p>
+            <p id="url-error" class="field-error" hidden></p>
+          </div>
+          <button id="link-cast" class="btn btn-primary" type="submit"><span id="link-cast-label">Cast</span><span class="spinner" aria-hidden="true" hidden></span></button>
+          <p id="link-reason" class="help" hidden>Wait for the current cast to finish, or stop it.</p>
+          <p id="link-error" class="field-error" hidden></p>
+        </form>
+
+      </div>
+
+      <div id="source-main" class="watch-main" hidden></div>
+    </main>
+
+    <main id="settings-view" class="settings" hidden>
+      <h1 class="page-title">Settings</h1>
+      <p id="settings-readonly" class="note note-warning" hidden>This server has no place to save settings, so adding TVs, changing the password and limiting who can play streams are turned off. Set BEAMOS_WEB_STATE_DIR for the controller and restart it.</p>
+
+      <section class="card settings-section" aria-labelledby="tvs-title">
+        <h2 id="tvs-title" class="section-title">TVs</h2>
+        <ul id="tv-list" class="tv-list"></ul>
+        <p id="tv-result" class="result" role="status" aria-live="polite"></p>
+        <div id="add-start" class="button-row">
+          <button id="add-tv" class="btn btn-secondary" type="button">Add TV</button>
+        </div>
+
+        <div id="find-panel" class="pair-panel" hidden>
+          <div class="stack">
+            <h3 class="sub-title" id="find-title" tabindex="-1">Add TV</h3>
+            <div id="find-main" class="stack">
+              <div class="find-status"><span id="find-spinner" class="spinner" aria-hidden="true" hidden></span><p id="find-status" role="status" aria-live="polite"></p></div>
+              <ul id="find-list" class="find-list" aria-labelledby="find-title"></ul>
+              <p id="find-error" class="field-error" role="alert" hidden></p>
+              <div id="find-tips" class="field" hidden>
+                <p class="field-label">Don’t see your TV?</p>
+                <ul class="setup-steps">
+                  <li>Turn the TV on, then search again.</li>
+                  <li>A Fire TV is only found with ADB Debugging turned on.</li>
+                  <li>If the TV is on another network, add that network below.</li>
+                </ul>
+                <div class="button-row"><button id="find-fire" class="btn btn-secondary btn-small" type="button">Set up a Fire TV</button></div>
+              </div>
+              <div id="find-networks" class="field">
+                <p class="field-label" id="find-networks-label">Networks searched</p>
+                <ul id="find-network-list" class="find-networks" aria-labelledby="find-networks-label"></ul>
+                <div class="button-row"><button id="find-network-open" class="btn btn-secondary btn-small" type="button">Add a network</button></div>
+              </div>
+            </div>
+            <form id="find-network-form" class="stack" novalidate hidden>
+              <p id="find-first" hidden>To look for TVs, Beamos needs to know your home network.</p>
+              <div class="field">
+                <label class="field-label" for="find-network">Any address on the network</label>
+                <input id="find-network" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" aria-describedby="find-network-help find-network-error">
+                <p id="find-network-help" class="help">For example 192.168.1.20. Any device will do, such as this phone or computer: its Wi-Fi settings show its IP address.</p>
+                <p id="find-network-error" class="field-error" hidden></p>
+              </div>
+              <div class="button-row">
+                <button id="find-network-submit" class="btn btn-primary" type="submit"><span>Search this network</span><span class="spinner" aria-hidden="true" hidden></span></button>
+                <button id="find-network-cancel" class="btn btn-quiet" type="button">Cancel</button>
+              </div>
+            </form>
+            <div class="button-row find-actions">
+              <button id="find-again" class="btn btn-secondary" type="button">Search again</button>
+              <button id="find-manual" class="btn btn-quiet" type="button">Enter an address instead</button>
+              <button id="find-cancel" class="btn btn-quiet" type="button">Close</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="kind-panel" class="pair-panel" hidden>
+          <div class="stack">
+            <h3 class="sub-title" id="kind-title">What kind of TV?</h3>
+            <div class="kind-options" role="group" aria-labelledby="kind-title">
+              <button id="pair-start" class="kind-option" type="button">
+                <svg class="tv-kind-icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use href="#i-appletv"></use></svg>
+                <span class="kind-option-text"><span class="kind-option-name">Apple TV</span><span class="help">Pairs with a PIN shown on the TV.</span></span>
+              </button>
+              <button id="cc-start" class="kind-option" type="button">
+                <svg class="tv-kind-icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use href="#i-chromecast"></use></svg>
+                <span class="kind-option-text"><span class="kind-option-name">Chromecast or Google TV</span><span class="help">Added by its address. No PIN.</span></span>
+              </button>
+              <button id="fire-start" class="kind-option" type="button">
+                <svg class="tv-kind-icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use href="#i-firetv"></use></svg>
+                <span class="kind-option-text"><span class="kind-option-name">Fire TV</span><span class="help">Approved on the TV. Needs ADB Debugging.</span></span>
+              </button>
+              <button id="roku-start" class="kind-option" type="button">
+                <svg class="tv-kind-icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use href="#i-roku"></use></svg>
+                <span class="kind-option-text"><span class="kind-option-name">Roku</span><span class="help">Pairs with a PIN shown on the TV.</span></span>
+              </button>
+            </div>
+            <div class="button-row">
+              <button id="kind-cancel" class="btn btn-quiet" type="button">Cancel</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="cc-panel" class="pair-panel" hidden>
+          <form id="cc-form" class="stack" novalidate>
+            <h3 class="sub-title">Add Chromecast</h3>
+            <div class="field">
+              <label class="field-label" for="cc-host">IP address</label>
+              <input id="cc-host" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.30" aria-describedby="cc-host-help cc-host-error">
+              <p id="cc-host-help" class="help">In the Google Home app: open the device, then Settings › Device information.</p>
+              <p id="cc-host-error" class="field-error" hidden></p>
+            </div>
+            <div class="field">
+              <label class="field-label" for="cc-name">Name <span class="label-optional">(optional)</span></label>
+              <input id="cc-name" type="text" autocomplete="off" maxlength="40" placeholder="Bedroom" aria-describedby="cc-name-help cc-name-error">
+              <p id="cc-name-help" class="help">Leave it blank to use the name the TV already has.</p>
+              <p id="cc-name-error" class="field-error" hidden></p>
+            </div>
+            <div class="button-row">
+              <button id="cc-submit" class="btn btn-primary" type="submit"><span>Add Chromecast</span><span class="spinner" aria-hidden="true" hidden></span></button>
+              <button id="cc-cancel" class="btn btn-quiet" type="button">Cancel</button>
+            </div>
+            <p id="cc-progress" class="help" role="status" aria-live="polite"></p>
+            <p id="cc-error" class="field-error" hidden></p>
+          </form>
+        </div>
+
+        <div id="fire-panel" class="pair-panel" hidden>
+          <form id="fire-step1" class="stack" novalidate>
+            <h3 class="sub-title">Add Fire TV <span class="step-count">Step 1 of 2</span></h3>
+            <div id="fire-setup" class="field">
+              <p class="field-label">First, turn on ADB Debugging on the Fire TV</p>
+              <ol class="setup-steps">
+                <li>Open Settings › My Fire TV › About.</li>
+                <li>Press Select on the device name about 7 times, until it says you are a developer.</li>
+                <li>Go back, open Developer Options and turn on ADB Debugging.</li>
+              </ol>
+            </div>
+            <p class="note note-warning">ADB Debugging gives Beamos full control of this Fire TV. Beamos only uses it to see whether the TV is in use, wake it, open its player and press Select or Home. Use it only on a home network you trust.</p>
+            <div class="field">
+              <label class="field-label" for="fire-name">Name</label>
+              <input id="fire-name" type="text" autocomplete="off" maxlength="40" placeholder="Living Room" aria-describedby="fire-name-error">
+              <p id="fire-name-error" class="field-error" hidden></p>
+            </div>
+            <div class="field">
+              <label class="field-label" for="fire-host">IP address</label>
+              <input id="fire-host" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.40" aria-describedby="fire-host-help fire-host-error">
+              <p id="fire-host-help" class="help">On the Fire TV: Settings › My Fire TV › About › Network.</p>
+              <p id="fire-host-error" class="field-error" hidden></p>
+            </div>
+            <div class="button-row">
+              <button id="fire-connect" class="btn btn-primary" type="submit"><span>Connect</span><span class="spinner" aria-hidden="true" hidden></span></button>
+              <button id="fire-cancel1" class="btn btn-quiet" type="button">Cancel</button>
+            </div>
+            <p id="fire-error1" class="field-error" hidden></p>
+          </form>
+
+          <div id="fire-step2" class="stack" hidden>
+            <h3 class="sub-title" tabindex="-1" id="fire-step2-title">Approve on the TV <span id="fire-step2-count" class="step-count">Step 2 of 2</span></h3>
+            <p id="fire-ask"></p>
+            <ol class="setup-steps">
+              <li>Tick Always allow from this computer.</li>
+              <li>Choose Allow.</li>
+            </ol>
+            <div class="expiry">
+              <p id="fire-expiry" class="help">Waiting for the TV.</p>
+              <div class="expiry-track" aria-hidden="true"><span id="fire-expiry-bar" class="expiry-bar"></span></div>
+            </div>
+            <div class="button-row">
+              <button id="fire-cancel2" class="btn btn-quiet" type="button">Cancel</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="pair-panel" class="pair-panel" hidden>
+          <form id="pair-step1" class="stack" novalidate>
+            <h3 class="sub-title"><span id="pair-step1-title">Add Apple TV</span> <span id="pair-step1-count" class="step-count">Step 1 of 3</span></h3>
+            <div class="field">
+              <label class="field-label" for="pair-name">Name</label>
+              <input id="pair-name" type="text" autocomplete="off" maxlength="40" placeholder="Living Room" aria-describedby="pair-name-error">
+              <p id="pair-name-error" class="field-error" hidden></p>
+            </div>
+            <div class="field">
+              <label class="field-label" for="pair-host">IP address</label>
+              <input id="pair-host" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" aria-describedby="pair-host-help pair-host-error">
+              <p id="pair-host-help" class="help">On the Apple TV: Settings › Network.</p>
+              <p id="pair-host-error" class="field-error" hidden></p>
+              <p id="pair-roku-note" class="help" hidden>Optional: to send the TV back to its home screen when a cast stops, allow Network access on it in Settings › System › Advanced system settings › Control by mobile apps.</p>
+            </div>
+            <div class="button-row">
+              <button id="pair-show-pin" class="btn btn-primary" type="submit"><span>Show PIN on TV</span><span class="spinner" aria-hidden="true" hidden></span></button>
+              <button id="pair-cancel1" class="btn btn-quiet" type="button">Cancel</button>
+            </div>
+            <p id="pair-error1" class="field-error" hidden></p>
+          </form>
+
+          <form id="pair-step2" class="stack" novalidate hidden>
+            <h3 class="sub-title"><span id="pair-step2-title">Enter the PIN</span> <span id="pair-step2-count" class="step-count">Step 2 of 3</span></h3>
+            <div class="field">
+              <label class="field-label" id="pair-pin-label" for="pair-pin">Enter the 4-digit PIN shown on the TV.</label>
+              <input id="pair-pin" class="pin-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" aria-describedby="pair-expiry pair-pin-error">
+              <p id="pair-pin-error" class="field-error" hidden></p>
+            </div>
+            <div class="expiry">
+              <p id="pair-expiry" class="help">Expires in 2:00</p>
+              <div class="expiry-track" aria-hidden="true"><span id="pair-expiry-bar" class="expiry-bar"></span></div>
+            </div>
+            <div class="button-row">
+              <button id="pair-submit" class="btn btn-primary" type="submit"><span>Pair</span><span class="spinner" aria-hidden="true" hidden></span></button>
+              <button id="pair-cancel2" class="btn btn-quiet" type="button">Cancel</button>
+            </div>
+            <p id="pair-error2" class="field-error" hidden></p>
+          </form>
+        </div>
+      </section>
+
+      <section class="card settings-section" aria-labelledby="clients-title">
+        <h2 id="clients-title" class="section-title">Who can play streams</h2>
+        <p class="help clients-intro">Every stream has its own secret link, and only devices on your home network can open it. You can also limit streams to your TVs and the devices you list here.</p>
+        <p id="clients-readonly" class="help" hidden>This server has no place to save settings, so this can't be turned on.</p>
+        <p id="clients-load-error" class="field-error" hidden></p>
+        <form id="clients-form" class="stack" novalidate hidden>
+          <fieldset>
+            <legend class="field-label">Allow</legend>
+            <div class="segmented">
+              <input class="seg-radio" type="radio" id="clients-any" name="clients-restrict" value="false" checked>
+              <label for="clients-any">Any device</label>
+              <input class="seg-radio" type="radio" id="clients-listed" name="clients-restrict" value="true">
+              <label for="clients-listed">Only listed</label>
+            </div>
+          </fieldset>
+          <div id="clients-detail" class="stack" hidden>
+            <div class="field">
+              <p class="field-label" id="clients-tvs-label">Always allowed</p>
+              <ul id="clients-tvs" class="clients-tvs" aria-labelledby="clients-tvs-label"></ul>
+              <p class="help">Your saved TVs. Adding or removing a TV updates this.</p>
+            </div>
+            <div class="field">
+              <label class="field-label" for="clients-list">Other devices</label>
+              <textarea id="clients-list" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="10.20.30.125&#10;10.20.30.0/24" aria-describedby="clients-list-help clients-list-error"></textarea>
+              <p id="clients-list-help" class="help">One address or range per line, such as 10.20.30.125 or 10.20.30.0/24. Up to 32.</p>
+              <p id="clients-list-error" class="field-error" hidden></p>
+            </div>
+          </div>
+          <div class="button-row">
+            <button id="clients-submit" class="btn btn-primary" type="submit"><span>Save</span><span class="spinner" aria-hidden="true" hidden></span></button>
+          </div>
+          <p id="clients-error" class="field-error" hidden></p>
+          <p id="clients-result" class="result" role="status" aria-live="polite"></p>
+          <p id="clients-warning" class="note note-warning" role="status" hidden></p>
+        </form>
+      </section>
+
+      <section class="card settings-section" aria-labelledby="password-title">
+        <h2 id="password-title" class="section-title">Password</h2>
+        <form id="password-form" class="stack" novalidate>
+          <input type="text" class="visually-hidden" autocomplete="username" value="beamos" tabindex="-1" aria-hidden="true">
+          <div class="field">
+            <label class="field-label" for="pw-current">Current password</label>
+            <input id="pw-current" type="password" autocomplete="current-password" aria-describedby="pw-current-error">
+            <p id="pw-current-error" class="field-error" hidden></p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="pw-new">New password</label>
+            <input id="pw-new" type="password" autocomplete="new-password" aria-describedby="pw-new-help pw-new-error">
+            <p id="pw-new-help" class="help">12 to 1024 characters.</p>
+            <p id="pw-new-error" class="field-error" hidden></p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="pw-repeat">Repeat new password</label>
+            <input id="pw-repeat" type="password" autocomplete="new-password" aria-describedby="pw-repeat-error">
+            <p id="pw-repeat-error" class="field-error" hidden></p>
+          </div>
+          <button id="pw-submit" class="btn btn-primary" type="submit"><span>Change password</span><span class="spinner" aria-hidden="true" hidden></span></button>
+          <p id="pw-error" class="field-error" hidden></p>
+          <p id="pw-result" class="result" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+
+      <section class="card settings-section" aria-labelledby="account-title">
+        <h2 id="account-title" class="section-title">Account</h2>
+        <button id="sign-out" class="btn btn-secondary" type="button">Sign out</button>
+      </section>
+    </main>
+  </div>
+  <dialog id="picker" class="picker" aria-labelledby="picker-title" aria-describedby="picker-help">
+    <h2 id="picker-title" class="section-title">Cast to</h2>
+    <p id="picker-help" class="help"></p>
+    <ul id="picker-list" class="picker-list" role="listbox" aria-labelledby="picker-title"></ul>
+    <div class="button-row picker-actions">
+      <button id="picker-cancel" class="btn btn-quiet" type="button">Cancel</button>
+    </div>
+  </dialog>
+</body>
+</html>
