@@ -12,6 +12,7 @@ const LIVE_STATES = new Set(['starting', 'ready', 'recovering']);
 const KNOWN_CODES = new Set(['startup_timeout', 'stream_stale', 'source_error', 'source_unavailable', 'no_stream_found', 'encrypted_media', 'unsupported_media', 'not_live', 'blocked_address', 'browser_unavailable']);
 const DEFAULT_TIMINGS = { startupMs: 75000, readySegments: 3, segmentGapMs: 20000, staleMs: 20000, recoveryMs: 45000, idleMs: 180000, maxLifetimeMs: 3 * 3600 * 1000 };
 const CLOSE_HANDLE_MS = 5000;
+const MARK = /^[a-z_]{1,20}$/, MAX_MARKS = 16; // a plugin may name its own steps, never text from a page
 const DEFAULT_DURATION = 4.096;
 const STORE_BYTES = 256 * 1024 * 1024; // the browser shares the container's 2 GB
 const BODY_LIMIT = 4096;
@@ -224,7 +225,7 @@ function createService(options) {
     const s = stream;
     const g = ++gen;
     s.gen = g;
-    s.diag = {};
+    s.diag = { mark: name => mark(s, name) };
     const ac = new AbortController();
     s.abort = ac;
     const open = arg => (s.plugin ? s.plugin.open(arg) : doOpen(arg));
@@ -239,10 +240,20 @@ function createService(options) {
     s.handle = handle;
   }
 
+  // When each step of a start was first reached, in ms since the request was accepted.
+  function mark(s, name) {
+    if (stream !== s || state !== 'starting' || typeof name !== 'string' || !MARK.test(name) || Object.keys(s.marks).length >= MAX_MARKS) return;
+    s.marks[name] ??= now() - s.startedAt;
+  }
+
+  function logStart(s, result) {
+    log('start_timing', { result, kind: s.source.kind, ms: { ...s.marks, total: now() - s.startedAt } });
+  }
+
   function begin(source, choice, plugin) {
     currentId = crypto.randomBytes(12).toString('hex');
     stream = {
-      gen: 0, hlsToken: crypto.randomBytes(32).toString('hex'), source, choice, plugin, handle: null, abort: null, segments: [], bytes: 0, seen: new Set(), held: [], seq: 0, dsn: 0,
+      gen: 0, hlsToken: crypto.randomBytes(32).toString('hex'), source, choice, plugin, handle: null, abort: null, segments: [], bytes: 0, seen: new Set(), held: [], seq: 0, dsn: 0, marks: {},
       startedAt: now(), lastSegmentAt: 0, run: 0, lastViewerAt: 0, recoverStartedAt: 0, pendingDiscontinuity: false,
     };
     setState('starting');
@@ -252,6 +263,7 @@ function createService(options) {
   function onSegment(g, { bytes, duration, discontinuity, backlog }) {
     if (!isCurrent(g) || !LIVE_STATES.has(state)) return;
     const s = stream;
+    mark(s, 'segment');
     const id = crypto.createHash('sha1').update(bytes).digest('hex');
     // A restarted source replays media we already have; backlog held before such a replay is older than it.
     if (s.seen.has(id)) { s.held = []; return; }
@@ -268,6 +280,7 @@ function createService(options) {
     for (const x of [...s.held.splice(0), item]) store(s, x);
     s.lastSegmentAt = t;
     if ((state === 'starting' || state === 'recovering') && s.run >= timings.readySegments) {
+      if (state === 'starting') logStart(s, 'ready');
       setState('ready');
       if (s.diag) s.diag.done = true;
       if (!s.lastViewerAt) s.lastViewerAt = t;
@@ -313,6 +326,7 @@ function createService(options) {
       closeHandle(old.handle);
     }
     setState('failed', code);
+    if (starting && old) logStart(old, code);
     if (starting && old?.diag?.stage) {
       const { stage, playlists, media, backlog, fresh, video } = old.diag;
       log('start_failed', { error: code, stage, elapsedMs: now() - old.startedAt, playlists, media, backlog, fresh, ...(video && { video }), ...old.choice });

@@ -1,4 +1,6 @@
 const LIMITS = { playlistBytes: 1024 * 1024, segmentBytes: 12 * 1024 * 1024, maxVariants: 50, maxSegments: 1000, startSegments: 3 };
+const TOGETHER = 3; // segment downloads at once
+const ESTABLISHED_S = 120; // a stream that had already run this long is no advert
 const FATAL = ['encrypted_media', 'unsupported_media', 'invalid_playlist', 'not_live', 'blocked_url', 'blocked_address', 'too_large', 'too_many_redirects'];
 const MAPPED = { invalid_playlist: 'unsupported_media', blocked_url: 'blocked_address', too_many_redirects: 'blocked_address', too_large: 'unsupported_media' };
 
@@ -75,8 +77,9 @@ function parsePlaylist(text, baseUrl) {
   return body.some(line => line.startsWith('#EXT-X-STREAM-INF:')) ? parseMaster(body, baseUrl) : parseMedia(body, baseUrl);
 }
 
-function relayHls({ url, fetch, onSegment, onError, firstBody }) {
-  let closed = false, last, edge, timer, wake = () => {};
+// history: how many listed segments to start from when the playlist shows that the stream has been running for a while.
+function relayHls({ url, fetch, onSegment, onError, firstBody, history = LIMITS.startSegments }) {
+  let closed = false, together = TOGETHER, last, edge, timer, wake = () => {};
   const halt = () => { closed = true; clearTimeout(timer); wake(); };
   const stop = code => { if (closed) return; halt(); onError(mapCode(code)); };
   const sleep = ms => new Promise(resolve => { wake = resolve; timer = setTimeout(resolve, ms); });
@@ -93,14 +96,21 @@ function relayHls({ url, fetch, onSegment, onError, firstBody }) {
     const first = last === undefined;
     edge ??= newest; // the first playlist's end: anything up to here, even retried later, is backlog
     const entries = pl.segments.map((s, i) => ({ ...s, seq: pl.mediaSequence + i }));
-    const take = (first ? entries : entries.filter(e => e.seq > last)).slice(-LIMITS.startSegments);
+    const established = first && pl.mediaSequence * pl.targetDuration >= ESTABLISHED_S;
+    const take = (first ? entries : entries.filter(e => e.seq > last)).slice(established ? -history : -LIMITS.startSegments);
     let mark = !first && take.length > 0 && take[0].seq > last + 1;
-    for (const seg of take) {
+    const loads = [];
+    for (const [i, seg] of take.entries()) {
       if (closed) return;
-      const res = await fetch(seg.url, { maxBytes: LIMITS.segmentBytes });
+      while (loads.length < Math.min(take.length, i + together)) {
+        const load = fetch(take[loads.length].url, { maxBytes: LIMITS.segmentBytes });
+        load.catch(() => {}); // judged below, in playlist order
+        loads.push(load);
+      }
+      const res = await loads[i];
       if (closed) return;
       if (!isMpegTs(res.body)) throw fail('unsupported_media');
-      onSegment({ bytes: res.body, duration: seg.duration, discontinuity: seg.discontinuity || mark, backlog: seg.seq <= edge });
+      onSegment({ bytes: res.body, duration: seg.duration, discontinuity: seg.discontinuity || mark, backlog: seg.seq <= edge, ...(established && { established }) });
       mark = false; last = seg.seq;
     }
   }
@@ -116,9 +126,13 @@ function relayHls({ url, fetch, onSegment, onError, firstBody }) {
     } catch (e) { return stop(FATAL.includes(e.code) ? e.code : 'source_unavailable'); }
     let pl = media.pl;
     for (;;) {
-      try { await pass(pl); } catch (e) { if (FATAL.includes(e.code)) return stop(e.code); }
+      try { await pass(pl); } catch (e) {
+        if (FATAL.includes(e.code)) return stop(e.code);
+        together = 1; // a slow link may not carry several downloads within the time limit
+      }
       if (closed) return;
-      await sleep(Math.min(10000, Math.max(1000, pl.targetDuration * 500)));
+      // A start waits for the first new segment, so until then the playlist is read every second.
+      await sleep(last > edge ? Math.min(10000, Math.max(1000, pl.targetDuration * 500)) : 1000);
       if (closed) return;
       try {
         const next = await fetchPlaylist(media.url);

@@ -28,6 +28,34 @@ class EndsWith(FakeTv):
         return self.answer
 
 
+class HeldTv(FakeTv):
+    """A sleeping FakeTv that stops at one step ("check", "wake", or "recheck" after the wake) until `go` is set."""
+
+    def __init__(self, step):
+        super().__init__([TvState.ASLEEP, TvState.IDLE])
+        self.step = step
+        self.reached, self.go = asyncio.Event(), asyncio.Event()
+        self.cancelled = False
+
+    async def _hold(self, step):
+        if step != self.step:
+            return
+        self.reached.set()
+        try:
+            await self.go.wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+
+    async def check(self, tv):
+        await self._hold("recheck" if self.wake_calls else "check")
+        return await super().check(tv)
+
+    async def wake(self, tv):
+        await self._hold("wake")
+        await super().wake(tv)
+
+
 class ScriptedTv(FakeTv):
     """A FakeTv whose player script is cleared by a successful relaunch: the TV plays again after a heal."""
 
@@ -84,6 +112,14 @@ class CastTests(IsolatedAsyncioTestCase):
     def assert_failed(self, snap, code, message):
         self.assertEqual(snap["phase"], "failed")
         self.assertEqual(snap["error"], {"code": code, "message": message})
+
+    def assert_own_stream_stopped(self, snap, tv):
+        """The stream had started beside the TV check: it is stopped, no other is, and the TV got nothing."""
+        self.assertEqual(self.relay.received_urls, [URL])
+        self.assertIsNotNone(snap["streamId"])
+        self.assertEqual(self.relay.stop_requests, [snap["streamId"]])
+        self.assertIsNone(self.relay.stream_id)
+        self.assertEqual(tv.launched, [])
 
     async def test_success_hands_playlist_to_tv(self):
         tv = FakeTv([TvState.IDLE])
@@ -153,38 +189,38 @@ class CastTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.relay.stop_requests, [snap["streamId"]])
         self.assertIsNone(self.relay.stream_id)
 
-    async def test_tv_busy_never_starts_relay(self):
+    async def test_tv_busy_stops_own_stream(self):
         tv = FakeTv([TvState.BUSY])
         snap = await self.cast(self.manager(tv))
         self.assert_failed(snap, "tv_busy", "Living Room is playing something, so nothing was sent to it.")
-        self.assertEqual(self.relay.received_urls, [])
+        self.assert_own_stream_stopped(snap, tv)
 
     async def test_tv_unknown(self):
         tv = FakeTv([TvState.UNKNOWN])
         snap = await self.cast(self.manager(tv))
         self.assert_failed(snap, "tv_unknown",
                            "Couldn't tell whether Living Room is playing, so nothing was sent to it.")
-        self.assertEqual(self.relay.received_urls, [])
+        self.assert_own_stream_stopped(snap, tv)
 
     async def test_tv_unreachable(self):
         tv = FakeTv([TvState.IDLE], unreachable=True)
         snap = await self.cast(self.manager(tv))
         self.assert_failed(snap, "tv_unreachable", "Can't reach Living Room. Check that it is on and connected.")
-        self.assertEqual(self.relay.received_urls, [])
+        self.assert_own_stream_stopped(snap, tv)
 
     async def test_tv_needs_pairing(self):
         tv = FakeTv([TvState.IDLE], needs_pairing_ids={"living-room"})
         snap = await self.cast(self.manager(tv))
         self.assert_failed(snap, "tv_needs_pairing",
                            "Living Room needs to be paired again before it can play. Open Settings and choose Pair again.")
-        self.assertEqual(self.relay.received_urls, [])
+        self.assert_own_stream_stopped(snap, tv)
         self.assertEqual(tv.launched, [])
 
     async def test_tv_check_timeout_is_unreachable(self):
         tv = FakeTv([TvState.IDLE], delay=1.0)
         snap = await self.cast(self.manager(tv, tv_timeout=0.05))
         self.assert_failed(snap, "tv_unreachable", "Can't reach Living Room. Check that it is on and connected.")
-        self.assertEqual(self.relay.received_urls, [])
+        self.assert_own_stream_stopped(snap, tv)
 
     async def test_asleep_then_woken_then_plays(self):
         tv = FakeTv([TvState.ASLEEP, TvState.IDLE])
@@ -198,7 +234,7 @@ class CastTests(IsolatedAsyncioTestCase):
         snap = await self.cast(self.manager(tv))
         self.assert_failed(snap, "tv_wake_failed", "Living Room didn't wake up.")
         self.assertEqual(tv.wake_calls, 1)
-        self.assertEqual(self.relay.received_urls, [])
+        self.assert_own_stream_stopped(snap, tv)
         self.assertEqual(tv.launched, [])
 
     async def test_tv_busy_at_launch_stops_own_stream(self):
@@ -316,7 +352,7 @@ class CastTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.relay.stop_requests, [snap["streamId"]])
         self.assertIsNone(self.relay.stream_id)
         self.assertEqual(tv.launched, [])
-        self.assertEqual(tv.check_calls, 1)
+        self.assertEqual(tv.check_calls, 0)
         self.assertEqual(tv.wake_calls, 0)
         self.assertFalse(await m.cancel())
 
@@ -423,15 +459,162 @@ class CastTests(IsolatedAsyncioTestCase):
         self.assertEqual(m.snapshot()["phase"], "cancelled")
         self.assertEqual(self.relay.stop_requests, [])
 
-    async def test_close_while_checking_tv_never_touches_relay(self):
-        tv = FakeTv([TvState.IDLE], delay=0.3)
-        m = self.manager(tv)
+    async def test_close_before_the_first_step_never_touches_relay(self):
+        m = self.manager(FakeTv([TvState.IDLE]))
         m.start("living-room", URL)
-        await self.wait_phase(m, "checking_tv")
         await m.close()
         self.assertEqual(m.snapshot()["phase"], "cancelled")
         self.assertEqual(self.relay.received_urls, [])
         self.assertEqual(self.relay.stop_requests, [])
+
+    # ---- the stream starts while the TV is checked and woken ----
+
+    async def reach(self, step, ready_after=0, **overrides):
+        """A cast held at one step of the overlap: its TV answers nothing more."""
+        self.relay.ready_after = ready_after
+        tv = HeldTv(step)
+        m = self.manager(tv, ready_timeout=5.0, tv_timeout=30.0, **overrides)
+        m.start("living-room", URL, owner=self.OWNER)
+        await asyncio.wait_for(tv.reached.wait(), 5)
+        return m, tv
+
+    async def test_a_refused_cast_never_touches_a_sleeping_tv(self):
+        for status, code in ((400, "relay_rejected"), (401, "relay_auth"), (409, "relay_busy"), (500, "relay_bad_response")):
+            self.relay.start_status = status
+            tv = FakeTv([TvState.ASLEEP, TvState.IDLE])
+            snap = await self.cast(self.manager(tv))
+            self.assertEqual((snap["phase"], snap["error"]["code"]), ("failed", code))
+            self.assertEqual((tv.check_calls, tv.wake_calls, tv.launch_calls), (0, 0, 0))
+
+    async def test_a_tv_that_fails_leaves_the_relay_free_for_the_next_cast(self):
+        for tv, code in ((FakeTv([TvState.IDLE], unreachable=True), "tv_unreachable"),
+                         (FakeTv([TvState.ASLEEP, TvState.ASLEEP]), "tv_wake_failed"),
+                         (FakeTv([TvState.BUSY]), "tv_busy")):
+            with self.subTest(code):
+                self.relay.received_urls.clear()
+                self.relay.stop_requests.clear()
+                snap = await self.cast(self.manager(tv))
+                self.assertEqual((snap["phase"], snap["error"]["code"]), ("failed", code))
+                self.assert_own_stream_stopped(snap, tv)
+                following = FakeTv([TvState.IDLE])
+                self.assertEqual((await self.cast(self.manager(following)))["phase"], "playing")
+                self.assertEqual(len(following.launched), 1)
+                self.relay.stream_id, self.relay._state = None, "idle"
+
+    async def test_stream_becomes_ready_while_the_tv_wakes_and_is_launched_once(self):
+        m, tv = await self.reach("wake")
+        while self.relay._state != "ready":
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.05)
+        snap = m.snapshot()
+        self.assertEqual(snap["phase"], "waking_tv")  # what the page shows stays true
+        self.assertEqual(snap["streamId"], self.relay.stream_id)
+        self.assertEqual(tv.launched, [])
+        tv.go.set()
+        self.assertEqual((await settle(m))["phase"], "playing")
+        self.assertEqual(tv.launched, [("living-room", self.relay.playlists[-1])])
+        self.assertEqual(self.relay.received_urls, [URL])
+
+    async def test_cancel_during_each_overlapping_step_sends_the_tv_nothing_more(self):
+        for step, phase in (("check", "checking_tv"), ("wake", "waking_tv"), ("recheck", "waking_tv")):
+            for ready_after in (0, NEVER):
+                with self.subTest(step=step, stream="ready" if ready_after == 0 else "starting"):
+                    self.relay.stop_requests.clear()
+                    m, tv = await self.reach(step, ready_after)
+                    own = m.stream_id
+                    self.assertEqual(m.snapshot()["phase"], phase)
+                    view = await asyncio.wait_for(m.stop_cast(m.cast_id, self.OWNER), 2)
+                    self.assertEqual(view["phase"], "cancelled")
+                    self.assertTrue(tv.cancelled)
+                    self.assertEqual(self.relay.stop_requests, [own])
+                    self.assertIsNone(self.relay.stream_id)
+                    self.assertEqual(tv.launch_calls, 0)
+
+    async def test_page_cancel_during_the_tv_check_leaves_the_stop_to_the_stop_route(self):
+        m, tv = await self.reach("check")
+        self.assertTrue(await m.cancel())
+        self.assertEqual(m.snapshot()["phase"], "cancelled")
+        self.assertTrue(tv.cancelled)
+        self.assertEqual(self.relay.stop_requests, [])
+
+    async def test_close_during_the_tv_steps_stops_own_stream_only(self):
+        for step in ("check", "wake"):
+            for replaced in (False, True):
+                with self.subTest(step=step, replaced=replaced):
+                    self.relay.stop_requests.clear()
+                    self.relay.stream_id = None
+                    m, tv = await self.reach(step, NEVER, poll_interval=10.0)
+                    own = m.stream_id
+                    if replaced:
+                        self.relay.stream_id = "s-replacement"
+                    await m.close()
+                    self.assertEqual(self.relay.stop_requests, [own])
+                    self.assertEqual(self.relay.stream_id, "s-replacement" if replaced else None)
+                    self.assertTrue(tv.cancelled)
+
+    async def test_stream_that_fails_while_the_tv_wakes_ends_the_cast_at_once(self):
+        for change, code in (("failed", "stream_failed"), ("replaced", "stream_replaced"), ("idle", "stream_stopped")):
+            with self.subTest(change):
+                self.relay.stop_requests.clear()
+                self.relay.stream_id = None
+                m, tv = await self.reach("wake", NEVER)
+                if change == "failed":
+                    self.relay._state, self.relay._error = "failed", "not_live"
+                elif change == "replaced":
+                    self.relay.stream_id = "s-replacement"
+                else:
+                    self.relay._state = "idle"
+                with self.assertLogs("beamos_web", level="INFO"):
+                    snap = await settle(m)
+                self.assertEqual((snap["phase"], snap["error"]["code"]), ("failed", code))
+                self.assertTrue(tv.cancelled)
+                self.assertEqual(tv.launch_calls, 0)
+                self.assertEqual(self.relay.stop_requests, [])
+                self.relay._error = None
+
+    async def test_a_stream_lost_after_it_was_ready_is_not_launched(self):
+        m, tv = await self.reach("wake", poll_interval=0.2)
+        while self.relay._state != "ready":
+            await asyncio.sleep(0.005)
+        self.relay.stream_id = "s-replacement"
+        tv.go.set()  # the TV is ready before the next poll
+        snap = await settle(m)
+        self.assertEqual(snap["error"]["code"], "stream_replaced")
+        self.assertEqual(tv.launch_calls, 0)
+
+    async def test_a_slow_tv_does_not_time_out_a_ready_stream_but_a_late_stream_does(self):
+        tv = HeldTv("wake")
+        m = self.manager(tv, ready_timeout=0.1, tv_timeout=30.0)
+        m.start("living-room", URL)
+        await asyncio.sleep(0.3)  # three times the limit
+        self.relay.offline = True  # one lost poll after the first limit is still tolerated
+        await asyncio.sleep(0.03)
+        self.relay.offline = False
+        self.assertEqual(m.snapshot()["phase"], "waking_tv")
+        tv.go.set()
+        self.assertEqual((await settle(m))["phase"], "playing")
+        self.relay.ready_after = NEVER
+        tv = HeldTv("wake")
+        m = self.manager(tv, ready_timeout=0.1, tv_timeout=30.0)
+        self.relay.stream_id = None
+        self.relay._state = "idle"
+        snap = await self.cast(m)
+        self.assertEqual(snap["error"]["code"], "stream_timeout")
+        self.assertTrue(tv.cancelled)
+
+    async def test_start_times_are_logged_without_addresses(self):
+        with self.assertLogs("beamos_web", level="INFO") as logs:
+            m = self.manager(FakeTv([TvState.ASLEEP, TvState.IDLE]), monitor_interval=0.02)
+            await self.cast(m)
+            while not any("picture" in line for line in logs.output):
+                await asyncio.sleep(0.01)
+        [line] = [line for line in logs.output if "start_times" in line]
+        self.assertRegex(line, r"cast tv=living-room start_times result=playing accepted=\d+\.\d tv_checked=\S+ tv_woken=\S+ "
+                               r"tv_ready=\S+ stream_ready=\S+ launching=\S+ total=\d+\.\d$")
+        self.assert_no_secrets(logs.output, self.relay.playlists[-1])
+        with self.assertLogs("beamos_web", level="INFO") as logs:
+            await self.cast(self.manager(FakeTv([TvState.BUSY])))
+        self.assertTrue(any("start_times result=relay_busy" in line for line in logs.output))
 
     async def test_cancel_during_wait_leaves_relay_alone(self):
         self.relay.ready_after = NEVER
@@ -607,10 +790,10 @@ class CastTests(IsolatedAsyncioTestCase):
                          "Living Room is asleep, so nothing was sent to it. Wake it and try again.")
         self.assertEqual(tv.wake_calls, 0)
         self.assertEqual(len(tv.launched), 1)
-        # Streams were created for the launch-time failures (busy, asleep) and each was stopped, scoped.
-        self.assertEqual(len(self.relay.received_urls), 1 + 2)
-        self.assertEqual(len(self.relay.stop_requests), 1 + 2)
-        self.assertEqual(len(set(self.relay.stop_requests)), 3)
+        # Every resume started its own stream, and each was stopped, scoped.
+        self.assertEqual(len(self.relay.received_urls), 1 + 5)
+        self.assertEqual(len(self.relay.stop_requests), 1 + 5)
+        self.assertEqual(len(set(self.relay.stop_requests)), 6)
         m.resume(cid, self.OWNER)
         self.assertEqual((await settle(m))["phase"], "playing")
         self.assertEqual(m.view(cid, self.OWNER)["error"], None)

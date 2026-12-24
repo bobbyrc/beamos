@@ -1200,6 +1200,46 @@ test('no start_failed line without a browser capture, on stop, or after ready', 
   }, { openSource: arg => src.openSource(arg).then(rec => Object.assign(rec, { diag: arg.diag })) });
 });
 
+const timingLines = h => h.logLines.filter(line => line.event === 'start_timing');
+
+test('a start logs once when each step was first reached, whatever its result, and no text a source could smuggle in', async () => {
+  const src = fakeSources();
+  let diag;
+  await withService(async h => {
+    await post(h, SECRET_LINK);
+    h.advance(100);
+    diag.mark('browser');
+    for (const name of ['https://cdn.example/x', 'Evening News', '', undefined, {}, 'x'.repeat(21)]) diag.mark(name);
+    h.advance(400);
+    diag.mark('browser'); // only the first time counts
+    src.opened[0].onSegment(seg(1, { backlog: true }));
+    h.advance(1000);
+    for (const n of [2, 3]) src.opened[0].onSegment(seg(n));
+    assert.equal(h.service.snapshot().state, 'ready');
+    const line = { event: 'start_timing', result: 'ready', kind: 'public', ms: { browser: 100, segment: 500, total: 1500 } };
+    assert.deepEqual(timingLines(h), [line]);
+    src.opened[0].onError('source_error'); // recovery is not a start
+    diag.mark('late');
+    h.advance(45001);
+    h.service.tick();
+    assert.equal(h.service.snapshot().state, 'failed');
+    assert.deepEqual(timingLines(h), [line]);
+  }, { openSource: arg => { diag = arg.diag; return src.openSource(arg); } });
+  await withService(async h => {
+    await post(h, SECRET_LINK);
+    await new Promise(r => setImmediate(r));
+    for (let i = 0; i < 40; i++) diag.mark(`step_${'abcdefghijklmnopqrstuvwxyz'[i % 26]}`);
+    assert.deepEqual(timingLines(h), [{ event: 'start_timing', result: 'no_stream_found', kind: 'public', ms: { total: 0 } }]);
+  }, { openSource: arg => { diag = arg.diag; return Promise.reject(Object.assign(new Error('x'), { code: 'no_stream_found' })); } });
+  await withService(async h => {
+    await post(h);
+    for (const c of 'abcdefghijklmnopqrstuvwxyz') diag.mark(c);
+    h.advance(75001);
+    h.service.tick();
+    assert.equal(Object.keys(timingLines(h)[0].ms).length, 17); // 16 marks and the total
+  }, { openSource: arg => { diag = arg.diag; return new Promise(() => {}); } });
+});
+
 test("a plugin's choice logs its provider, eventName and server on both lines, cut and cleaned", async () => {
   const source = { kind: 'public', url: 'https://ok.example/c', provider: 'Example TV', event: `A\u0007 to\u2028 B ${'x'.repeat(100)}`, server: 'HD https://cdn.example/k' };
   const logged = { provider: 'Example TV', eventName: `A to B ${'x'.repeat(73)}`, server: 'HD ' };

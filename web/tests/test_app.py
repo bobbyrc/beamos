@@ -354,7 +354,6 @@ class AppTests(IsolatedAsyncioTestCase):
         await wait_for(lambda: client.app[CAST].snapshot()["phase"] == "checking_tv")
         data = await self.status(client, cookie)
         self.assertEqual(data["cast"]["phase"], "checking_tv")
-        self.assertIsNone(data["relay"]["streamId"])
         await wait_for(lambda: client.app[CAST].snapshot()["phase"] == "playing")
         data = await self.status(client, cookie)
         self.assertEqual(data["cast"]["phase"], "playing")
@@ -368,8 +367,13 @@ class AppTests(IsolatedAsyncioTestCase):
         resp = await client.post("/api/cast", json=CAST_BODY, headers=headers)
         self.assertEqual(resp.status, 409)
         self.assertEqual((await resp.json())["error"]["code"], "cast_in_progress")
-        stop = await client.post("/api/stop", json={"streamId": None}, headers=headers)
+        # The stream starts beside the TV check, so a stop names it, as the page does.
+        data = await self.wait_status(client, cookie, lambda d: d["cast"]["streamId"] is not None)
+        self.assertEqual(data["cast"]["phase"], "checking_tv")
+        stop = await client.post("/api/stop", json={"streamId": data["cast"]["streamId"]}, headers=headers)
         self.assertEqual(stop.status, 200)
+        self.assertEqual((await stop.json())["cast"]["phase"], "cancelled")
+        self.assertEqual(self.relay.stop_requests, [data["cast"]["streamId"]])
 
     async def test_stop_during_wait_stops_own_stream(self):
         self_relay = SyntheticRelay()

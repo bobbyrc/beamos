@@ -60,7 +60,7 @@ async function allowRequest(url, { mainNavigation = false, navigateHosts, resolv
   }
 }
 
-async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resolvesPublic, signal }) {
+async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resolvesPublic, signal, diag }) {
   const pendingLookups = new Map();
   const resolvePending = hostname => {
     let pending = pendingLookups.get(hostname);
@@ -103,6 +103,7 @@ async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resol
     });
     page = await context.newPage();
     context.on('page', p => { if (p !== page) p.close().catch(() => {}); });
+    diag?.mark?.('browser');
     return { browser, context, page, close: async () => { await browser.close().catch(() => {}); } };
   } catch {
     await browser.close().catch(() => {});
@@ -280,8 +281,8 @@ async function probeFrames(page, { clicks = 0, waiting = new WeakSet() } = {}) {
 
 // Collects playlist candidates from the network and the DOM of every frame until the deadline, or settleMs after the first one,
 // and returns them deduplicated, largest visible player first, likely ads last. Node validates each before any media is used.
-async function discoverCandidates({ url, chromium, timeoutMs = 30000, probeMs = 1000, settleMs = DISCOVERY.settleMs, resolve, signal }) {
-  const g = await launchGuarded({ chromium, resolve, signal });
+async function discoverCandidates({ url, chromium, timeoutMs = 30000, probeMs = 1000, settleMs = DISCOVERY.settleMs, resolve, signal, diag, onCandidate }) {
+  const g = await launchGuarded({ chromium, resolve, signal, diag });
   const seen = new Map();
   let firstAt = 0, clicks = 0;
   const waiting = new WeakSet();
@@ -295,6 +296,8 @@ async function discoverCandidates({ url, chromium, timeoutMs = 30000, probeMs = 
       c = { order: seen.size, frames: new Set(), ad: adUrl(u) };
       seen.set(u, c);
       firstAt ||= Date.now();
+      diag?.mark?.('playlist');
+      if (!c.ad && !ad) onCandidate?.(u);
     }
     if (frame && c.frames.size < DISCOVERY.maxFrames) c.frames.add(frame);
     c.ad ||= ad;
@@ -321,9 +324,9 @@ async function discoverCandidates({ url, chromium, timeoutMs = 30000, probeMs = 
         add(response.url(), { frame, network: true });
       } catch {}
     });
-    g.page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs }).catch(() => {});
+    g.page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs }).then(() => diag?.mark?.('page'), () => {});
     while (!over && !(firstAt && Date.now() - firstAt >= settleMs)) {
-      await until(new Promise(r => setTimeout(r, probeMs)));
+      await until(new Promise(r => setTimeout(r, firstAt ? Math.min(probeMs, Math.max(0, firstAt + settleMs - Date.now())) : probeMs)));
       if (over) break;
       const pass = await until(probeFrames(g.page, { clicks: DISCOVERY.maxClicks - clicks, waiting }).catch(() => null));
       if (!pass || over) continue;

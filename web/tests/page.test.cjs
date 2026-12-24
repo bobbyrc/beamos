@@ -99,6 +99,21 @@ async function assertOnly(page, id) {
 
 const detail = page => page.locator('#status-detail').textContent();
 
+test('the steps of a starting cast only move forward', () => withPage({}, async page => {
+  let phase;
+  await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+    cast: { phase, tv: { id: 'a', name: 'Den', kind: 'appletv' }, streamId: 's1', error: null, waitedSeconds: 0 },
+    relay: { reachable: true, state: 'starting', streamId: 's1', error: null } }) }));
+  // The order the server goes through them: the stream is asked for first, then the TV is checked and woken meanwhile.
+  for (const [next, title, step] of [['starting_stream', 'Starting stream', 0], ['checking_tv', 'Checking Den', 0], ['waking_tv', 'Waking Den', 0],
+    ['waiting_for_stream', 'Waiting for the stream', 1], ['launching', 'Starting playback on Den', 2]]) {
+    phase = next;
+    await page.waitForFunction(t => document.getElementById('status-title').textContent.startsWith(t), title);
+    const steps = await page.locator('li.step').evaluateAll(items => items.map(li => li.classList.contains('is-done') ? 'done' : li.classList.contains('is-current') ? 'current' : ''));
+    assert.deepEqual(steps, [0, 1, 2].map(i => i < step ? 'done' : i === step ? 'current' : ''), next);
+  }
+}));
+
 describe('no source', () => {
   test('shows the link form only, with the paste prompt', () => withPage({}, async page => {
     assert.equal(await detail(page), 'Paste a stream link.');

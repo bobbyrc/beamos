@@ -14,7 +14,7 @@
     reconnecting: true
   };
   // Index of the step that is current for each active phase (steps: TV, Stream, Play).
-  var STEP_OF = { checking_tv: 0, waking_tv: 0, starting_stream: 1, waiting_for_stream: 1, launching: 2, reconnecting: 2 };
+  var STEP_OF = { checking_tv: 0, waking_tv: 0, starting_stream: 0, waiting_for_stream: 1, launching: 2, reconnecting: 2 };
   var MSG_NETWORK = "Couldn't reach Beamos. Check your connection.";
   // A cast refused because the allowed devices list could not be applied: say where it is set.
   var CLIENTS_HINT = " Try again in a moment, or turn off the list in Settings \u203a Who can play streams.";

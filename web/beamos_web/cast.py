@@ -111,7 +111,7 @@ def _blank(phase: str) -> dict[str, Any]:
             "cancel_requested": False, "castId": None, "owner": None, "source": None, "created": None,
             "pausedAt": None, "resume": False, "stopped": False, "moveError": None, "moveTarget": None,
             "playlist": None, "heal_since": None, "heal_delay": None, "healed_at": None, "heal_starts": [], "reading": None,
-            "finding": None, "found": None, "found_at": None, "leftOpen": None}
+            "finding": None, "found": None, "found_at": None, "leftOpen": None, "began": None, "times": {}}
 
 
 def _now() -> str:
@@ -127,7 +127,7 @@ def _playlist_ok(url: Any) -> bool:
 
 class CastManager:
     def __init__(self, relay: RelayClient, tv: Any, tvs: Sequence[TvConfig],
-                 ready_timeout: float = 90.0, poll_interval: float = 1.0,
+                 ready_timeout: float = 90.0, poll_interval: float = 0.25,
                  tv_timeout: float = 30.0, clock: Callable[[], float] = time.monotonic,
                  cast_lifetime: float = 10800.0,
                  before_launch: Callable[[], Awaitable[None]] | None = None,
@@ -222,6 +222,9 @@ class CastManager:
                 return
             self._note(st, tv, pb)
             now = self._clock()
+            if pb.state == "playing" and st["began"] is not None and "picture" not in st["times"]:
+                self._mark(st, "picture")
+                log.info("cast tv=%s picture elapsed=%.1f within=%.0f", tv.id, st["times"]["picture"], self._monitor_interval)
             if pb.state == "stopped":
                 log.info("cast tv=%s viewer_stopped", tv.id)
                 self._end(st, on_tv=False)  # the viewer left: only a Fire TV's own controller may still close our page
@@ -592,7 +595,7 @@ class CastManager:
                     # starting_stream: waits for the start reply (bounded by the relay client timeout), then the job
                     # stops its own new stream. launching is not stopped: the TV may already be playing it.
                     await self.cancel()
-                    if phase == "waiting_for_stream":
+                    if phase in ("checking_tv", "waking_tv", "waiting_for_stream"):
                         await self._stop_own(st)  # scoped by streamId: a replacement gets 409 and keeps running
                 with suppress(asyncio.CancelledError):
                     await task  # a finished job may still be running its own scoped cleanup; let it complete
@@ -700,10 +703,20 @@ class CastManager:
         self._state["source"] = None
         self._cancel_timer()
 
+    def _mark(self, st: dict, name: str) -> None:
+        """When a step of the start was first reached, in seconds since the job began."""
+        st["times"].setdefault(name, self._clock() - st["began"])
+
+    def _log_times(self, st: dict, result: str) -> None:
+        times = " ".join(f"{name}={at:.1f}" for name, at in st["times"].items())
+        log.info("cast tv=%s start_times result=%s %s total=%.1f", st["tv"]["id"], result, times, self._clock() - st["began"])
+
     async def _run(self, st: dict, tv: TvConfig, url: str | dict[str, str]) -> None:
+        st["began"] = self._clock()
         try:
             await self._job(st, tv, url)
         except _Failed as failure:
+            self._log_times(st, failure.code)
             if st["resume"]:
                 await self._back_to_paused(st, failure.code, failure.detail)
             else:
@@ -714,6 +727,7 @@ class CastManager:
             self._cancelled(st)
             raise
         except Exception:
+            self._log_times(st, "internal")
             if st["resume"]:
                 await self._back_to_paused(st, "internal", None)
             else:
@@ -742,33 +756,7 @@ class CastManager:
     async def _job(self, st: dict, tv: TvConfig, url: str | dict[str, str]) -> None:
         if needs_airplay(tv):
             raise _Failed("tv_needs_pairing")
-        # 0. Never wake a TV for a cast the relay will refuse.
-        try:
-            body = await self._relay.current()
-        except RelayError as err:
-            raise _Failed(err.code)
-        # A failed stream holds nothing: the relay accepts a new stream over it.
-        if body["state"] not in ("idle", "failed"):
-            raise _Failed("relay_busy")
-
-        # 1. Check the TV, waking it once if asleep.
-        try:
-            check = await self._tv_call(st, self._check_tv(tv), "tv_unknown")
-        except _Failed as failure:
-            found = await self._find_tv(st, tv, failure.code)
-            if found is None:
-                raise
-            tv = found
-            check = await self._tv_call(st, self._check_tv(tv), "tv_unknown")
-        if check.state is TvState.ASLEEP:
-            if st["resume"]:
-                raise self._tv_failure(st, "tv_asleep")
-            await self._wake(st, tv)
-            check = await self._tv_call(st, self._check_tv(tv), "tv_unknown")
-        if check.state is not TvState.IDLE:
-            raise self._tv_failure(st, _NOT_LAUNCHED[check.state])
-
-        # 2. Ask the relay for a stream.
+        # 1. Ask the relay for a stream. First, so a TV is never touched for a cast the relay refuses.
         if st["resume"]:
             self._check_lifetime(st)
             url = st["source"]
@@ -778,39 +766,23 @@ class CastManager:
         except RelayError as err:
             raise _Failed(err.code)
         st["streamId"] = body.get("streamId")
+        self._mark(st, "accepted")
         if st["cancel_requested"]:
             await self._stop_own(st)
             self._cancelled(st)
             return
 
-        # 3. Wait for the stream to be ready.
-        st["phase"] = "waiting_for_stream"
-        own = st["streamId"]
-        accepted = self._clock()
-        deadline = accepted + self._ready_timeout
-        while True:
-            if st["resume"]:
-                self._check_lifetime(st)
-            st["waitedSeconds"] = int(self._clock() - accepted)
-            if self._clock() >= deadline:
-                raise _Failed("stream_timeout", stop=True)
-            try:
-                body = await self._relay.current()
-            except RelayError:
-                body = None  # tolerated until the deadline
-            if body is not None:
-                if body["state"] == "idle":
-                    raise _Failed("stream_stopped")
-                if body.get("streamId") != own:
-                    raise _Failed("stream_replaced")
-                if body["state"] == "failed":
-                    raise _Failed("stream_failed", body.get("error"))
-                if body["state"] == "ready":
-                    break
-            await asyncio.sleep(self._poll_interval)
+        # 2. Get the TV ready while the stream starts. The phase is the TV's until the TV is ready.
+        st["phase"] = "checking_tv"
+        tv_ready = asyncio.get_running_loop().create_task(self._ready_tv(st, tv))
+        try:
+            tv, playlist = await self._wait_for_both(st, tv_ready)
+        finally:
+            tv_ready.cancel()  # a failed or stopped cast sends its TV nothing more
+            await asyncio.gather(tv_ready, return_exceptions=True)
+        self._mark(st, "stream_ready")
 
-        # 4. Hand the playlist to the TV, waking it once if it went to sleep.
-        playlist = body.get("playlistUrl")
+        # 3. Hand the playlist to the TV, waking it once if it went to sleep.
         if not _playlist_ok(playlist):
             raise _Failed("stream_failed", stop=True)
         if st["resume"]:
@@ -818,6 +790,7 @@ class CastManager:
         st["phase"] = "launching"
         if not await self._clients_applied():
             raise _Failed("clients_not_applied", stop=True)
+        self._mark(st, "launching")
         check = await self._tv_call(st, self._launch(tv, playlist), "launch_failed")
         if check.state is TvState.ASLEEP:
             if st["resume"]:
@@ -835,6 +808,64 @@ class CastManager:
         self._arm_timer(st)
         self._start_monitor(st, tv)
         log.info("cast tv=%s phase=playing", tv.id)
+        self._log_times(st, "playing")
+
+    async def _ready_tv(self, st: dict, tv: TvConfig) -> TvConfig:
+        """Checks the TV, waking it once if asleep. Returns it, with its new address if it had moved."""
+        try:
+            check = await self._tv_call(st, self._check_tv(tv), "tv_unknown")
+        except _Failed as failure:
+            found = await self._find_tv(st, tv, failure.code)
+            if found is None:
+                raise
+            tv = found
+            check = await self._tv_call(st, self._check_tv(tv), "tv_unknown")
+        if check.state is TvState.ASLEEP:
+            if st["resume"]:
+                raise self._tv_failure(st, "tv_asleep")
+            self._mark(st, "tv_checked")
+            await self._wake(st, tv)
+            self._mark(st, "tv_woken")
+            check = await self._tv_call(st, self._check_tv(tv), "tv_unknown")
+        if check.state is not TvState.IDLE:
+            raise self._tv_failure(st, _NOT_LAUNCHED[check.state])
+        self._mark(st, "tv_ready")
+        return tv
+
+    async def _wait_for_both(self, st: dict, tv_ready: asyncio.Task) -> tuple[TvConfig, Any]:
+        """Polls the relay until the TV and the stream are ready, or either fails. The stream is read again after the
+        TV is ready, so a stream that was lost meanwhile is never launched."""
+        own = st["streamId"]
+        accepted = self._clock()
+        deadline = accepted + self._ready_timeout
+        while True:
+            if st["resume"]:
+                self._check_lifetime(st)
+            st["waitedSeconds"] = int(self._clock() - accepted)
+            tv = tv_ready.result() if tv_ready.done() else None
+            if tv is not None:
+                st["phase"] = "waiting_for_stream"
+            try:
+                body = await self._relay.current()
+            except RelayError:
+                body = None  # tolerated until the deadline
+            state = body["state"] if body is not None else None
+            if state == "idle":
+                raise _Failed("stream_stopped")
+            if body is not None and body.get("streamId") != own:
+                raise _Failed("stream_replaced")
+            if state == "failed":
+                raise _Failed("stream_failed", body.get("error"))
+            if state == "ready":
+                if tv is not None:
+                    return tv, body.get("playlistUrl")
+                deadline = self._clock() + self._ready_timeout  # a slow TV does not use up the stream's time
+            elif self._clock() >= deadline:
+                raise _Failed("stream_timeout", stop=True)
+            if tv is None:
+                await asyncio.wait({tv_ready}, timeout=self._poll_interval)
+            else:
+                await asyncio.sleep(self._poll_interval)
 
     def _check_lifetime(self, st: dict) -> None:
         """A resume past the cast's lifetime stops before any new stream or launch, releasing its own stream."""

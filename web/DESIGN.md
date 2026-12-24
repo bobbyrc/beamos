@@ -140,7 +140,9 @@ Anatomy, top to bottom:
   bars with labels under them. Done steps are filled, the current one is filled and pulses,
   later ones are empty. *Why:* the wait can last 90 seconds; knowing it has moved from "checking
   the TV" to "waiting for the stream" tells the person the TV part already worked, which is
-  the question they would otherwise ask. The bars are hidden from screen readers because the
+  the question they would otherwise ask. The stream starts while the TV is checked and woken, and the
+  card shows the TV's step until the TV is ready, so `Stream` never claims more than is true. When the
+  stream is ready first, the card goes from the TV's step to `Play`. The bars are hidden from screen readers because the
   title already says the same thing in words.
 - **Actions** in a row: `Change device` (secondary) while playing, and `Stop stream`
   (secondary with danger-coloured text) whenever there is something to stop. Errors from these
@@ -155,9 +157,9 @@ what it means for the person, or what to do next.
 |---|---|---|---|
 | nothing cast, relay idle | ready | `Ready` | `Paste a stream link.`, or `<readyHint> or paste a stream link.` when a source gives a hint (see [PLUGINS.md](PLUGINS.md)). After a relay failure it starts `The last stream failed. <error>` |
 | relay has a stream this page did not start | elsewhere | `A stream is running` | `Started somewhere else. Stop it to cast something new.` |
+| `starting_stream` (first, usually for well under a second) | working | `Starting stream…` | |
 | `checking_tv` | working | `Checking <TV>…` | `Making sure nothing is playing.` |
-| `waking_tv` (Apple TV, Roku and Fire TV; a Chromecast goes from `checking_tv` straight to `starting_stream`) | working | `Waking <TV>…` | |
-| `starting_stream` | working | `Starting stream…` | |
+| `waking_tv` (Apple TV, Roku and Fire TV; a Chromecast has no wake step) | working | `Waking <TV>…` | |
 | `waiting_for_stream` | working | `Waiting for the stream… 12 s` | `This can take up to 90 seconds. You can close this page.` |
 | `launching`, Apple TV | working | `Starting playback on <TV>…` | |
 | `launching`, Chromecast | working | `Starting playback on <TV>…` | |
