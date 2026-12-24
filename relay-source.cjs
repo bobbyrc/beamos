@@ -67,7 +67,7 @@ function contest({ fetch, onSegment, onError, signal, stallMs, relay, diag }) {
     clearTimeout(run.timer);
     run.attempt = null; // its late callbacks are ignored
     run.handle?.close();
-    Object.assign(run, { handle: null, held: [], hashes: new Set(), fresh: 0 });
+    Object.assign(run, { handle: null, held: [], hashes: new Set(), fresh: 0, established: false });
   }
 
   function start(run) {
@@ -84,20 +84,24 @@ function contest({ fetch, onSegment, onError, signal, stallMs, relay, diag }) {
           const id = crypto.createHash('sha1').update(seg.bytes).digest('hex');
           if (run.hashes.has(id)) return; // a new sequence number with repeated bytes is not fresh media
           run.hashes.add(id);
+          run.established ||= !!seg.established;
+          arm(); // listed media counts here too: on a slow link it takes a while, and it is finite
           run.held.push(seg);
           while (run.held.length > SEGMENT_LIMIT || run.held.reduce((sum, s) => sum + s.bytes.length, 0) > HELD_BYTES) run.held.shift();
           diag?.mark?.('segment');
           if (seg.backlog) return;
-          arm();
           run.fresh++;
           decide();
         },
         onError: code => { if (current()) { if (run === winner) onError(code); else fail(run, code); } },
       });
-      if (current()) run.handle = handle; else handle.close();
+      if (!current()) return handle.close();
+      run.handle = handle;
+      decide(); // a relay may have delivered segments before it returned
     };
     // Read here first, because a master playlist tells which other candidates are only its own quality levels.
-    fetch(run.url, { maxBytes: LIMITS.playlistBytes }).then(res => { if (current()) absorb(run, res); return res; }).catch(() => null).then(open);
+    fetch(run.url, { maxBytes: LIMITS.playlistBytes }).then(res => { if (current()) absorb(run, res); return res; }).catch(() => null).then(open)
+      .catch(() => { if (current()) fail(run, 'source_error'); });
   }
 
   // The page's player loads a master playlist and then one of its levels: one stream, not two to choose from.
@@ -137,7 +141,8 @@ function contest({ fetch, onSegment, onError, signal, stallMs, relay, diag }) {
     // Without an alternative one new segment is enough, and the service judges readiness. With one, it takes 3 new segments,
     // or as many different segments in all when the stream had been running before (see relayHls), at least one of them new.
     const { freshSegments, history } = VALIDATE;
-    if (!best.fresh || (left.length > 1 && best.fresh < freshSegments && best.hashes.size <= history)) return;
+    if (!best.handle || !best.fresh) return;
+    if (left.length > 1 && best.fresh < freshSegments && !(best.established && best.hashes.size > history)) return;
     winner = best;
     clearTimeout(best.timer);
     finish(() => {
@@ -150,7 +155,7 @@ function contest({ fetch, onSegment, onError, signal, stallMs, relay, diag }) {
   const enter = url => {
     let run = runs.find(r => r.url === url);
     if (!run) {
-      run = { url, attempt: null, handle: null, timer: null, held: [], hashes: new Set(), fresh: 0, failed: null, levels: null, master: null };
+      run = { url, attempt: null, handle: null, timer: null, held: [], hashes: new Set(), fresh: 0, established: false, failed: null, levels: null, master: null };
       runs.push(run);
       if (!over) start(run);
       group();
@@ -163,6 +168,8 @@ function contest({ fetch, onSegment, onError, signal, stallMs, relay, diag }) {
       const ranked = ranking.map(enter);
       if (!over) for (const run of runs) if (!ranked.includes(run)) halt(run);
       runs = ranked;
+      // An early request can come before the site is ready to serve it, so one that could not be loaded is asked for again.
+      if (!over) for (const run of runs) if (run.failed === 'source_unavailable') { run.failed = null; start(run); }
       for (const run of runs) if (run.master && !runs.includes(run.master)) { run.master = null; if (!over) start(run); }
       settled = true;
       group();

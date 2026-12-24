@@ -96,7 +96,8 @@ function relayHls({ url, fetch, onSegment, onError, firstBody, history = LIMITS.
     const first = last === undefined;
     edge ??= newest; // the first playlist's end: anything up to here, even retried later, is backlog
     const entries = pl.segments.map((s, i) => ({ ...s, seq: pl.mediaSequence + i }));
-    const take = (first ? entries : entries.filter(e => e.seq > last)).slice(first && pl.mediaSequence * pl.targetDuration >= ESTABLISHED_S ? -history : -LIMITS.startSegments);
+    const established = first && pl.mediaSequence * pl.targetDuration >= ESTABLISHED_S;
+    const take = (first ? entries : entries.filter(e => e.seq > last)).slice(established ? -history : -LIMITS.startSegments);
     let mark = !first && take.length > 0 && take[0].seq > last + 1;
     const loads = [];
     for (const [i, seg] of take.entries()) {
@@ -109,7 +110,7 @@ function relayHls({ url, fetch, onSegment, onError, firstBody, history = LIMITS.
       const res = await loads[i];
       if (closed) return;
       if (!isMpegTs(res.body)) throw fail('unsupported_media');
-      onSegment({ bytes: res.body, duration: seg.duration, discontinuity: seg.discontinuity || mark, backlog: seg.seq <= edge });
+      onSegment({ bytes: res.body, duration: seg.duration, discontinuity: seg.discontinuity || mark, backlog: seg.seq <= edge, ...(established && { established }) });
       mark = false; last = seg.seq;
     }
   }

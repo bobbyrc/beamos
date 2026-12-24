@@ -881,8 +881,8 @@ Job steps (the server owns everything; closing the browser changes nothing):
    - The stream (`_wait_for_both`): poll `relay.current()` every `poll_interval`. Body `streamId` absent
      or different → `stream_replaced` (do not touch the relay). `failed` → `stream_failed`. `idle` →
      `stream_stopped`. Poll errors are tolerated until the deadline, `ready_timeout` after the 202: a
-     stream not ready by then → `stream_timeout` and scoped `relay.stop(own id)`. A ready stream waits
-     for its TV without a deadline of its own; each TV call has its own timeout.
+     stream not ready by then → `stream_timeout` and scoped `relay.stop(own id)`. The deadline moves on
+     while the stream is ready, so a slow TV does not use it up; each TV call has its own timeout.
 3. `waiting_for_stream`: only while the TV is ready and the stream is not. The step ends with a reading
    taken after the TV became ready, so a stream lost meanwhile is never launched.
 4. `launching`: `playlistUrl` must be an `http`/`https` URL ending in `/live.m3u8` (else `stream_failed`

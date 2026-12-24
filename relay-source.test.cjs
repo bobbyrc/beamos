@@ -394,7 +394,8 @@ test('relayCandidates with no candidates rejects with no_stream_found', async ()
   await assert.rejects(relayCandidates({ candidates: [], onSegment: () => {}, onError: () => {} }), e => e.code === 'no_stream_found');
 });
 
-// A scripted relay: play(url, 'b1 b2 n3') delivers backlog and new segments whose bytes follow the number; end(url, code) fails it.
+// A scripted relay: play(url, 'b1 b2 n3') delivers backlog and new segments whose bytes follow the number ('e': backlog of a
+// stream that had been running for a while); end(url, code) fails it.
 function scripted() {
   const open = new Map();
   const relay = ({ url, onSegment, onError }) => {
@@ -402,7 +403,7 @@ function scripted() {
     open.set(url, run);
     return run;
   };
-  const play = (url, script) => { for (const x of script.split(' ')) open.get(url).onSegment({ bytes: ts(Number(x.slice(1))), duration: 1, discontinuity: false, backlog: x[0] === 'b' }); };
+  const play = (url, script) => { for (const x of script.split(' ')) open.get(url).onSegment({ bytes: ts(Number(x.slice(1))), duration: 1, discontinuity: false, backlog: x[0] !== 'n', ...(x[0] === 'e' && { established: true }) }); };
   return { relay, open, play, end: (url, code) => open.get(url).onError(code) };
 }
 
@@ -416,11 +417,12 @@ async function contestOf(candidates, opts = {}) {
   return { ...r, ...s, state, tick: () => new Promise(setImmediate) };
 }
 
-test('with an alternative, a candidate needs 3 new segments, or 6 different ones with a new one among them', async () => {
+test('with an alternative, a candidate needs 3 new segments, or 6 different ones with a new one among them if it had been running', async () => {
   for (const [script, accepted] of [
     ['b1 b2 b3 n4 n5', false], ['b1 b2 b3 n4 n5 n6', true], ['n1 n2 n3', true],
-    ['b1 b2 b3 b4 b5', false], ['b1 b2 b3 b4 b5 b6 b7', false], ['b1 b2 b3 b4 b5 n6', true],
-    ['b1 b2 b3 b4 b5 n1 n2 n3 n4 n5', false], // a loop of 5 repeats itself
+    ['e1 e2 e3 e4 e5', false], ['e1 e2 e3 e4 e5 e6 e7', false], ['e1 e2 e3 e4 e5 n6', true],
+    ['b1 b2 b3 b4 b5 b6 b7 n8 n9', false], // a long list alone does not say that it had been running
+    ['e1 e2 e3 e4 e5 n1 n2 n3 n4 n5', false], // a loop of 5 repeats itself
     ['b1 b2 b3 n4 n5 n1 n2 n3 n4 n5', false],
   ]) {
     const t = await contestOf([A, B]);
@@ -508,6 +510,46 @@ test('candidates are checked while the page is still searched, but none is used 
   assert.equal(await p, r.open.get(B));
   assert.deepEqual(s.segs.map(x => x.bytes), [11, 12, 13, 14, 15, 16].map(ts));
   assert.deepEqual([A, B, C].map(u => r.open.get(u).closed), [true, false, true]);
+});
+
+test('a candidate that could not be loaded during the search is tried again after it, any other failure is final', async () => {
+  const PAGE = 'https://news.example/early';
+  for (const [code, runs] of [['source_unavailable', 2], ['not_live', 1]]) {
+    const r = scripted(), s = sinks();
+    let calls = 0;
+    const relay = arg => { calls++; return r.relay(arg); };
+    const discover = async ({ onCandidate }) => { onCandidate(A); await waitFor(() => r.open.size === 1); r.end(A, code); r.open.clear(); return [A]; };
+    const p = openSource({ source: { kind: 'public', url: PAGE }, ...s, fetch: fakeFetch({ [PAGE]: Buffer.from('<html></html>') }), chromium: FAKE_CHROMIUM, discover, relay });
+    if (runs === 1) await assert.rejects(p, { code });
+    else {
+      await waitFor(() => calls === 2);
+      r.play(A, 'b1 n2');
+      assert.equal(await p, r.open.get(A));
+    }
+    assert.equal(calls, runs);
+  }
+});
+
+test('listed segments that load slowly do not count as a stall', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const r = scripted(), s = sinks();
+  const p = relayCandidates({ candidates: [A], fetch: fakeFetch({}), ...s, relay: r.relay, stallMs: 1000 });
+  while (!r.open.size) await new Promise(setImmediate);
+  for (const script of ['b1', 'b2', 'b3', 'n4']) { t.mock.timers.tick(900); r.play(A, script); }
+  assert.equal(await p, r.open.get(A));
+});
+
+test('a relay of the caller may deliver at once, and one that throws fails only its candidate', async () => {
+  const s = sinks();
+  const handle = { closed: false, async close() { handle.closed = true; } };
+  const relay = ({ url, onSegment }) => {
+    if (url === A) throw new Error('no');
+    for (const [n, backlog] of [[1, true], [2, false]]) onSegment({ bytes: ts(n), duration: 1, discontinuity: false, backlog });
+    return handle;
+  };
+  assert.equal(await relayCandidates({ candidates: [A, B], fetch: fakeFetch({}), ...s, relay }), handle);
+  assert.equal(s.segs.length, 2);
+  await assert.rejects(relayCandidates({ candidates: [A], fetch: fakeFetch({}), ...sinks(), relay }), { code: 'source_error' });
 });
 
 test('a search that fails, finds nothing or is aborted closes the candidates already being checked', async () => {

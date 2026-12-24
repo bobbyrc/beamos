@@ -727,6 +727,7 @@ class CastManager:
             self._cancelled(st)
             raise
         except Exception:
+            self._log_times(st, "internal")
             if st["resume"]:
                 await self._back_to_paused(st, "internal", None)
             else:
@@ -855,9 +856,11 @@ class CastManager:
                 raise _Failed("stream_replaced")
             if state == "failed":
                 raise _Failed("stream_failed", body.get("error"))
-            if state == "ready" and tv is not None:
-                return tv, body.get("playlistUrl")
-            if state != "ready" and self._clock() >= deadline:
+            if state == "ready":
+                if tv is not None:
+                    return tv, body.get("playlistUrl")
+                deadline = self._clock() + self._ready_timeout  # a slow TV does not use up the stream's time
+            elif self._clock() >= deadline:
                 raise _Failed("stream_timeout", stop=True)
             if tv is None:
                 await asyncio.wait({tv_ready}, timeout=self._poll_interval)

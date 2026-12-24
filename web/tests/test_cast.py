@@ -486,6 +486,21 @@ class CastTests(IsolatedAsyncioTestCase):
             self.assertEqual((snap["phase"], snap["error"]["code"]), ("failed", code))
             self.assertEqual((tv.check_calls, tv.wake_calls, tv.launch_calls), (0, 0, 0))
 
+    async def test_a_tv_that_fails_leaves_the_relay_free_for_the_next_cast(self):
+        for tv, code in ((FakeTv([TvState.IDLE], unreachable=True), "tv_unreachable"),
+                         (FakeTv([TvState.ASLEEP, TvState.ASLEEP]), "tv_wake_failed"),
+                         (FakeTv([TvState.BUSY]), "tv_busy")):
+            with self.subTest(code):
+                self.relay.received_urls.clear()
+                self.relay.stop_requests.clear()
+                snap = await self.cast(self.manager(tv))
+                self.assertEqual((snap["phase"], snap["error"]["code"]), ("failed", code))
+                self.assert_own_stream_stopped(snap, tv)
+                following = FakeTv([TvState.IDLE])
+                self.assertEqual((await self.cast(self.manager(following)))["phase"], "playing")
+                self.assertEqual(len(following.launched), 1)
+                self.relay.stream_id, self.relay._state = None, "idle"
+
     async def test_stream_becomes_ready_while_the_tv_wakes_and_is_launched_once(self):
         m, tv = await self.reach("wake")
         while self.relay._state != "ready":
@@ -568,9 +583,13 @@ class CastTests(IsolatedAsyncioTestCase):
         self.assertEqual(tv.launch_calls, 0)
 
     async def test_a_slow_tv_does_not_time_out_a_ready_stream_but_a_late_stream_does(self):
-        m, tv = await self.reach("wake")
-        m._ready_timeout = 0.0
-        await asyncio.sleep(0.05)
+        tv = HeldTv("wake")
+        m = self.manager(tv, ready_timeout=0.1, tv_timeout=30.0)
+        m.start("living-room", URL)
+        await asyncio.sleep(0.3)  # three times the limit
+        self.relay.offline = True  # one lost poll after the first limit is still tolerated
+        await asyncio.sleep(0.03)
+        self.relay.offline = False
         self.assertEqual(m.snapshot()["phase"], "waking_tv")
         tv.go.set()
         self.assertEqual((await settle(m))["phase"], "playing")
