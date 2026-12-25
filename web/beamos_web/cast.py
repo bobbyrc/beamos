@@ -730,7 +730,8 @@ class CastManager:
         """Drop the source when the lifetime ends even if nobody asks."""
         self._cancel_timer()
         if st["source"] is not None:
-            delay = max(st["created"] + self._lifetime - self._clock(), 0.0)
+            # asyncio may fire one clock step early (16 ms on Windows), and _expire_due would then do nothing.
+            delay = max(st["created"] + self._lifetime - self._clock(), 0.0) + time.get_clock_info("monotonic").resolution
             self._timer = asyncio.get_running_loop().call_later(delay, self._expire_due, st)
 
     def _supersede(self) -> None:

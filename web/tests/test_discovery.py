@@ -341,7 +341,9 @@ class LimitTests(Base):
             await task
         await wait_until(lambda: self.home.open_now == 0)
         await asyncio.sleep(0)
-        self.assertEqual([t for t in asyncio.all_tasks() if t is not asyncio.current_task()], [])
+        # On Windows the fake TV's own server accepts in a task.
+        left = [t for t in asyncio.all_tasks() if t.get_coro().__name__ != "accept_coro"]
+        self.assertEqual(left, [asyncio.current_task()])
 
 
 class IdReadTests(Base):

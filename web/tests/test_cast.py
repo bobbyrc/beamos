@@ -380,6 +380,7 @@ class CastTests(IsolatedAsyncioTestCase):
             if time.monotonic() > deadline:
                 raise AssertionError("cleanup stop did not run")
             await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)  # the answer to that stop is still on its way
         self.assertIsNotNone(m.start("den", URL))
 
     async def test_unknown_tv_raises_key_error(self):

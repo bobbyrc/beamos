@@ -1,6 +1,6 @@
 import os
 import shutil
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, skipIf
 
 import aiohttp
 from aiohttp import web
@@ -103,6 +103,7 @@ class RelayClientTests(IsolatedAsyncioTestCase):
         await self.assert_relay_error("relay_unreachable", None, client.stop("s-x"))
 
 
+@skipIf(os.name == "nt", "no Unix sockets")
 class UnixSocketRelayTests(IsolatedAsyncioTestCase):
     """Real HTTP over a Unix socket, as the production service is reached."""
 

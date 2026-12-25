@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, skipIf
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import aiohttp
@@ -544,6 +544,7 @@ class AppTests(IsolatedAsyncioTestCase):
         self.assertEqual((await client.get("/api/status", headers={"Cookie": cookie})).status, 401)
 
 
+@skipIf(os.name == "nt", "no Unix sockets")
 class SocketAppTests(IsolatedAsyncioTestCase):
     """create_app builds its own UnixConnector session when given a socket path."""
 

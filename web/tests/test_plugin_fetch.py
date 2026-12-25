@@ -140,7 +140,7 @@ class ManifestTests(unittest.TestCase):
         os.symlink(target, self.dir / "beamos-plugin.json")
         self.assertIn("plain file", self.refused_dir().message)
         (self.dir / "beamos-plugin.json").unlink()
-        os.mkfifo(self.dir / "beamos-plugin.json")
+        os.mkdir(self.dir / "beamos-plugin.json") if os.name == "nt" else os.mkfifo(self.dir / "beamos-plugin.json")
         self.assertIn("plain file", self.refused_dir().message)
 
     def test_too_big(self):

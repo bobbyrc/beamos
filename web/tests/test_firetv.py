@@ -1636,6 +1636,7 @@ class KeyFileTests(Base):
         await self.assert_key_unavailable(self.controller(), "unreadable")
         self.assertEqual((self.key_dir / firetv.KEY_FILE).read_text(), "not a key")
 
+    @unittest.skipIf(os.name == "nt", "chmod does not lock a folder on Windows")
     async def test_state_directory_that_cannot_be_read(self):
         os.chmod(self.key_dir, 0)
         self.addCleanup(os.chmod, self.key_dir, 0o700)
@@ -1643,6 +1644,7 @@ class KeyFileTests(Base):
         self.assertTrue(ctl.needs_pairing(TV))  # must not raise
         await self.assert_key_unavailable(ctl, "unreadable")
 
+    @unittest.skipIf(os.name == "nt", "chmod does not lock a folder on Windows")
     async def test_state_directory_that_cannot_be_written(self):
         (self.key_dir / firetv.KEY_FILE).unlink()
         os.chmod(self.key_dir, 0o500)
