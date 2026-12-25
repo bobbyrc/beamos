@@ -23,6 +23,7 @@
         ccStart: ui.$("cc-start"),
         ccForm: ui.$("cc-form")
       };
+      var form = { host: els.ccHost, hostError: els.ccHostError, error: els.ccError, submit: els.ccSubmit };
       var ccBusy = false; // true while an add is in flight: Cancel and Add are held
 
       // Chromecast panel: one step, the server connects to the address (up to 10 s) and saves it.
@@ -34,7 +35,7 @@
         els.ccHost.readOnly = on;
         els.ccName.readOnly = on;
         els.ccProgress.textContent = on
-          ? "Connecting to " + els.ccHost.value.trim() + "\u2026 This can take up to 20 seconds."
+          ? "Connecting to " + (ui.found ? els.ccName.value.trim() || ui.found.name || "the Chromecast" : els.ccHost.value.trim()) + "\u2026 This can take up to 20 seconds."
           : "";
       }
 
@@ -81,7 +82,7 @@
         BW.setError(els.ccNameError, els.ccName, nameOk ? "" : "Use 40 characters or fewer.");
         BW.setError(els.ccError, null, "");
         if (!hostOk) {
-          els.ccHost.focus();
+          ui.hostError(form, els.ccHostError.textContent, ui.FOUND_BAD);
           return;
         }
         if (!nameOk) {
@@ -114,17 +115,15 @@
           var code = BW.errorCode(res);
           var msg = BW.errorMessage(res, "Couldn't add the Chromecast. Try again.");
           if (code === "tv_unreachable") {
-            BW.setError(els.ccHostError, els.ccHost, "Nothing answered as a Chromecast at " + host +
-              ". Check the address, and that the TV is on and on the same network.");
-            els.ccHost.focus();
+            ui.hostError(form, "Nothing answered as a Chromecast at " + host +
+              ". Check the address, and that the TV is on and on the same network.", ui.FOUND_SILENT);
           } else if (code === "invalid_tv") {
             var why = ui.explainInvalidTv(host, name, msg);
             if (why.field === "name") {
               BW.setError(els.ccNameError, els.ccName, why.text);
               els.ccName.focus();
             } else {
-              BW.setError(els.ccHostError, els.ccHost, why.text);
-              els.ccHost.focus();
+              ui.hostError(form, why.text, why.found);
             }
           } else {
             BW.setError(els.ccError, null, msg);

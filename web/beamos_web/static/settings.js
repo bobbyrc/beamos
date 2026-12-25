@@ -7,6 +7,9 @@
 
   var NETWORK = "Couldn't reach Beamos. Check your connection.";
   var IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
+  // For a TV from the search, whose address the person never saw.
+  var FOUND_SILENT = "The TV didn't answer. Check that it is on, then search again.";
+  var FOUND_BAD = "Beamos can't use this TV's address. Search again.";
 
   function $(id) {
     return document.getElementById(id);
@@ -123,7 +126,7 @@
   var find = null; // last view from GET /api/discovery
   var findRun = 0; // bumped whenever the find panel opens or closes; a late answer for an older run is ignored
   var findTimer = null;
-  var prefilled = false; // the fields hold a search result, not something typed
+  var foundTv = null; // the search result the open panel is for; null when it was opened by hand
   var SVG_NS = "http://www.w3.org/2000/svg";
 
   function kindIcon(tv) {
@@ -142,13 +145,26 @@
   function explainInvalidTv(host, name, fallback) {
     var lower = name.toLowerCase();
     for (var i = 0; i < tvs.length; i++) {
-      if (tvs[i].host === host) return { field: "host", text: host + " is already saved as " + tvs[i].name + "." };
+      if (tvs[i].host === host) {
+        return { field: "host", text: host + " is already saved as " + tvs[i].name + ".", found: "This TV is already saved as " + tvs[i].name + "." };
+      }
       if (name && tvs[i].name.toLowerCase() === lower) return { field: "name", text: "Another TV is already called " + tvs[i].name + ". Choose another name." };
     }
     if (/^(0|127|169\.254|22[4-9]|23\d|255)\./.test(host)) {
-      return { field: "host", text: host + " can't be a TV on your network. Check the address." };
+      return { field: "host", text: host + " can't be a TV on your network. Check the address.", found: FOUND_BAD };
     }
-    return { field: "host", text: fallback };
+    return { field: "host", text: fallback, found: "Beamos couldn't add this TV. Check its name, or search again." };
+  }
+
+  // A TV from the search has no address field to show, so its errors go under the buttons, in words of their own.
+  function hostError(form, text, foundText) {
+    if (foundTv) {
+      BW.setError(form.error, null, foundText);
+      form.submit.focus();
+      return;
+    }
+    BW.setError(form.hostError, form.host, text);
+    form.host.focus();
   }
 
   function publishTvs() {
@@ -665,16 +681,18 @@
 
   // Add TV searches the networks first. The search itself runs on the server; this page polls it.
 
-  // Fields filled from a search result are cleared when a panel is opened by hand.
+  // Fields filled from a search result are cleared when a panel is opened by hand. The address of a result is
+  // sent but not shown: the person chose a TV, not an address.
   function fillFields(found, nameField, hostField) {
+    var was = foundTv;
+    foundTv = found || null;
+    hostField.closest(".field").hidden = !!found;
     if (found) {
       nameField.value = found.name;
       hostField.value = found.host;
-      prefilled = true;
       return;
     }
-    if (!prefilled) return;
-    prefilled = false;
+    if (!was) return;
     panels.forEach(function (p) { p.panel.clear(); });
   }
 
@@ -838,9 +856,21 @@
     });
     list.forEach(function (t) {
       var key = findKey(t);
-      if (findRowFor(key)) return;
-      els.findList.appendChild(findRow(t, key));
+      var li = findRowFor(key);
+      if (!li) {
+        li = findRow(t, key);
+        els.findList.appendChild(li);
+      }
+      // The address tells two results apart that look the same. A second one can arrive later.
+      var alike = list.filter(function (o) { return o.kind === t.kind && findName(o) === findName(t); }).length > 1;
+      var text = (t.possible ? "Possible " : "") + BW.kindLabel({ kind: t.kind }) + (alike ? " \u00b7 " + t.host : "");
+      var line = li.querySelector(".help");
+      if (line.textContent !== text) line.textContent = text;
     });
+  }
+
+  function findName(t) {
+    return t.name || BW.kindLabel({ kind: t.kind });
   }
 
   function findKey(t) {
@@ -858,10 +888,9 @@
   function findRow(t, key) {
     var li = el("li");
     li.setAttribute("data-key", key);
-    var label = BW.kindLabel({ kind: t.kind });
     var inner = el("span", "kind-option-text");
-    inner.appendChild(el("span", "kind-option-name", t.name || label));
-    inner.appendChild(el("span", "help", (t.possible ? "Possible " : "") + label + " \u00b7 " + t.host));
+    inner.appendChild(el("span", "kind-option-name", findName(t)));
+    inner.appendChild(el("span", "help"));
     if (t.saved) {
       li.className = "find-saved";
       var saved = el("div", "kind-option is-saved");
@@ -1003,6 +1032,7 @@
     var host = els.host.value.trim();
     var nameOk = name.length >= 1 && name.length <= 40;
     var hostOk = IPV4.test(host);
+    var form = { host: els.host, hostError: els.hostError, error: els.error1, submit: els.showPin };
     BW.setError(els.nameError, els.name, nameOk ? "" : "Enter a name of 1 to 40 characters.");
     BW.setError(els.hostError, els.host, hostOk ? "" : "Enter an IPv4 address like 192.168.1.20.");
     BW.setError(els.error1, null, "");
@@ -1011,7 +1041,7 @@
       return;
     }
     if (!hostOk) {
-      els.host.focus();
+      hostError(form, els.hostError.textContent, FOUND_BAD);
       return;
     }
     var my = seq;
@@ -1042,14 +1072,12 @@
           BW.setError(els.nameError, els.name, why.text);
           els.name.focus();
         } else {
-          BW.setError(els.hostError, els.host, why.text);
-          els.host.focus();
+          hostError(form, why.text, why.found);
         }
         return;
       }
-      if (options.unreachable && BW.errorCode(res) === "tv_unreachable") {
-        BW.setError(els.hostError, els.host, options.unreachable(host));
-        els.host.focus();
+      if ((foundTv || options.unreachable) && BW.errorCode(res) === "tv_unreachable") {
+        hostError(form, foundTv ? "" : options.unreachable(host), FOUND_SILENT);
         return;
       }
       BW.setError(els.error1, null, msg);
@@ -1465,7 +1493,7 @@
     stopTimer();
     stopFind();
     clearFind();
-    prefilled = false;
+    foundTv = null;
     clearTimeout(freshTimer);
     tvs = [];
     pairing = null;
@@ -1580,7 +1608,10 @@
     highlight: highlight,
     publishTvs: publishTvs,
     rowControl: rowControl,
+    FOUND_SILENT: FOUND_SILENT,
+    FOUND_BAD: FOUND_BAD,
     explainInvalidTv: explainInvalidTv,
+    hostError: hostError,
     fillFields: fillFields,
     stopTimer: stopTimer,
     startCountdown: startCountdown,
@@ -1608,6 +1639,9 @@
     },
     seq: {
       get: function () { return seq; }
+    },
+    found: {
+      get: function () { return foundTv; }
     }
   });
   BW.devices.forEach(function (d) {

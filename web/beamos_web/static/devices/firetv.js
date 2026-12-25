@@ -30,6 +30,7 @@
         fireCancel1: ui.$("fire-cancel1"),
         fireCancel2: ui.$("fire-cancel2")
       };
+      var form = { host: els.fireHost, hostError: els.fireHostError, error: els.fireError1, submit: els.fireConnect };
       // Fire TV panel: step 1 takes the name and address; step 2 waits while the viewer allows the
       // computer on the TV. The pairing lives in `pairing` (protocol "adb"), so the list shows it as in progress.
 
@@ -102,7 +103,7 @@
         els.fireStep1.hidden = true;
         els.fireStep2.hidden = false;
         els.fireStep2Count.hidden = ui.pairing.repair;
-        els.fireAsk.textContent = ui.pairing.tvName + " now shows \u201cAllow USB debugging?\u201d.";
+        els.fireAsk.textContent = ui.pairing.tvName + " should now ask \u201cAllow USB debugging?\u201d.";
         BW.setError(els.fireError1, null, "");
         els.fireStep2Title.focus();
         ui.startCountdown(els.fireExpiry, els.fireBar, true);
@@ -180,7 +181,7 @@
           return;
         }
         if (!hostOk) {
-          els.fireHost.focus();
+          ui.hostError(form, els.fireHostError.textContent, ui.FOUND_BAD);
           return;
         }
         var my = ui.seq;
@@ -214,17 +215,16 @@
           var code = BW.errorCode(res);
           var msg = BW.errorMessage(res, "Couldn't start pairing. Try again.");
           if (code === "tv_unreachable") {
-            BW.setError(els.fireHostError, els.fireHost, "No Fire TV answered at " + host +
-              ". Check the address, that the TV is on, and that ADB Debugging is turned on.");
-            els.fireHost.focus();
+            ui.hostError(form, "No Fire TV answered at " + host +
+              ". Check the address, that the TV is on, and that ADB Debugging is turned on.",
+              "The TV didn't answer. Check that it is on and that ADB Debugging is turned on, then search again.");
           } else if (code === "invalid_tv") {
             var why = ui.explainInvalidTv(host, name, msg);
             if (why.field === "name") {
               BW.setError(els.fireNameError, els.fireName, why.text);
               els.fireName.focus();
             } else {
-              BW.setError(els.fireHostError, els.fireHost, why.text);
-              els.fireHost.focus();
+              ui.hostError(form, why.text, why.found);
             }
           } else {
             BW.setError(els.fireError1, null, msg);

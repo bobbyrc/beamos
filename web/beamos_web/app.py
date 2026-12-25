@@ -66,7 +66,8 @@ _SETTINGS_MESSAGES = {
     "bad_pin": "Enter the 4 digits shown on the TV.",
     "pairing_failed": "The TV didn't accept the pairing. Start again.",
     "pairing_not_found": "This pairing has expired. Start again.",
-    "pairing_not_approved": "Nobody chose Allow on the TV in time. Start again.",
+    "pairing_not_approved": ("Nobody chose Allow on the TV in time. Start again. If the TV showed no question, first turn "
+                             "ADB Debugging off and on again in Settings › My Fire TV › Developer Options."),
     "pairing_refused": "The TV refused the connection. Start again and choose Allow.",
     "tv_in_use": "That TV is in use. Stop the cast first.",
     "last_tv": "Keep at least one TV.",
