@@ -59,7 +59,7 @@ async def wait_for(check, timeout=3.0):
 
 
 class AppTests(IsolatedAsyncioTestCase):
-    async def start(self, tv, *, relay=None, api_url=None, ready_timeout=0.5, clock=time.monotonic):
+    async def start(self, tv, *, relay=None, api_url=None, ready_timeout=0.5, clock=time.monotonic, app_keys=None):
         self.relay = relay or SyntheticRelay()
         relay_server = TestServer(self.relay.app())
         await relay_server.start_server()
@@ -69,12 +69,47 @@ class AppTests(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(relay_session.close)
         config = make_config(api_url or self.relay_url)
         app = create_app(
-            config, tv, relay_session=relay_session, clock=clock, ready_timeout=ready_timeout, poll_interval=0.01
+            config, tv, relay_session=relay_session, clock=clock, ready_timeout=ready_timeout, poll_interval=0.01,
+            app_keys=app_keys,
         )
         client = TestClient(TestServer(app))
         await client.start_server()
         self.addAsyncCleanup(client.close)
         return client
+
+    async def test_app_window_signs_in_once_with_a_key_and_no_password(self):
+        now = [1000.0]
+        keys = auth.OneTimeKeys(clock=lambda: now[0])
+        client = await self.start(FakeTv([TvState.IDLE]), clock=lambda: now[0], app_keys=keys)
+        self.assertEqual(await (await client.get("/api/session")).json(), {"authenticated": False, "app": True})
+        key = keys.create()
+        self.assertEqual((await client.head(f"/app/open?key={key}")).status, 405)  # must not use the key up
+        resp = await client.get(f"/app/open?key={key}")
+        self.assertEqual((resp.status, resp.headers["Referrer-Policy"], resp.headers["Cache-Control"]), (200, "no-referrer", "no-store"))
+        self.assertNotIn(key, await resp.text())
+        cookie, *attributes = resp.headers["Set-Cookie"].split("; ")
+        self.assertTrue(cookie.startswith("beamos="))
+        self.assertEqual(sorted(attributes), ["HttpOnly", "Path=/", "SameSite=Strict", "Secure"])
+        client.session.cookie_jar.clear()
+        for bad in (f"?key={key}", "?key=", "", "?key=wrong"):
+            refused = await client.get("/app/open" + bad)
+            self.assertEqual((refused.status, "Set-Cookie" in refused.headers), (403, False), bad)
+        now[0] += 30 * 24 * 3600  # the app has no password to sign in with again
+        session = await (await client.get("/api/session", headers={"Cookie": cookie})).json()
+        self.assertEqual((session["authenticated"], session["app"]), (True, True))
+        headers = {"Cookie": cookie, "Origin": ORIGIN, "X-CSRF-Token": session["csrfToken"]}
+        for path in ("/api/login", "/api/password"):
+            self.assertEqual((await client.post(path, json={"password": PASSWORD}, headers=headers)).status, 404, path)
+        self.assertEqual((await client.post("/api/logout", json={}, headers=headers)).status, 204)
+        self.assertFalse((await (await client.get("/api/session", headers={"Cookie": cookie})).json())["authenticated"])
+        old = keys.create()
+        now[0] += 61
+        self.assertEqual((await client.get(f"/app/open?key={old}")).status, 403)
+
+    async def test_a_server_has_no_app_route(self):
+        client = await self.start(FakeTv([TvState.IDLE]))
+        self.assertEqual((await client.get("/app/open?key=x")).status, 404)
+        self.assertEqual(await (await client.get("/api/session")).json(), {"authenticated": False})
 
     async def login(self, client):
         resp = await client.post("/api/login", json={"password": PASSWORD}, headers={"Origin": ORIGIN})

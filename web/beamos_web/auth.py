@@ -96,6 +96,26 @@ class SessionStore:
         return len(others)
 
 
+class OneTimeKeys:
+    """Keys that sign one browser in once, soon after they were made. A desktop app opens its own window with them."""
+
+    def __init__(self, ttl: float = 60, clock: Callable[[], float] = time.monotonic):
+        self._ttl = ttl
+        self._clock = clock
+        self._keys: dict[str, float] = {}
+
+    def create(self) -> str:
+        now = self._clock()
+        self._keys = {key: made for key, made in self._keys.items() if now - made < self._ttl}
+        key = secrets.token_urlsafe(32)
+        self._keys[key] = now
+        return key
+
+    def use(self, key: str) -> bool:
+        made = self._keys.pop(key, None)
+        return made is not None and self._clock() - made < self._ttl
+
+
 class LoginLimiter:
     def __init__(
         self,

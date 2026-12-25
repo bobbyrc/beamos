@@ -1161,6 +1161,13 @@ Request bodies over 16 KiB are rejected. Errors are `{"error": {"code", "message
 Cookie `__Host-beamos=<session id>; Path=/; Secure; HttpOnly; SameSite=Strict` (no Max-Age, so it
 ends with the browser; the server expires it after 12 h anyway).
 
+**Desktop app.** `create_app(app_keys=OneTimeKeys())` is for an app that opens its own window; no environment variable turns
+it on, so a server never has it. The app makes a key, valid once and for 60 seconds, and opens
+`GET /app/open?key=<key>`, which starts a session and goes to `/`; a used, old or wrong key gets `403`. The cookie is then
+named `beamos`, because WebKit drops a `__Host-` cookie on `http://127.0.0.1`; its attributes stay the same. Sessions last
+until the app quits. `/api/login` and `/api/password` do not exist, `GET /api/session` also has `"app": true`, and the page
+hides the password form, the Password section and `Sign out`.
+
 Mutating requests (`POST`, `DELETE`) must carry `Origin` equal to `BEAMOS_WEB_ORIGIN` (else `403
 csrf_failed`); authenticated ones also need `X-CSRF-Token` equal to the session's token. The order is
 session (`401 unauthorized`), Origin, then CSRF token, and only then the route's own checks (for

@@ -356,7 +356,8 @@
     els.readonly.hidden = can;
     els.pwForm.hidden = !can;
     var pwSection = document.getElementById("password-form").closest("section");
-    if (pwSection) pwSection.hidden = !can;
+    if (pwSection) pwSection.hidden = !can || BW.app;
+    els.signOut.closest("section").hidden = BW.app;
     if (can) {
       els.addStart.hidden = panelOpen() || !els.kindPanel.hidden;
     } else {
