@@ -224,12 +224,23 @@
   var selectedId = null;
   var userChose = false;
 
+  // "This device" can be chosen like a TV, but is not one: BW.tvs never has it. No saved TV can have this id.
+  var DEVICE = { id: "@device", name: "This device", kind: "browser" };
+  var deviceKnown = false; // false: the streaming service is too old for it
+
   BW.selectedTv = function () {
+    if (selectedId === DEVICE.id) {
+      return DEVICE;
+    }
     var found = BW.tvs.filter(function (tv) { return tv.id === selectedId; });
     return found[0] || null;
   };
 
+  // Whether the chosen target is taken. This device is free while a TV plays.
   BW.castActive = function () {
+    if (selectedId === DEVICE.id) {
+      return false;
+    }
     var phase = lastData && lastData.cast ? lastData.cast.phase : null;
     return ACTIVE[phase] === true || phase === "moving";
   };
@@ -438,7 +449,7 @@
 
   function updateCastLabel() {
     var tv = BW.selectedTv();
-    el.linkCastLabel.textContent = tv ? "Cast to " + tv.name : "Cast";
+    el.linkCastLabel.textContent = tv === DEVICE ? "Play on this device" : tv ? "Cast to " + tv.name : "Cast";
   }
 
   // One entry per TV kind, registered by static/devices/<kind>.js (see DEVICES.md).
@@ -448,10 +459,16 @@
     return BW.devices.filter(function (d) { return d.kind === kind; })[0] || null;
   };
   BW.kindLabel = function (tv) {
+    if (tv.kind === DEVICE.kind) {
+      return "Plays in this browser";
+    }
     var device = BW.device(tv.kind);
     return device ? device.label : "TV";
   };
   BW.kindIcon = function (tv) {
+    if (tv.kind === DEVICE.kind) {
+      return "device";
+    }
     var device = BW.device(tv.kind);
     return device ? device.icon : "tv";
   };
@@ -462,6 +479,10 @@
     });
   };
 
+  function targets() {
+    return (deviceKnown ? [DEVICE] : []).concat(BW.byName(BW.tvs));
+  }
+
   function hasTv(id) {
     return BW.tvs.some(function (tv) { return tv.id === id; });
   }
@@ -471,9 +492,13 @@
     return cast && cast.tv && hasTv(cast.tv.id) ? cast.tv.id : null;
   }
 
+  function defaultId() {
+    return lastCastTvId() || (BW.tvs[0] ? BW.tvs[0].id : deviceKnown ? DEVICE.id : null);
+  }
+
   function renderTarget() {
     var tv = BW.selectedTv();
-    el.tvTarget.hidden = BW.tvs.length < 2 || !tv;
+    el.tvTarget.hidden = targets().length < 2 || !tv;
     if (tv) {
       el.tvTargetIcon.setAttribute("href", "#i-" + BW.kindIcon(tv));
       el.tvTargetName.textContent = tv.name;
@@ -489,14 +514,16 @@
     }
     selectedId = id;
     renderTarget();
+    updateControls();
     emit("bw:tvs");
+    emit("bw:cast", { active: BW.castActive() });
   }
 
   BW.setTvs = function (list) {
     BW.tvs = list.slice();
-    if (!hasTv(selectedId)) {
+    if (!hasTv(selectedId) && !(userChose && selectedId === DEVICE.id)) {
       userChose = false;
-      selectedId = lastCastTvId() || (list[0] ? list[0].id : null);
+      selectedId = defaultId();
     }
     renderTarget();
     updateControls();
@@ -524,7 +551,7 @@
       return;
     }
     var mode = picker.mode;
-    var tv = BW.tvs.filter(function (t) { return t.id === option.getAttribute("data-id"); })[0];
+    var tv = targets().filter(function (t) { return t.id === option.getAttribute("data-id"); })[0];
     if (mode === "move") {
       picker.opener = el.statusTitle; // Change device is disabled, then hidden, while the move runs
     }
@@ -536,6 +563,9 @@
       moveTo(tv);
     } else {
       userChose = true;
+      if (tv === DEVICE) {
+        BW.player.load(); // ready by the time something is chosen, so the click itself can start the sound
+      }
       selectTv(tv.id);
     }
   }
@@ -546,10 +576,10 @@
     el.pickerTitle.textContent = mode === "move" ? "Change device" : "Cast to";
     el.pickerHelp.textContent = mode === "move"
       ? "The stream moves to the TV you choose. It keeps playing here until the new TV opens it."
-      : "Every Cast button uses this TV.";
+      : "Every Cast button uses the one you choose.";
     clearChildren(el.pickerList);
     var focusTarget = null;
-    BW.byName(BW.tvs).forEach(function (tv) {
+    (mode === "move" ? BW.byName(BW.tvs) : targets()).forEach(function (tv) {
       var current = tv.id === currentId;
       var li = document.createElement("li");
       li.className = "picker-option";
@@ -667,8 +697,24 @@
     el.statusHealth.hidden = true;
   }
 
+  function showDevice(device) {
+    if (device === undefined) {
+      return;
+    }
+    if (deviceKnown !== (device !== null)) {
+      deviceKnown = device !== null;
+      if (deviceKnown ? selectedId === null : selectedId === DEVICE.id) {
+        userChose = false;
+        selectTv(defaultId());
+      }
+      renderTarget();
+    }
+    BW.player.update(device);
+  }
+
   function render(data) {
     lastData = data;
+    showDevice(data.device); // absent from the replies to a cast, a move and a stop
     var cast = data.cast || {};
     var relay = data.relay || {};
     var phase = cast.phase;
@@ -758,12 +804,12 @@
       icon = "stopped";
       title = "Stopped";
       detail = "The cast was stopped.";
-    } else if (BW.allowNoTvs && !BW.tvs.length) {
+    } else if (BW.allowNoTvs && !BW.tvs.length && !deviceKnown) {
       title = "Add your TV";
       detail = "Open Settings and choose Add TV. Then paste a stream link here.";
     } else {
       title = "Ready";
-      detail = readyText();
+      detail = readyText() + (BW.tvs.length || !deviceKnown ? "" : " It plays on this device. To cast to a TV, add one in Settings.");
       if (relay.state === "failed") {
         detail = "The last stream failed." + (relay.error ? " " + relay.error : "") + " " + detail;
       }
@@ -787,6 +833,7 @@
     setHiddenIfChanged(el.statusDetail, !detail);
     setTextIfChanged(el.stepPlayer, "Play");
     setSteps(active ? (opening ? 0 : STEP_OF[phase]) : -1);
+    setTextIfChanged(el.stop, BW.player.shown() && cast.tv && !elsewhere ? "Stop on " + tv : "Stop stream");
     el.stop.hidden = !(active || running);
     var moveErr = phase === "playing" && cast.moveError ? cast.moveError : null;
     var moveText = moveErr
@@ -938,13 +985,19 @@
     }
   }
 
+  BW.refresh = poll;
+  BW.focusStatus = function () {
+    el.statusTitle.focus({ preventScroll: true });
+  };
+
   // ---- cast and stop ----
 
-  BW.startCast = async function (body, ui) {
+  // here: only for the player's own buttons. true plays on this device, "instead" also ends what another device plays.
+  BW.startCast = async function (body, ui, here) {
     if (castInFlight) {
       return false;
     }
-    var tv = BW.selectedTv();
+    var tv = here ? DEVICE : BW.selectedTv();
     BW.setError(ui.error, null, tv ? "" : "Add a TV in Settings first.");
     if (!tv) {
       return false;
@@ -956,7 +1009,7 @@
     var message = "";
     var gen = generation;
     try {
-      var res = await request("POST", "/api/cast", Object.assign({ tv: tv.id }, body));
+      var res = await (tv === DEVICE ? BW.player.begin(body, here === "instead") : request("POST", "/api/cast", Object.assign({ tv: tv.id }, body)));
       if (gen !== generation) {
         return false;
       }
@@ -972,13 +1025,26 @@
         poll();
         return true;
       }
+      if (tv === DEVICE && res.status === 202) {
+        render(Object.assign({}, lastData, { device: res.data.device }));
+        BW.player.reveal();
+        return true;
+      }
+      if (tv === DEVICE && BW.errorCode(res) === "device_busy") {
+        await poll();
+        if (gen === generation) {
+          BW.player.ask(function () { return startAndList(body, ui, "instead"); });
+          BW.player.reveal();
+        }
+        return false;
+      }
       message = BW.errorMessage(res, "Couldn't start the cast. Try again.");
     } catch (err) {
       message = MSG_NETWORK;
     } finally {
       castInFlight = false;
       setBusy(ui.button, false);
-      ui.button.disabled = BW.castActive();
+      ui.button.disabled = tv !== DEVICE && BW.castActive();
       updateControls();
     }
     if (gen === generation) {
@@ -1101,12 +1167,15 @@
   async function castLink(url, button, error) {
     var focused = document.activeElement === button;
     // remember: only this form and its lists send it, so a cast from a plugin is not kept.
-    var started = await BW.startCast({ url: url, remember: true }, { button: button, error: error });
+    await startAndList({ url: url, remember: true }, { button: button, error: error });
     // The button was disabled meanwhile, which drops its focus.
     if (focused && (document.activeElement === document.body || document.activeElement === button)) {
       (button.disabled ? el.statusTitle : button).focus({ preventScroll: true });
     }
-    if (started) {
+  }
+
+  async function startAndList(body, ui, here) {
+    if (await BW.startCast(body, ui, here) && body.remember) {
       loadLinks();
     }
   }

@@ -1043,3 +1043,309 @@ describe('Video buffer', () => {
     for (const id of ['#buffer-size', '#buffer-submit']) assert.ok((await page.locator(id).boundingBox()).height >= 44, id);
   }, 320));
 });
+
+describe('this device', () => {
+  const TV = { id: 'a', name: 'Den', kind: 'appletv' };
+  const FIXTURES = path.join(__dirname, '..', '..', 'fixtures', 'tvplayer');
+  const LIVE = ['starting', 'ready', 'recovering'];
+  const idle = { state: 'idle', streamId: null, error: null, screen: null };
+
+  // A server with one stream for a browser, as device.py keeps it. `server` can be changed by a test while the page is open.
+  async function withDevice({ tvs = [TV], allowNoTvs, device = { ...idle }, phase = 'idle', ...opts }, fn) {
+    const server = { device, phase, signedIn: true, posts: [], stops: [], casts: [], next: 1, hold: null };
+    const from = Date.now();
+    const { page, context } = await open({ ...opts, before: async page => {
+      const reply = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      const refuse = (route, status, code, message) => reply(route, status, { error: { code, message } });
+      const cast = () => ({ phase: server.phase, tv: server.phase === 'idle' ? null : TV, streamId: null, error: null, waitedSeconds: 0 });
+      await page.route('http://beamos.test/api/session', route => reply(route, 200, server.signedIn ? { authenticated: true, csrfToken: 'x', tvs, canSave: false, allowNoTvs } : { authenticated: false }));
+      await page.route('http://beamos.test/api/logout', route => { server.signedIn = false; return reply(route, 200, { authenticated: false }); });
+      await page.route('http://beamos.test/api/status', route => server.signedIn
+        ? reply(route, 200, { cast: cast(), relay: { reachable: true, state: 'idle', streamId: null, error: null }, device: server.device }) : refuse(route, 401, 'unauthorized', 'Sign in again.'));
+      await page.route('http://beamos.test/api/cast', route => { server.casts.push(route.request().postDataJSON()); server.phase = 'checking_tv'; return reply(route, 202, { cast: cast() }); });
+      await page.route('http://beamos.test/api/device', async route => {
+        const body = route.request().postDataJSON();
+        server.posts.push(body);
+        if (server.hold) await server.hold;
+        if (LIVE.includes(server.device.state) && body.replace !== server.device.streamId) return refuse(route, 409, 'device_busy', 'Something else is playing on another device.');
+        server.device = { ...idle, state: 'ready', streamId: 's' + server.next++ };
+        return reply(route, 202, { device: server.device });
+      });
+      await page.route('http://beamos.test/api/device/stop', route => {
+        server.stops.push(route.request().postDataJSON().streamId);
+        server.device = { ...idle };
+        return reply(route, 200, { device: server.device });
+      });
+      await page.route(/\/api\/device\/[^/]+\/[^/]+$/, route => {
+        const [, , , id, name] = new URL(route.request().url()).pathname.split('/');
+        if (id !== server.device.streamId) return refuse(route, 404, 'stream_not_found', 'That stream has ended.');
+        if (name !== 'live.m3u8') return route.fulfill({ status: 200, contentType: 'video/mp2t', body: fs.readFileSync(path.join(FIXTURES, String(parseInt(name, 10) % 20).padStart(2, '0') + '.ts')) });
+        const last = 8 + Math.floor((Date.now() - from) / 1000);
+        const lines = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:1', '#EXT-X-MEDIA-SEQUENCE:0'];
+        for (let n = 0; n < last; n++) lines.push(...(n && n % 20 === 0 ? ['#EXT-X-DISCONTINUITY'] : []), '#EXTINF:1.000,', n + '.ts');
+        return route.fulfill({ status: 200, contentType: 'application/vnd.apple.mpegurl', body: lines.join('\n') + '\n' });
+      });
+    } });
+    try {
+      await fn(page, server);
+    } finally {
+      await context.close();
+    }
+  }
+
+  const choose = async page => {
+    await page.locator('#tv-target-button').click();
+    await page.locator('[data-id="@device"]').click();
+  };
+  const play = async (page, url = 'https://example.com/live') => {
+    await page.locator('#url').fill(url);
+    await page.locator('#link-cast').click();
+  };
+  const moving = page => page.waitForFunction(() => { const v = document.getElementById('player-video'); return !v.paused && v.currentTime > 1; });
+  const heading = (page, text) => page.waitForFunction(t => !document.getElementById('player').hidden && document.getElementById('player-title').textContent === t, text);
+  const focusIs = (page, id) => page.waitForFunction(i => document.activeElement.id === i, id);
+  const other = { ...idle, state: 'ready', streamId: 'else' };
+
+  test('the player library is the one the relay serves', () => {
+    const dist = path.join(__dirname, '..', '..', 'node_modules', 'hls.js');
+    assert.ok(fs.readFileSync(path.join(STATIC, 'hls.light.min.js')).equals(fs.readFileSync(path.join(dist, 'dist', 'hls.light.min.js'))));
+    assert.ok(fs.readFileSync(path.join(STATIC, 'hls.light-LICENSE.txt')).equals(fs.readFileSync(path.join(dist, 'LICENSE'))));
+  });
+
+  test('it is first in Cast to, and not offered with an older streaming service', async () => {
+    await withDevice({ tvs: [TV, { id: 'b', name: 'Attic', kind: 'roku' }] }, async page => {
+      await page.locator('#tv-target-button').click();
+      assert.deepEqual(await page.locator('#picker-list .picker-option-name').allTextContents(), ['This device', 'Attic', 'Den']);
+    });
+    await withDevice({ device: null }, async (page, server) => {
+      assert.equal(await page.locator('#tv-target').isVisible(), false);
+      server.device = { ...idle };
+      await page.locator('#tv-target').waitFor();
+      await choose(page);
+      assert.equal(await page.locator('#link-cast-label').textContent(), 'Play on this device');
+      server.device = null; // the service was put back to the old version
+      await page.locator('#tv-target').waitFor({ state: 'hidden' });
+      assert.equal(await page.locator('#link-cast-label').textContent(), 'Cast to Den');
+    });
+  });
+
+  test('without a TV it is the target, and nothing asks for a TV first', () => withDevice({ tvs: [], allowNoTvs: true }, async (page, server) => {
+    await page.waitForFunction(() => document.getElementById('link-cast-label').textContent === 'Play on this device');
+    assert.equal(await detail(page), 'Paste a stream link. It plays on this device. To cast to a TV, add one in Settings.');
+    await play(page);
+    await moving(page);
+    assert.equal(server.posts.length, 1);
+  }));
+
+  test('it plays while a TV does, and a plugin sees the target as free', () => withDevice({
+    plugin: { script: sourceScript('demo') + 'window.seen = []; document.addEventListener("bw:cast", e => window.seen.push(e.detail.active));' }, hash: '#/watch/link',
+  }, async (page, server) => {
+    server.phase = 'checking_tv';
+    await page.waitForFunction(() => document.getElementById('link-cast').disabled);
+    await choose(page);
+    assert.deepEqual(await page.evaluate(() => [window.BW.castActive(), window.BW.selectedTv().name, window.BW.tvs.length, window.seen.at(-1)]), [false, 'This device', 1, false]);
+    await play(page);
+    await moving(page);
+    assert.deepEqual(server.casts, []);
+    assert.deepEqual(server.posts, [{ url: 'https://example.com/live', remember: true }]);
+    await page.waitForFunction(() => document.getElementById('stop').textContent.trim() === 'Stop on Den');
+  }));
+
+  test('keys: Space, arrows, M; Stop watching hides it and stops that stream only', () => withDevice({}, async (page, server) => {
+    await choose(page);
+    await play(page);
+    await moving(page);
+    const video = expr => page.evaluate(e => { const v = document.getElementById('player-video'); return e === 'time' ? v.currentTime : v[e]; }, expr);
+    await page.locator('#player-video').focus();
+    await page.keyboard.press('Space');
+    assert.equal(await video('paused'), true);
+    const at = await video('time');
+    await page.keyboard.press('ArrowLeft');
+    assert.ok(await video('time') < at);
+    await page.keyboard.press('m');
+    assert.equal(await video('muted'), true);
+    await page.waitForFunction(() => document.getElementById('player-mute').getAttribute('aria-label') === 'Unmute');
+    await page.locator('#player-stop').click();
+    await page.locator('#player').waitFor({ state: 'hidden' });
+    await focusIs(page, 'status-title');
+    await page.waitForTimeout(2500); // a later status must not bring it back
+    assert.equal(await page.locator('#player').isVisible(), false);
+    assert.deepEqual(server.stops, ['s1']);
+  }));
+
+  test('a stream that fails or was stopped elsewhere says so, and Play again starts it', () => withDevice({}, async (page, server) => {
+    await choose(page);
+    await play(page);
+    await moving(page);
+    server.device = { ...server.device, state: 'failed', error: 'The stream ended.' };
+    await page.waitForFunction(() => document.getElementById('player-cover-title').textContent === 'The stream stopped');
+    assert.equal(await page.locator('#player-cover-detail').textContent(), 'The stream ended.');
+    await page.locator('#player-retry').click();
+    await moving(page);
+    await focusIs(page, 'player-play');
+    server.device = { ...idle };
+    await page.waitForFunction(() => document.getElementById('player-cover-title').textContent === 'The stream was stopped');
+    await focusIs(page, 'player-retry');
+    assert.equal(server.posts.length, 2);
+  }));
+
+  test('another device plays: watch it here, or stop it', () => withDevice({ device: other }, async (page, server) => {
+    await heading(page, 'Playing on another device');
+    await page.locator('#player-yes').click();
+    await moving(page);
+    await focusIs(page, 'player-play');
+    assert.deepEqual(server.posts, []);
+  }));
+
+  test('something else needs a yes before it replaces what another device plays', () => withDevice({ device: other }, async (page, server) => {
+    await choose(page);
+    await play(page);
+    await heading(page, 'Something else is playing on another device');
+    await focusIs(page, 'player-title');
+    await page.locator('#player-no').click();
+    await heading(page, 'Playing on another device');
+    assert.equal(server.device.streamId, 'else');
+    await play(page);
+    await heading(page, 'Something else is playing on another device');
+    await page.locator('#player-yes').click();
+    await moving(page);
+    await focusIs(page, 'player-play');
+    assert.equal(server.posts.at(-1).replace, 'else');
+    server.device = { ...other, streamId: 'third' }; // and the other way round
+    await heading(page, 'Playing on another device');
+    assert.equal(await page.evaluate(() => document.getElementById('player-video').paused), true);
+  }));
+
+  test('what another device starts afterwards replaces the notice that ours is over', () => withDevice({}, async (page, server) => {
+    await choose(page);
+    await play(page);
+    await moving(page);
+    await page.locator('#player-play').focus();
+    server.device = { ...other }; // taken over
+    await heading(page, 'Playing on another device');
+    await focusIs(page, 'player-title');
+    server.device = { ...idle };
+    await page.locator('#player').waitFor({ state: 'hidden' });
+    await focusIs(page, 'status-title');
+    await play(page);
+    await moving(page);
+    server.device = { ...idle };
+    await page.waitForFunction(() => document.getElementById('player-cover-title').textContent === 'The stream was stopped');
+    server.device = { ...other };
+    await heading(page, 'Playing on another device');
+    assert.equal(await page.locator('#player-frame').isVisible(), false);
+  }));
+
+  test('a refused replacement leaves the focus on the status', () => withDevice({ device: other }, async (page, server) => {
+    await choose(page);
+    await play(page);
+    await heading(page, 'Something else is playing on another device');
+    await page.route('http://beamos.test/api/device', route => { server.device = { ...idle }; return route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":{"code":"x","message":"No."}}' }); });
+    await page.locator('#player-yes').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.getElementById('link-error').textContent === 'No.');
+    await page.locator('#player').waitFor({ state: 'hidden' });
+    await focusIs(page, 'status-title');
+  }));
+
+  test('leaving Watch while it starts keeps it silent, and Stop watching while the next one starts wins', () => withDevice({}, async (page, server) => {
+    let go;
+    const hold = () => { server.hold = new Promise(resolve => { go = resolve; }); };
+    await choose(page);
+    hold();
+    await play(page);
+    while (server.posts.length < 1) await sleep(20);
+    await page.locator('#nav-settings').click();
+    go();
+    await page.waitForFunction(() => document.getElementById('player-video').readyState >= 2);
+    await sleep(500);
+    assert.equal(await page.evaluate(() => document.getElementById('player-video').paused), true);
+    await page.locator('#nav-watch').click();
+    await page.locator('#player-play').click();
+    await moving(page);
+    hold();
+    await play(page, 'https://example.com/next');
+    while (server.posts.length < 2) await sleep(20);
+    await page.locator('#player-stop').click();
+    go();
+    while (!server.stops.includes('s2')) await sleep(20);
+    await sleep(2500);
+    assert.equal(await page.locator('#player').isVisible(), false);
+  }));
+
+  test('without a connection it says Reconnecting, and plays on after', () => withDevice({}, async (page, server) => {
+    await choose(page);
+    await play(page);
+    await moving(page);
+    await page.context().setOffline(true);
+    await page.route(/\/api\/(status|device)/, route => route.abort());
+    const line = text => page.waitForFunction(t => document.getElementById('player-text').textContent === t, text);
+    await line('Reconnecting…');
+    await page.unroute(/\/api\/(status|device)/);
+    await page.context().setOffline(false);
+    await line('');
+    server.device = { ...server.device, screen: 'reconnecting' };
+    await line('Reconnecting…');
+  }));
+
+  test('a browser that blocks sound plays muted and offers it', () => withDevice({ init: () => {
+    const real = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () { return this.muted ? real.call(this) : Promise.reject(new DOMException('', 'NotAllowedError')); };
+  } }, async page => {
+    await choose(page);
+    await play(page);
+    await moving(page);
+    await page.locator('#player-sound').click();
+    assert.equal(await page.evaluate(() => document.getElementById('player-video').muted), false);
+    await focusIs(page, 'player-play');
+    await page.locator('#player-sound').waitFor({ state: 'hidden' });
+  }));
+
+  test('signing out ends it, also while it starts', async () => {
+    const signOut = async page => {
+      await page.locator('#nav-settings').click();
+      await page.locator('#sign-out').click();
+      await page.locator('#login-submit').waitFor();
+    };
+    const silent = page => page.evaluate(() => [document.getElementById('player').hidden, document.getElementById('player-video').paused, document.getElementById('player-video').currentSrc]);
+    await withDevice({}, async page => {
+      await choose(page);
+      await play(page);
+      await moving(page);
+      await signOut(page);
+      assert.deepEqual((await silent(page)).slice(0, 2), [true, true]);
+    });
+    await withDevice({}, async (page, server) => {
+      let go;
+      server.hold = new Promise(resolve => { go = resolve; });
+      await choose(page);
+      await play(page);
+      while (!server.posts.length) await sleep(20);
+      await signOut(page);
+      go();
+      await page.waitForTimeout(500);
+      assert.deepEqual(await silent(page), [true, true, '']);
+    });
+  });
+
+  test('a browser that cannot play it says so and starts nothing', () => withDevice({ init: () => { delete window.MediaSource; delete window.ManagedMediaSource; delete window.WebKitMediaSource; } }, async (page, server) => {
+    await choose(page);
+    await play(page);
+    await page.waitForFunction(() => /iOS 17\.1/.test(document.getElementById('link-error').textContent));
+    assert.deepEqual(server.posts, []);
+  }));
+
+  test('320 and 390: nothing is wider than the screen, and the controls are 44 px tall', async () => {
+    for (const width of [320, 390]) {
+      await withDevice({ width }, async page => {
+        await choose(page);
+        await play(page);
+        await moving(page);
+        const bad = await page.evaluate(() => [
+          document.documentElement.scrollWidth - innerWidth,
+          ...[...document.querySelectorAll('#player button')].filter(b => b.offsetParent && (b.offsetHeight < 44 || b.scrollWidth > b.clientWidth + 1)).map(b => b.id)]);
+        assert.deepEqual(bad, [0], `${width}`);
+      });
+    }
+  });
+});
