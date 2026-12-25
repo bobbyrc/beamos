@@ -1,0 +1,206 @@
+"""Runs the relay and the web controller as one app on this computer.
+
+    python3 desktop/starter.py STATE_FOLDER
+
+The window that starts this reads one JSON object per line from stdout: {"event": "open", "url": ...} is an address that signs
+the window in, once. It writes `open` to stdin to get another one, and closes stdin to stop everything. Logs go to stderr, and
+never hold such an address: do not put it in one, nor in the arguments of a program, where every user of the computer can see it.
+
+Environment: BEAMOS_NODE (default `node`) and PLAYWRIGHT_BROWSERS_PATH (default: where Playwright keeps its browsers)."""
+
+import asyncio
+import json
+import logging
+import os
+import secrets
+import signal
+import socket
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "web"))
+
+from aiohttp import web
+
+from beamos_web import auth
+from beamos_web.app import CAST, FINDER, STATE, create_app
+from beamos_web.cast import ACTIVE
+from beamos_web.config import load_config, network_of
+from beamos_web.devices import RoutingController, controllers
+from beamos_web.discovery import Prober
+
+RELAY_PORT = 18763  # the usual one, when nothing else on this computer has it
+LOOPBACK = "127.0.0.1"
+CAFFEINATE = "/usr/bin/caffeinate"
+KEPT_ENV = ("PATH", "HOME", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH")  # the relay gets nothing else of the user's environment
+log = logging.getLogger("beamos_desktop")
+
+
+def lan_address() -> str:
+    """This computer's address on the network that holds the default route; loopback when that is not a home network.
+    shortcut: with a VPN that takes the default route the TVs cannot reach it; choose an interface when somebody needs that."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))  # sends nothing
+        except OSError:
+            return LOOPBACK
+        host = s.getsockname()[0]
+    return host if network_of(host) else LOOPBACK
+
+
+def free_port(host: str) -> int:
+    """Another program can still take it before the relay does; the relay then ends and is started again."""
+    try:
+        listener = socket.create_server((host, RELAY_PORT))
+    except OSError:
+        listener = socket.create_server((host, 0))
+    with listener:
+        return listener.getsockname()[1]
+
+
+class Relay:
+    """Keeps one relay running, at this computer's current address."""
+
+    def __init__(self, host: str, env: dict[str, str]) -> None:
+        self.host = host
+        self._env = {**{k: os.environ[k] for k in KEPT_ENV if k in os.environ}, **env}
+        self._process: asyncio.subprocess.Process | None = None
+
+    async def run(self) -> None:
+        wait = 1
+        try:
+            while True:
+                began = time.monotonic()
+                try:
+                    port = free_port(self.host)
+                    self._process = await asyncio.create_subprocess_exec(
+                        os.environ.get("BEAMOS_NODE", "node"), "-r", str(ROOT / "desktop" / "parent.cjs"), str(ROOT / "service.cjs"),
+                        stdin=asyncio.subprocess.PIPE, stdout=sys.stderr, cwd=ROOT,
+                        env={**self._env, "BEAMOS_HOST": self.host, "BEAMOS_PORT": str(port), "BEAMOS_BASE_URL": f"http://{self.host}:{port}"})
+                    log.warning("relay ended code=%s", await self._process.wait())
+                except OSError as exc:
+                    log.error("relay did not start: %s", exc.strerror)
+                wait = 1 if time.monotonic() - began > 60 else min(wait * 2, 30)
+                await asyncio.sleep(wait)
+        finally:
+            await self.stop()
+
+    async def move(self, host: str) -> None:
+        if host != self.host:
+            log.info("this computer's address changed")
+            self.host = host
+            await self.stop()  # run() starts the next one there
+
+    async def stop(self) -> None:
+        process = self._process
+        if process is None or process.returncode is not None:
+            return
+        process.stdin.close()  # parent.cjs then ends it the way SIGTERM does
+        try:
+            await asyncio.wait_for(process.wait(), 12)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+
+
+async def stay_awake(casting, every: float = 5) -> None:
+    """Holds off idle sleep during a cast. caffeinate watches our process id, so a crash cannot leave it on."""
+    awake = None
+    while True:
+        if awake is not None and awake.returncode is not None:
+            awake = None
+        if casting() and awake is None:
+            try:
+                awake = await asyncio.create_subprocess_exec(CAFFEINATE, "-i", "-w", str(os.getpid()), stdin=asyncio.subprocess.DEVNULL)
+            except OSError as exc:
+                log.error("cannot hold off sleep: %s", exc.strerror)
+        elif awake is not None and not casting():
+            awake.terminate()
+            await awake.wait()
+        await asyncio.sleep(every)
+
+
+def suggest_network(app: web.Application, host: str) -> None:
+    """The TV search needs a network to look in; start with this computer's own."""
+    network = network_of(host)
+    if network and not app[FINDER].networks():
+        app[STATE].save_networks([network])
+
+
+async def follow_address(app: web.Application, relay: Relay) -> None:
+    while True:
+        await asyncio.sleep(5)
+        host = lan_address()
+        if host not in (relay.host, LOOPBACK):  # no network at the moment: keep the old address
+            await relay.move(host)
+            suggest_network(app, host)
+
+
+async def main(state: Path, run: Path) -> None:
+    for folder in (state, state / "web", state / "plugins"):
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tvs = run / "tvs.json"  # the first TVs of a server come from a file; an app starts with none
+    tvs.write_text("[]")
+    api, token = str(run / "api.sock"), secrets.token_hex(32)
+    listener = socket.create_server((LOOPBACK, 0))
+    origin = f"http://{LOOPBACK}:{listener.getsockname()[1]}"
+    config = load_config({
+        "BEAMOS_API_SOCKET": api, "BEAMOS_TOKEN": token, "BEAMOS_WEB_ORIGIN": origin, "BEAMOS_TVS_FILE": str(tvs),
+        "BEAMOS_ALLOW_NO_TVS": "1", "BEAMOS_WEB_STATE_DIR": str(state / "web"),
+        "BEAMOS_WEB_PASSWORD_HASH": auth.hash_password(secrets.token_urlsafe(24)),  # nobody can use it: an app has no login
+    })
+    keys = auth.OneTimeKeys()
+    controller = RoutingController(**controllers(config.state_dir))
+    app = create_app(config, controller, prober=Prober(serial=controller.serial),
+                     plugins_dir=ROOT / "web" / "plugins", plugin_store=state / "plugins", app_keys=keys)
+    relay = Relay(lan_address(), {
+        "BEAMOS_TOKEN": token, "BEAMOS_API_SOCKET": api, "BEAMOS_PLUGIN_STORE": str(state / "plugins"),
+        "BEAMOS_BROWSER_FILTER": "1", "BEAMOS_PUBLIC_HTTPS": "1", "BEAMOS_TCP_VIDEO_ONLY": "1"})
+    stop = asyncio.Event()
+
+    def say_open() -> None:
+        print(json.dumps({"event": "open", "url": f"{origin}/app/open?key={keys.create()}"}), flush=True)
+
+    async def listen_to_window() -> None:
+        reader = asyncio.StreamReader()
+        await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+        while line := await reader.readline():
+            if line.strip() == b"open":
+                say_open()
+        stop.set()
+
+    def casting() -> bool:
+        return app[CAST].snapshot()["phase"] in ACTIVE | {"playing", "paused"}
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+    async with asyncio.TaskGroup() as group:  # one job that fails ends them all, so the window sees us end instead of waiting
+        jobs = [group.create_task(relay.run())]
+        runner = web.AppRunner(app, access_log=None)  # an access log would hold the sign-in address
+        try:
+            await runner.setup()
+            await web.SockSite(runner, listener).start()
+            suggest_network(app, relay.host)
+            jobs += [group.create_task(job) for job in (listen_to_window(), follow_address(app, relay))]
+            if sys.platform == "darwin":
+                jobs.append(group.create_task(stay_awake(casting)))
+            say_open()
+            await stop.wait()
+        finally:
+            await runner.cleanup()  # before the relay ends, or a cast that plays would be recorded as failed and not resumed
+        for job in jobs:
+            job.cancel()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: starter.py STATE_FOLDER")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    for name in ("pyatv", "pychromecast", "aiohttp.access"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    # Not in the state folder: a socket path may have at most 100 bytes.
+    with tempfile.TemporaryDirectory(prefix="beamos-") as run:
+        asyncio.run(main(Path(sys.argv[1]).resolve(), Path(run)))

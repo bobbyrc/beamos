@@ -1,0 +1,199 @@
+"""Runs starter.py with a stand-in for the relay. No network, no TV and no browser."""
+
+import asyncio
+import http.cookiejar
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+import starter
+
+HERE = Path(__file__).resolve().parent
+# Notes each start, then runs until its stdin closes, as the relay does.
+FAKE_NODE = f"""#!{sys.executable}
+import json, os, sys
+with open(os.path.join(os.path.dirname(__file__), "starts"), "a") as f:
+    f.write(json.dumps({{"pid": os.getpid(), "args": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
+sys.stdin.read()
+"""
+
+
+def until(check, seconds=20):
+    end = time.monotonic() + seconds
+    while not (result := check()):
+        if time.monotonic() > end:
+            raise AssertionError("it did not happen in time")
+        time.sleep(0.05)
+    return result
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def executable(path, text):
+    path.write_text(text)
+    path.chmod(0o700)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.node, self.tmp, self.state = self.dir / "node", self.dir / "tmp", self.dir / "state"
+        self.tmp.mkdir()
+
+    def starts(self):
+        path = self.dir / "starts"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+class Starter(Case):
+    def start(self):
+        self.log = open(self.dir / "log", "w+")
+        self.addCleanup(self.log.close)
+        process = subprocess.Popen(
+            [sys.executable, str(HERE / "starter.py"), str(self.state)], text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
+            env={"PATH": os.environ["PATH"], "TMPDIR": str(self.tmp), "BEAMOS_NODE": str(self.node), "UNRELATED": "x"})
+        self.addCleanup(process.stdin.close)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def link(self, process):
+        message = json.loads(process.stdout.readline())
+        self.assertEqual(message["event"], "open")
+        return message["url"]
+
+    def signed_in(self, url):
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(
+            http.cookiejar.DefaultCookiePolicy(secure_protocols=("http", "https")))))  # as browsers treat 127.0.0.1
+        try:
+            opener.open(url, timeout=10).read()
+        except urllib.error.HTTPError as error:
+            error.close()
+        with opener.open(url.split("/app/")[0] + "/api/session", timeout=10) as reply:
+            session = json.load(reply)
+        self.assertIs(session["app"], True)
+        return session["authenticated"]
+
+    def test_signs_the_window_in_and_leaves_nothing_behind(self):
+        executable(self.node, FAKE_NODE)
+        process = self.start()
+        first = self.link(process)
+        relay = until(self.starts)[0]
+        arguments = subprocess.run(["ps", "-Aww", "-o", "args="], capture_output=True, text=True, check=True).stdout
+        self.assertIn(str(self.state), arguments)
+        self.assertNotIn(first.split("key=")[1], arguments)
+        self.assertTrue(self.signed_in(first))
+        self.assertFalse(self.signed_in(first), "a link works once")
+        process.stdin.write("open\n")
+        process.stdin.flush()
+        self.assertTrue(self.signed_in(self.link(process)))
+
+        self.assertEqual(relay["env"]["BEAMOS_BROWSER_FILTER"], "1")
+        self.assertEqual(relay["env"]["BEAMOS_TCP_VIDEO_ONLY"], "1")
+        self.assertNotIn("UNRELATED", relay["env"])
+        self.assertEqual((self.state.stat().st_mode & 0o777), 0o700)
+
+        process.stdin.close()
+        self.assertEqual(process.wait(20), 0)
+        self.assertFalse(alive(relay["pid"]))
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        self.log.seek(0)
+        log = self.log.read()
+        self.assertNotIn("key=", log)
+        self.assertNotIn(relay["env"]["BEAMOS_TOKEN"], log)
+
+    def test_a_relay_that_ends_is_started_again(self):
+        executable(self.node, FAKE_NODE)
+        self.start()
+        os.kill(until(self.starts)[0]["pid"], signal.SIGKILL)
+        until(lambda: len(self.starts()) == 2)
+
+    def test_a_relay_that_cannot_start_is_tried_again(self):
+        process = self.start()
+        self.link(process)
+        executable(self.node, FAKE_NODE)
+        until(self.starts)
+
+    def test_a_failed_start_ends_and_leaves_nothing_behind(self):
+        executable(self.node, FAKE_NODE)
+        (self.state / "web").mkdir(parents=True)
+        (self.state / "web" / "tvs.json").write_text("broken")
+        process = self.start()
+        self.assertNotEqual(process.wait(20), 0)
+        self.assertEqual(process.stdout.read(), "")
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+
+class Parts(Case):
+    def test_the_relay_follows_the_address(self):
+        executable(self.node, FAKE_NODE)
+
+        async def scenario():
+            relay = starter.Relay("127.0.0.1", {})
+            job = asyncio.create_task(relay.run())
+            await asyncio.to_thread(until, self.starts)
+            await relay.move("localhost")
+            await asyncio.to_thread(until, lambda: len(self.starts()) == 2)
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+        with mock.patch.dict(os.environ, BEAMOS_NODE=str(self.node)):
+            asyncio.run(scenario())
+        for start, host in zip(self.starts(), ("127.0.0.1", "localhost")):
+            self.assertEqual(start["env"]["BEAMOS_BASE_URL"], f"http://{host}:{start['env']['BEAMOS_PORT']}")
+        self.assertFalse(any(alive(s["pid"]) for s in self.starts()))
+
+    def test_the_relay_gets_another_port_when_its_own_is_taken(self):
+        with socket.create_server(("127.0.0.1", 0)) as taken, mock.patch.object(starter, "RELAY_PORT", taken.getsockname()[1]):
+            self.assertNotEqual(starter.free_port("127.0.0.1"), starter.RELAY_PORT)
+
+    def test_stays_awake_only_during_a_cast(self):
+        executable(self.dir / "caffeinate", FAKE_NODE.replace("sys.stdin.read()", "import time; time.sleep(60)"))
+        casting = False
+
+        async def scenario():
+            nonlocal casting
+            job = asyncio.create_task(starter.stay_awake(lambda: casting, every=0.05))
+            await asyncio.sleep(0.3)
+            self.assertEqual(self.starts(), [])
+            casting = True
+            await asyncio.to_thread(until, self.starts)
+            os.kill(self.starts()[0]["pid"], signal.SIGKILL)  # it is started again when it dies
+            await asyncio.to_thread(until, lambda: len(self.starts()) == 2)
+            casting = False
+            await asyncio.to_thread(until, lambda: not alive(self.starts()[1]["pid"]))
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+        with mock.patch.object(starter, "CAFFEINATE", str(self.dir / "caffeinate")):
+            asyncio.run(scenario())
+        self.assertEqual(len(self.starts()), 2)
+
+    def test_node_stops_when_its_parent_goes_away(self):
+        script = "process.once('SIGTERM', () => { console.log('stopped'); process.exit(0); }); setInterval(() => {}, 1000);"
+        done = subprocess.run(["node", "-r", str(HERE / "parent.cjs"), "-e", script], input="", capture_output=True, text=True, timeout=20)
+        self.assertEqual((done.returncode, done.stdout), (0, "stopped\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()
