@@ -125,7 +125,7 @@ the bad field (never printing values) when anything is invalid.
 
 State directory (`BEAMOS_WEB_STATE_DIR`): it must be an existing directory and holds these files,
 `password-hash` (the scrypt hash and a newline), `tvs.json` (the TVs file format, credentials
-included) and `clients.json` (the allowed devices setting, see `state.py`), all mode 0600. `networks.json` (`{"networks": [...]}`, the networks the TV search covers) and `tv-ids.json` (`{"<tv id>": {"host", "id"}}`, the TVs' device ids, see `state.py`) are mode 0600 too; a missing or damaged one is read as empty and never stops startup. `github.json` (`{"access", "refresh", "expiresAt", "login"}`, the GitHub sign-in for private plugins, see `github_login.py`) is mode 0600 the same way, and a damaged one counts as signed out. A missing
+included) and `clients.json` (the allowed devices setting, see `state.py`), all mode 0600. `networks.json` (`{"networks": [...]}`, the networks the TV search covers) and `tv-ids.json` (`{"<tv id>": {"host", "id"}}`, the TVs' device ids, see `state.py`) are mode 0600 too; a missing or damaged one is read as empty and never stops startup. `github.json` (`{"access", "refresh", "expiresAt", "login"}`, the GitHub sign-in for private plugins, see `github_login.py`) is mode 0600 the same way, and a damaged one counts as signed out. `links.json` (`{"saved": [{"id", "name", "url"}], "recent": [{"id", "url"}]}`, the stream links, see `state.py`) is mode 0600 the same way, and a missing or damaged one is read as empty lists. A missing
 `clients.json` means restrict is off. Every save writes a private temp file in the same directory, fsyncs it,
 renames it over the old file, then fsyncs the directory, so a failed save leaves the old file as it was. At startup each
 file that is missing is seeded from `BEAMOS_WEB_PASSWORD_HASH` and from the TVs file. After that
@@ -180,8 +180,10 @@ def check_password_hash(value: str, where: str) -> str   # scrypt shape check; C
 
 ```python
 PASSWORD_FILE = "password-hash"; TVS_FILE = "tvs.json"; CLIENTS_FILE = "clients.json"; CAST_FILE = "cast.json"
-NETWORKS_FILE = "networks.json"; TV_IDS_FILE = "tv-ids.json"; GITHUB_FILE = "github.json"
+NETWORKS_FILE = "networks.json"; TV_IDS_FILE = "tv-ids.json"; GITHUB_FILE = "github.json"; LINKS_FILE = "links.json"
 
+def valid_url(value: Any) -> bool           # the address check of the cast routes and of saved links
+class LinkRefused(Exception): code: str     # invalid_name, invalid_url, link_exists, link_limit, link_not_found
 class StateUnavailable(Exception): ...      # saving with no state directory
 def write_private(path: Path, text: str) -> None   # mode 0600 temp file in the same directory, fsync, rename,
                                                    # then fsync of the directory; on any error the temp file is
@@ -215,7 +217,18 @@ class SavedState:
     def save_github(self, value: dict | None) -> None
         # github.json as json + newline, mode 0600, atomic; None deletes the file (missing is fine). Memory changes only after the write.
         # no state dir: StateUnavailable. A damaged file is read as None (see the state directory paragraph in Configuration)
+    links: dict    # property: {"saved": [...], "recent": [...]} from links.json; saved in the order added, recent newest first
+    def remember_link(self, url: str) -> None   # first in recent, keeping its id if it was there; at most 10. No-op without a state
+        # dir or when the address is saved. OSError: log.warning("recent link not saved") and swallowed
+    def save_link(self, name, url) -> None      # at most 100; also takes the address out of recent
+    def rename_link(self, link_id: str, name) -> None   # saved links only
+    def remove_link(self, link_id: str) -> None         # from either list
+    def clear_recent_links(self) -> None
+        # these four raise LinkRefused or OSError with nothing changed, and StateUnavailable without a state dir
 ```
+A link's `id` is 16 random hex characters: a link is named by its id in a route, never by its address, which may hold a token and would
+end up in a proxy's log. Runs of white space in a name become one space, and it is then 1 to 80 characters. An address is in
+the lists once at most, compared as text. A `links.json` with any entry that breaks these rules is damaged as a whole.
 tv-ids.json holds `{"<tv id>": {"host", "id"}}`, mode 0600, written with `write_private`. A damaged entry (host and id must be non-empty
 strings, id at most 80 characters) is dropped alone. `save_tvs` also drops every id whose TV is gone or whose host no longer matches,
 and rewrites the file only when something was dropped. Ids are never shown in any response or log line. `tvs.json` keeps its format.
@@ -1174,7 +1187,12 @@ authenticated routes; login has no session and checks Origin only).
 | `PUT /api/settings/networks` `{"networks": [...]}` | session+CSRF | `200` with the view. Replaces the user's whole list, each entry an IPv4 address or a /24 range; the networks of saved TVs count toward the 4. The body has only `networks`. `400 invalid_networks`; `503 state_unavailable`. The route only saves and returns the view; the page starts the search itself with `POST /api/discovery` |
 | `GET /api/settings/clients` | session | `200 {"restrict", "clients", "applied"}`, see Allowed devices list below |
 | `PUT /api/settings/clients` `{"restrict": bool, "clients": [...]}` | session+CSRF | `200` with the same shape; `400 invalid_clients`; `503 state_unavailable` |
-| `POST /api/cast` `{"tv", "url"}` or `{"tv", "choiceId"}` | session+CSRF | `202 {"cast": snapshot}`; `400 invalid_url` / `unknown_tv`; `409 cast_in_progress` |
+| `POST /api/cast` `{"tv", "url"}` or `{"tv", "choiceId"}` | session+CSRF | `202 {"cast": snapshot}`; `400 invalid_url` / `unknown_tv`; `409 cast_in_progress`. With `"remember": true`, which only the page's stream link form and its lists send, an accepted `url` is also put in the recent links |
+| `GET /api/links` | session | `200 {"saved": [{"id","name","url"}], "recent": [{"id","url"}]}`; both empty without a state directory |
+| `POST /api/links` `{"name", "url"}` | session+CSRF | `200` with both lists; `400 invalid_name` / `invalid_url`; `409 link_exists` / `link_limit`; `503 state_unavailable` |
+| `PUT /api/links/{id}` `{"name"}` | session+CSRF | `200` with both lists; renames a saved link; `400 invalid_name`; `404 link_not_found`; `503 state_unavailable` |
+| `DELETE /api/links/{id}` | session+CSRF | `200` with both lists; `404 link_not_found`; `503 state_unavailable` |
+| `DELETE /api/links/recent` | session+CSRF | `200` with both lists; removes every recent link; `503 state_unavailable` |
 | `POST /api/stop` `{"streamId": string or null}` | session+CSRF | see below |
 | `POST /api/cast/move` `{"tv"}` | session+CSRF | `202 {"cast": snapshot}`; the move runs in the background (see Move under `cast.py`). `400 unknown_tv`; `409 same_tv`; `409 not_playing`. The relay is checked first, so a cast whose stream has changed reads as not playing |
 | `GET /api/plugins` | session | `200 {"canInstall", "plugins": [{"name","title","description","source","repo","commit","installedAt","private","loaded","error"}], "github": {"available","signedIn","login","chooseReposUrl"}}`. `source` is `built-in` or `installed`; `repo`, `commit` and `installedAt` are null for built-in plugins. `canInstall` is false without `BEAMOS_PLUGIN_STORE`. The relay's list is read here; when it does not answer, the `error` text says so |
@@ -1237,7 +1255,7 @@ tv=<id>`, `tv paired tv=<id>`, `tv paired tv=<id> protocol=adb` for a Fire TV, `
 ### Settings routes
 
 Saving needs a state directory (see Configuration). `POST /api/password`, `POST /api/pairing`,
-`POST /api/tvs`, `DELETE /api/tvs/{id}`, `PUT /api/settings/clients`, `POST /api/discovery` and `PUT /api/settings/networks` run the session, Origin and CSRF
+`POST /api/tvs`, `DELETE /api/tvs/{id}`, `PUT /api/settings/clients`, `POST /api/discovery`, `PUT /api/settings/networks` and every change under `/api/links` run the session, Origin and CSRF
 checks first, then answer `503 state_unavailable` when `canSave` is false. The TV list is
 replaceable at runtime: after a save, `/api/session`, `/api/tvs`, `/api/cast`, `/api/cast/move`,
 `/api/v1/tvs` and `/api/v1/casts` see the new list at once, with no restart. A running cast keeps the
@@ -1254,7 +1272,12 @@ Error messages for the settings routes (exact copy; where one code has two messa
 | `weak_password` | password | Use 12 to 1024 characters. |
 | `bad_request` | password | Send the current and new passwords. |
 | `bad_request` | any JSON route | Send a JSON body. |
-| `state_unavailable` | password, pairing, pin, add TV, TV delete, allowed devices | Settings can't be saved on this server. |
+| `invalid_name` | links | Use a name of 1 to 80 characters. |
+| `invalid_url` | links | Enter a full http or https link. |
+| `link_exists` | links | That link is already saved. |
+| `link_limit` | links | You can save up to 100 links. Remove one first. |
+| `link_not_found` | links | That link is no longer in the list. |
+| `state_unavailable` | password, pairing, pin, add TV, TV delete, allowed devices, links | Settings can't be saved on this server. |
 | `invalid_tv` | pairing, pin, add TV | Check the TV name and address. |
 | `tv_limit` | pairing, add TV | You can save up to 8 TVs. Remove one first. |
 | `pairing_in_progress` | pairing | Another pairing is in progress. Finish or cancel it first. |
@@ -1340,6 +1363,10 @@ stream failed; cast while a cast is active (409); stop during wait (scoped stop)
 `streamId` (409, nothing stopped); browser gone (job finishes with no client polling); auth (no
 session 401, bad password, rate limit, CSRF and Origin rejection, logout); no secret or URL in
 logs or responses (`playlistUrl` never in `/api/status`).
+
+Stream links (`tests/test_links.py`, and `saved and recent links` in `tests/page.test.cjs`): order, repeats and limits, damaged file,
+failed write, no state directory, the checks on every route, a refused cast not remembered, no address in the log, markup shown as
+text, and nothing left on the page after sign-out.
 
 Settings: state directory (seeding, files win, invalid file named without its contents,
 atomic 0600 save, failed save changes nothing, unset means `canSave` false and 503); password change

@@ -149,18 +149,40 @@
       </div>
 
       <div id="watch-panels" class="watch-panels">
-        <form id="link-form" class="card link-form stack" novalidate>
-          <h2 class="section-title">Stream link</h2>
-          <div class="field">
-            <label class="field-label" for="url">Stream link</label>
-            <input id="url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" aria-describedby="url-help url-error">
-            <p id="url-help" class="help">A webpage or .m3u8 link.</p>
-            <p id="url-error" class="field-error" hidden></p>
+        <div id="link-panel" class="watch-panel link-panel">
+          <div class="card stack">
+            <form id="link-form" class="link-form stack" novalidate>
+              <h2 class="section-title">Stream link</h2>
+              <div class="field">
+                <label class="field-label" for="url">Stream link</label>
+                <input id="url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" aria-describedby="url-help url-error">
+                <p id="url-help" class="help">A webpage or .m3u8 link.<span id="url-kept" hidden> Links you cast or save here are kept on the server and shown on every signed-in device.</span></p>
+                <p id="url-error" class="field-error" hidden></p>
+              </div>
+              <div class="button-row link-buttons">
+                <button id="link-cast" class="btn btn-primary" type="submit"><span id="link-cast-label">Cast</span><span class="spinner" aria-hidden="true" hidden></span></button>
+                <button id="link-save" class="btn btn-secondary" type="button" hidden>Save link</button>
+              </div>
+              <p id="link-reason" class="help" hidden>Wait for the current cast to finish, or stop it.</p>
+              <p id="link-error" class="field-error" hidden></p>
+            </form>
+            <div id="link-naming" hidden></div>
+            <p id="links-result" class="visually-hidden" role="status" aria-live="polite"></p>
           </div>
-          <button id="link-cast" class="btn btn-primary" type="submit"><span id="link-cast-label">Cast</span><span class="spinner" aria-hidden="true" hidden></span></button>
-          <p id="link-reason" class="help" hidden>Wait for the current cast to finish, or stop it.</p>
-          <p id="link-error" class="field-error" hidden></p>
-        </form>
+          <p id="links-error" class="field-error" role="alert" hidden></p>
+          <section id="saved-links" class="card" aria-labelledby="saved-title" hidden>
+            <h2 id="saved-title" class="section-title" tabindex="-1">Saved</h2>
+            <ul id="saved-list" class="tv-list link-list" aria-labelledby="saved-title"></ul>
+          </section>
+          <section id="recent-links" class="card" aria-labelledby="recent-title" hidden>
+            <div class="link-list-head">
+              <h2 id="recent-title" class="section-title" tabindex="-1">Recent</h2>
+              <button id="recent-clear" class="btn btn-quiet btn-small" type="button"><span>Clear recent</span><span class="spinner" aria-hidden="true" hidden></span></button>
+            </div>
+            <ul id="recent-list" class="tv-list link-list" aria-labelledby="recent-title"></ul>
+            <p id="recent-error" class="field-error" hidden></p>
+          </section>
+        </div>
       </div>
     </main>
 

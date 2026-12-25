@@ -48,7 +48,7 @@ function serve(plugin, tvs = [{ id: 'a', name: 'Den', kind: 'appletv' }]) {
 
 // Opens the page at the given width and address and waits until it has signed in and shows Ready.
 // init runs in the page before its own scripts; saved is the last tab stored by an earlier visit.
-async function open({ plugin = null, tvs, width = 1280, hash = '', init, saved } = {}) {
+async function open({ plugin = null, tvs, width = 1280, hash = '', init, saved, before } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 900 } });
   const page = await context.newPage();
   if (init) await page.addInitScript(init);
@@ -56,6 +56,7 @@ async function open({ plugin = null, tvs, width = 1280, hash = '', init, saved }
     await page.addInitScript(id => { if (!localStorage.length) localStorage.setItem('beamos.watchTab', id); }, saved);
   }
   await page.route('http://beamos.test/**', serve(plugin, tvs));
+  if (before) await before(page); // a later route wins
   await page.goto('http://beamos.test/' + hash);
   await page.waitForFunction(() => document.getElementById('status-title')?.textContent === 'Ready');
   return { page, context };
@@ -570,6 +571,327 @@ describe('brand', () => {
         assert.equal(await page.locator('.app-header').isVisible(), true, `${width} header`);
         const scroll = await page.evaluate(() => document.documentElement.scrollWidth);
         assert.ok(scroll <= width, `${width}: scrollWidth ${scroll}`);
+      });
+    }
+  });
+});
+
+describe('saved and recent links', () => {
+  const PATH = 'http://beamos.test/api/links';
+  const REASON = { cast_in_progress: 'A cast is already in progress.' };
+
+  // A server that keeps the lists, as app.py does. `server` can be changed by a test while the page is open.
+  async function withLinks({ saved = [], recent = [], canSave = true, ...opts }, fn) {
+    const server = { saved, recent, canSave, phase: 'idle', signedIn: true, requests: [], casts: [], refuseCast: null, fail: null };
+    let next = 100;
+    const { page, context } = await open({ ...opts, before: async page => {
+      const reply = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      const refuse = (route, status, code, message) => reply(route, status, { error: { code, message } });
+      const lists = () => ({ saved: server.saved, recent: server.recent });
+      const cast = () => ({ phase: server.phase, tv: null, streamId: null, error: null, waitedSeconds: 0 });
+      const remember = url => {
+        if (server.saved.some(l => l.url === url)) return;
+        const known = server.recent.find(l => l.url === url) || { id: String(next++), url };
+        server.recent = [known, ...server.recent.filter(l => l.url !== url)];
+      };
+      await page.route('http://beamos.test/api/session', route => reply(route, 200, server.signedIn
+        ? { authenticated: true, csrfToken: 'x', tvs: [{ id: 'a', name: 'Den', kind: 'appletv' }], canSave: server.canSave } : { authenticated: false }));
+      await page.route('http://beamos.test/api/status', route => server.signedIn
+        ? reply(route, 200, { cast: cast(), relay: { reachable: true, state: 'idle', streamId: null, error: null } }) : refuse(route, 401, 'unauthorized', 'Sign in again.'));
+      await page.route('http://beamos.test/api/cast', route => {
+        const body = route.request().postDataJSON();
+        server.casts.push(body);
+        if (server.refuseCast) return refuse(route, 409, server.refuseCast, REASON[server.refuseCast]);
+        if (body.remember === true) remember(body.url);
+        server.phase = 'checking_tv';
+        return reply(route, 202, { cast: cast() });
+      });
+      await page.route(/\/api\/links/, async route => {
+        const req = route.request();
+        const id = decodeURIComponent(new URL(req.url()).pathname.split('/')[3] || '');
+        server.requests.push(`${req.method()} ${id}`.trim());
+        if (server.fail) return refuse(route, ...server.fail);
+        if (req.method() !== 'GET') assert.equal(req.headers()['x-csrf-token'], 'x');
+        if (req.method() === 'POST') {
+          const { name, url } = req.postDataJSON();
+          if (server.saved.some(l => l.url === url)) return refuse(route, 409, 'link_exists', 'That link is already saved.');
+          server.saved = [...server.saved, { id: String(next++), name, url }];
+          server.recent = server.recent.filter(l => l.url !== url);
+        } else if (req.method() === 'PUT') {
+          server.saved = server.saved.map(l => l.id === id ? { ...l, name: req.postDataJSON().name } : l);
+        } else if (id === 'recent') {
+          server.recent = [];
+        } else if (req.method() === 'DELETE') {
+          if (![...server.saved, ...server.recent].some(l => l.id === id)) return refuse(route, 404, 'link_not_found', 'That link is no longer in the list.');
+          server.saved = server.saved.filter(l => l.id !== id);
+          server.recent = server.recent.filter(l => l.id !== id);
+        }
+        return reply(route, 200, lists());
+      });
+    } });
+    try {
+      await fn(page, server);
+    } finally {
+      await context.close();
+    }
+  }
+
+  const button = (page, name) => page.getByRole('button', { name, exact: true });
+  const names = (page, list) => page.locator(`#${list}-list .tv-name`).allTextContents();
+  const show = (page, list, want) => page.waitForFunction(([id, w]) => JSON.stringify([...document.querySelectorAll(`#${id}-list .tv-name`)].map(n => n.textContent)) === w,
+    [list, JSON.stringify(want)]);
+  const A = { id: '1', url: 'https://a.example.com/live.m3u8?token=abc' };
+  const B = { id: '2', url: 'https://b.example.com/' };
+  const FILM = { id: '3', name: 'Film night', url: 'https://c.example.com/film' };
+
+  test('empty lists do not show, and the help says links are kept on the server', () => withLinks({}, async page => {
+    await page.waitForLoadState('networkidle');
+    assert.equal(await page.locator('#saved-links').isVisible(), false);
+    assert.equal(await page.locator('#recent-links').isVisible(), false);
+    assert.match(await page.locator('#url-help').innerText(), /kept on the server/);
+    assert.equal(await button(page, 'Save link').isVisible(), true);
+  }));
+
+  test('no state directory: no lists, no Save, no request, and the form still casts', () => withLinks({ canSave: false, recent: [A] }, async (page, server) => {
+    assert.equal(await page.locator('#link-save').isVisible(), false);
+    assert.equal(await page.locator('#url-help').innerText(), 'A webpage or .m3u8 link.');
+    await page.fill('#url', B.url);
+    await button(page, 'Cast to Den').click();
+    await page.waitForFunction(() => document.getElementById('status-title').textContent.startsWith('Checking'));
+    assert.equal(await page.locator('#recent-links').isVisible(), false);
+    assert.equal(server.casts.length, 1);
+    assert.deepEqual(server.requests, []);
+  }));
+
+  test('a link cast from the form becomes the first recent one; a refused cast adds nothing', () => withLinks({ recent: [A] }, async (page, server) => {
+    await show(page, 'recent', ['a.example.com']);
+    server.refuseCast = 'cast_in_progress';
+    await page.fill('#url', B.url);
+    await button(page, 'Cast to Den').click();
+    await page.waitForFunction(() => document.getElementById('link-error').textContent === 'A cast is already in progress.');
+    assert.deepEqual(await names(page, 'recent'), ['a.example.com']);
+    server.refuseCast = null;
+    await button(page, 'Cast to Den').click();
+    await show(page, 'recent', ['b.example.com', 'a.example.com']);
+    assert.deepEqual(server.casts.at(-1), { tv: 'a', url: B.url, remember: true });
+  }));
+
+  test('a plugin cast is not marked to be remembered', () => withLinks({ hash: '#/watch/link', plugin: { script: sourceScript('demo') } }, async (page, server) => {
+    await page.evaluate(url => window.BW.startCast({ url }, { button: document.createElement('button'), error: document.createElement('p') }), B.url);
+    assert.deepEqual(server.casts, [{ tv: 'a', url: B.url }]);
+    assert.deepEqual(server.recent, []);
+  }));
+
+  test('Cast in a row acts as the form does: busy, then blocked, or an error in the row', () => withLinks({ saved: [FILM], recent: [A] }, async (page, server) => {
+    const cast = button(page, 'Cast Film night');
+    server.refuseCast = 'cast_in_progress';
+    await cast.press('Enter');
+    await page.getByText('A cast is already in progress.').waitFor();
+    assert.equal(await page.locator('#saved-list .tv-error').innerText(), 'A cast is already in progress.');
+    assert.equal(await cast.isEnabled(), true);
+    await page.waitForFunction(() => document.activeElement.getAttribute('aria-label') === 'Cast Film night');
+    server.refuseCast = null;
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('http://beamos.test/api/cast', async route => { await held; await route.fallback(); });
+    await cast.click();
+    assert.equal(await cast.getAttribute('aria-busy'), 'true');
+    assert.equal(await page.locator('#link-cast').isDisabled(), true);
+    assert.equal(await page.locator('#recent-list [data-action="cast"]').isDisabled(), true);
+    release();
+    await page.waitForFunction(() => document.getElementById('status-title').textContent.startsWith('Checking'));
+    await page.waitForFunction(() => document.activeElement.id === 'status-title');
+    assert.equal(await cast.getAttribute('aria-busy'), 'false');
+    assert.equal(await cast.isDisabled(), true);
+    assert.equal(await page.locator('#saved-list .tv-error').isVisible(), false);
+    assert.deepEqual(server.casts.at(-1), { tv: 'a', url: FILM.url, remember: true });
+    server.phase = 'idle';
+    await page.waitForFunction(() => !document.querySelector('#saved-list [data-action="cast"]').disabled);
+  }));
+
+  test('saving a recent link with the keyboard moves it to Saved under its name', () => withLinks({ recent: [A, B] }, async page => {
+    const save = button(page, 'Save a.example.com/live.m3u8?token=abc');
+    await save.focus();
+    await page.keyboard.press('Enter');
+    const input = page.getByRole('textbox', { name: 'Name for a.example.com/live.m3u8?token=abc' });
+    assert.equal(await input.evaluate(n => n === document.activeElement), true);
+    await page.keyboard.press('Escape');
+    assert.equal(await save.evaluate(n => n === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await page.getByText('Enter a name.').waitFor();
+    await page.keyboard.type('Match');
+    await page.keyboard.press('Enter');
+    await show(page, 'saved', ['Match']);
+    assert.deepEqual(await names(page, 'recent'), ['b.example.com']);
+    await page.waitForFunction(() => document.activeElement.getAttribute('aria-label') === 'Rename Match');
+    assert.equal(await page.locator('#links-result').textContent(), 'Saved Match.');
+  }));
+
+  test('the address in the field can be saved without casting it, once', () => withLinks({}, async (page, server) => {
+    await button(page, 'Save link').click();
+    assert.equal(await page.locator('#url-error').innerText(), 'Enter a full http or https link.');
+    await page.fill('#url', B.url);
+    for (const list of [['One'], ['One']]) {
+      await button(page, 'Save link').click();
+      await page.getByRole('textbox', { name: 'Name for the new link' }).fill('One');
+      await button(page, 'Save name for the new link').click();
+      await show(page, 'saved', list);
+    }
+    await page.getByText('That link is already saved.').waitFor();
+    await button(page, 'Cancel naming the new link').click();
+    assert.equal(await button(page, 'Save link').isVisible(), true);
+    assert.equal(server.casts.length, 0);
+    assert.equal(await page.inputValue('#url'), B.url);
+  }));
+
+  test('rename, and remove after a question', () => withLinks({ saved: [FILM, { ...FILM, id: '4', name: 'Aquarium', url: B.url }] }, async page => {
+    await show(page, 'saved', ['Aquarium', 'Film night']);
+    await button(page, 'Rename Film night').click();
+    const input = page.getByRole('textbox', { name: 'Name for Film night' });
+    assert.equal(await input.inputValue(), 'Film night');
+    assert.equal(await input.getAttribute('maxlength'), '80');
+    await input.fill('A film');
+    await input.press('Enter');
+    await show(page, 'saved', ['A film', 'Aquarium']);
+    await button(page, 'Remove A film').click();
+    await page.getByText('Remove A film? You will need the link to save it again.').waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await button(page, 'Remove A film').evaluate(n => n === document.activeElement), true);
+    await button(page, 'Remove A film').click();
+    await button(page, 'Remove A film').click();
+    await show(page, 'saved', ['Aquarium']);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'saved-title');
+  }));
+
+  test('remove one recent link, then clear them all', () => withLinks({ recent: [A, B, { id: '5', url: 'https://d.example.com/x' }] }, async page => {
+    await button(page, 'Remove b.example.com').click();
+    await show(page, 'recent', ['a.example.com', 'd.example.com']);
+    await button(page, 'Clear recent').click();
+    await page.locator('#recent-links').waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'link-save');
+  }));
+
+  test('clearing the last list while the new link is being named moves the focus to its name', () => withLinks({ recent: [A] }, async page => {
+    await page.fill('#url', B.url);
+    await button(page, 'Save link').click();
+    await button(page, 'Clear recent').click();
+    await page.locator('#recent-links').waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'link-name-new');
+  }));
+
+  test('a cast accepted during a change still shows up under Recent', () => withLinks({ recent: [A] }, async (page, server) => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route(/\/api\/links\/1$/, async route => {
+      await held;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ saved: [], recent: [] }) });
+      server.recent = server.recent.filter(l => l.id !== '1');
+    });
+    await page.locator('#recent-list [data-action="remove"]').click();
+    await page.fill('#url', B.url);
+    await button(page, 'Cast to Den').click();
+    await page.waitForFunction(() => document.getElementById('status-title').textContent.startsWith('Checking'));
+    release();
+    await show(page, 'recent', ['b.example.com']);
+  }));
+
+  for (const [name, method, act] of [
+    ['read', 'GET', page => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))],
+    ['change', 'DELETE', page => page.locator('#recent-list [data-action="remove"]').click()],
+  ]) {
+    for (const status of [200, 503]) {
+      test(`an answer (${status}) to a ${name} that arrives after sign-out shows nothing`, () => withLinks({ saved: [FILM], recent: [A] }, async (page, server) => {
+        await show(page, 'recent', ['a.example.com']);
+        let release, asked;
+        const held = new Promise(resolve => { release = resolve; });
+        const sent = new Promise(resolve => { asked = resolve; });
+        await page.route(/\/api\/links/, async route => {
+          assert.equal(route.request().method(), method);
+          asked();
+          await held;
+          await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(status === 200
+            ? { saved: [FILM], recent: [A] } : { error: { code: 'state_unavailable', message: 'Late message' } }) });
+        });
+        await act(page);
+        await sent;
+        server.signedIn = false;
+        await page.locator('#login-view').waitFor();
+        const answered = page.waitForResponse(/\/api\/links/);
+        release();
+        await (await answered).finished();
+        await sleep(100);
+        assert.equal(await page.locator('#link-panel li').count(), 0);
+        assert.equal(await page.locator('#links-error').textContent(), '');
+        assert.equal(await page.locator('#recent-error').textContent(), '');
+        assert.equal(await page.locator('#links-result').textContent(), '');
+      }));
+    }
+  }
+
+  test('a failed change keeps the list and says why; a failed read says so', () => withLinks({ saved: [FILM], recent: [A] }, async (page, server) => {
+    await show(page, 'saved', ['Film night']);
+    server.fail = [503, 'state_unavailable', "Settings can't be saved on this server."];
+    await button(page, 'Clear recent').click();
+    await page.waitForFunction(() => document.getElementById('recent-error').textContent === "Settings can't be saved on this server.");
+    await button(page, 'Rename Film night').click();
+    await page.getByRole('textbox', { name: 'Name for Film night' }).fill('Other');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('.link-name .field-error').textContent !== '');
+    assert.equal(await page.getByRole('textbox', { name: 'Name for Film night' }).inputValue(), 'Other');
+    assert.deepEqual([await names(page, 'saved'), await names(page, 'recent')], [['Film night'], ['a.example.com']]);
+    await page.reload();
+    await page.getByText("Couldn't load your links. Reload the page to try again.").waitFor();
+  }));
+
+  test('a link removed on another device goes from the list, and the page says so', () => withLinks({ recent: [A, B] }, async (page, server) => {
+    await show(page, 'recent', ['a.example.com', 'b.example.com']);
+    server.recent = [B];
+    await button(page, 'Remove a.example.com/live.m3u8?token=abc').click();
+    await page.getByText('That link is no longer in the list.').waitFor();
+    assert.deepEqual(await names(page, 'recent'), ['b.example.com']);
+  }));
+
+  test('coming back to the page reads the lists again and keeps an open form and its text', () => withLinks({ saved: [FILM], recent: [A] }, async (page, server) => {
+    await button(page, 'Rename Film night').click();
+    await page.keyboard.type('Half ty');
+    server.recent = [B, A];
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await show(page, 'recent', ['b.example.com', 'a.example.com']);
+    assert.equal(await page.evaluate(() => document.activeElement.value), 'Half ty');
+  }));
+
+  test('markup in a name or an address is shown as text', () => withLinks({
+    saved: [{ ...FILM, name: '<img src=x onerror=alert(1)>' }], recent: [{ id: '1', url: 'https://a.example.com/#<b>x</b>' }],
+  }, async page => {
+    await show(page, 'saved', ['<img src=x onerror=alert(1)>']);
+    await page.locator('#saved-list [data-action="remove"]').click();
+    assert.equal(await page.locator('#link-panel img, #link-panel b').count(), 0);
+  }));
+
+  test('signing out clears the lists, open forms and messages', () => withLinks({ saved: [FILM], recent: [A] }, async (page, server) => {
+    await page.fill('#url', B.url);
+    await button(page, 'Save link').click();
+    await page.getByRole('textbox', { name: 'Name for the new link' }).fill('Private name');
+    await button(page, 'Rename Film night').click();
+    server.signedIn = false;
+    await page.locator('#login-view').waitFor();
+    const html = await page.locator('#link-panel').innerHTML();
+    for (const secret of ['Film night', 'c.example.com', 'a.example.com', 'token=abc', 'Private name']) assert.equal(html.includes(secret), false, secret);
+    assert.equal(await page.locator('#link-panel li, #link-panel .link-name').count(), 0);
+    assert.equal(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), '[{},{}]');
+  }));
+
+  test('320 and 390: long names and addresses never scroll the page sideways, and controls stay 44 px tall', async () => {
+    const long = 'W'.repeat(80);
+    for (const width of [320, 390]) {
+      await withLinks({ width, saved: [{ ...FILM, name: long }], recent: [{ id: '1', url: `https://${'a'.repeat(60)}.example.com/${'b'.repeat(500)}` }] }, async page => {
+        await show(page, 'saved', [long]);
+        await page.locator('#recent-list [data-action="name"]').click();
+        const sizes = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth,
+          Math.min(...[...document.querySelectorAll('#link-panel button')].filter(b => b.offsetParent).map(b => b.getBoundingClientRect().height))]);
+        assert.ok(sizes[0] <= sizes[1], `${sizes}`);
+        assert.ok(sizes[2] >= 44, `${sizes}`);
       });
     }
   });

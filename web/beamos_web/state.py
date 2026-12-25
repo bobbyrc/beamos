@@ -6,9 +6,13 @@ import contextlib
 import json
 import logging
 import os
+import re
+import secrets
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from beamos_web.config import (
     ConfigError,
@@ -28,6 +32,10 @@ CAST_FILE = "cast.json"
 NETWORKS_FILE = "networks.json"
 GITHUB_FILE = "github.json"
 TV_IDS_FILE = "tv-ids.json"
+LINKS_FILE = "links.json"
+MAX_SAVED_LINKS = 100
+MAX_RECENT_LINKS = 10
+MAX_LINK_NAME = 80
 log = logging.getLogger("beamos_web")
 
 
@@ -87,6 +95,57 @@ def _parse_device_ids(text: str) -> dict[str, tuple[str, str]]:
     return ids
 
 
+def valid_url(value: Any) -> bool:
+    if not isinstance(value, str) or len(value) > 2048:
+        return False
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError:
+        return False
+    return (
+        parts.scheme in ("http", "https")
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+    )
+
+
+def _link_name(value: Any) -> str:
+    name = " ".join(value.split()) if isinstance(value, str) else ""
+    if not 1 <= len(name) <= MAX_LINK_NAME:
+        raise LinkRefused("invalid_name")
+    return name
+
+
+def _parse_links_file(text: str) -> dict[str, list[dict[str, str]]]:
+    data = json.loads(text)
+    if not isinstance(data, dict) or set(data) != {"saved", "recent"}:
+        raise ConfigError("must be an object with saved and recent")
+    entries = []
+    for key, fields in (("saved", {"id", "name", "url"}), ("recent", {"id", "url"})):
+        if not isinstance(data[key], list):
+            raise ConfigError(f"{key} must be a list")
+        for entry in data[key]:
+            if (not isinstance(entry, dict) or set(entry) != fields or not valid_url(entry["url"])
+                    or not isinstance(entry["id"], str) or not re.fullmatch("[0-9a-f]{16}", entry["id"])
+                    or ("name" in fields and (not isinstance(entry["name"], str)
+                                              or not 1 <= len(entry["name"]) <= MAX_LINK_NAME))):
+                raise ConfigError("has a bad entry")
+            entries.append(entry)
+    if (len(data["saved"]) > MAX_SAVED_LINKS or len(data["recent"]) > MAX_RECENT_LINKS
+            or len({e["id"] for e in entries}) < len(entries) or len({e["url"] for e in entries}) < len(entries)):
+        raise ConfigError("has too many or repeated entries")
+    return data
+
+
+class LinkRefused(Exception):
+    """A change to the stream links that the rules do not allow."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
 class StateUnavailable(Exception):
     """No state directory is configured, so nothing can be saved."""
 
@@ -101,6 +160,7 @@ class SavedState:
         self._networks: tuple[str, ...] = ()
         self._device_ids: dict[str, tuple[str, str]] = {}
         self._github: dict | None = None
+        self._links: dict[str, list[dict[str, str]]] = {"saved": [], "recent": []}
         if self._dir is None:
             return
         if not self._dir.is_dir():
@@ -131,6 +191,7 @@ class SavedState:
         self._networks = self._load_optional(NETWORKS_FILE, _parse_networks_file, ())
         self._device_ids = self._load_optional(TV_IDS_FILE, _parse_device_ids, {})
         self._github = self._load_optional(GITHUB_FILE, _parse_github_file, None)
+        self._links = self._load_optional(LINKS_FILE, _parse_links_file, self._links)
 
         # A bad or unreadable cast file only loses the resume; it never stops startup.
         cast_path = self._dir / CAST_FILE
@@ -293,3 +354,54 @@ class SavedState:
             log.warning("cast state not saved")
             return
         self._cast = cast
+
+    @property
+    def links(self) -> dict[str, list[dict[str, str]]]:
+        """The stream links, {"saved": [{id, name, url}], "recent": [{id, url}]}. An address can hold a secret."""
+        return self._links
+
+    def _store_links(self, saved: list[dict[str, str]], recent: list[dict[str, str]]) -> None:
+        links = {"saved": saved, "recent": recent}
+        write_private(self._require_dir() / LINKS_FILE, json.dumps(links) + "\n")
+        self._links = links
+
+    def remember_link(self, url: str) -> None:
+        """Puts a cast link first in the recent ones, unless it is saved. Failures are logged, not raised."""
+        saved, recent = self._links["saved"], self._links["recent"]
+        if self._dir is None or any(link["url"] == url for link in saved):
+            return
+        known = [link for link in recent if link["url"] == url] or [{"id": secrets.token_hex(8), "url": url}]
+        others = [link for link in recent if link["url"] != url]
+        try:
+            self._store_links(saved, [*known, *others][:MAX_RECENT_LINKS])
+        except OSError:
+            log.warning("recent link not saved")
+
+    def save_link(self, name: Any, url: Any) -> None:
+        name = _link_name(name)
+        if not valid_url(url):
+            raise LinkRefused("invalid_url")
+        saved = self._links["saved"]
+        if any(link["url"] == url for link in saved):
+            raise LinkRefused("link_exists")
+        if len(saved) >= MAX_SAVED_LINKS:
+            raise LinkRefused("link_limit")
+        self._store_links([*saved, {"id": secrets.token_hex(8), "name": name, "url": url}],
+                          [link for link in self._links["recent"] if link["url"] != url])
+
+    def rename_link(self, link_id: str, name: Any) -> None:
+        name = _link_name(name)
+        saved = self._links["saved"]
+        if not any(link["id"] == link_id for link in saved):
+            raise LinkRefused("link_not_found")
+        self._store_links([{**link, "name": name} if link["id"] == link_id else link for link in saved],
+                          self._links["recent"])
+
+    def remove_link(self, link_id: str) -> None:
+        saved, recent = ([link for link in self._links[key] if link["id"] != link_id] for key in ("saved", "recent"))
+        if len(saved) + len(recent) == len(self._links["saved"]) + len(self._links["recent"]):
+            raise LinkRefused("link_not_found")
+        self._store_links(saved, recent)
+
+    def clear_recent_links(self) -> None:
+        self._store_links(self._links["saved"], [])

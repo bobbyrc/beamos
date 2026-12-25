@@ -65,6 +65,7 @@
     pickerHelp: byId("picker-help"),
     pickerList: byId("picker-list"),
     pickerCancel: byId("picker-cancel"),
+    linkPanel: byId("link-panel"),
     linkForm: byId("link-form"),
     url: byId("url"),
     urlError: byId("url-error"),
@@ -72,6 +73,17 @@
     linkCastLabel: byId("link-cast-label"),
     linkReason: byId("link-reason"),
     linkError: byId("link-error"),
+    urlKept: byId("url-kept"),
+    linkSave: byId("link-save"),
+    linkNaming: byId("link-naming"),
+    linksResult: byId("links-result"),
+    linksError: byId("links-error"),
+    savedLinks: byId("saved-links"),
+    savedList: byId("saved-list"),
+    recentLinks: byId("recent-links"),
+    recentClear: byId("recent-clear"),
+    recentList: byId("recent-list"),
+    recentError: byId("recent-error"),
     watchSources: byId("watch-sources"),
     watchTabs: byId("watch-tabs"),
     tabLink: byId("tab-link"),
@@ -250,7 +262,7 @@
   // ---- sources ----
 
   // The tabs of Watch: "Stream link", then one per plugin source in registration order (PLUGINS.md).
-  var tabs = [{ id: "link", hash: "#/watch/link", link: el.tabLink, panel: el.linkForm, readyHint: "" }];
+  var tabs = [{ id: "link", hash: "#/watch/link", link: el.tabLink, panel: el.linkPanel, readyHint: "" }];
   var shownTab = null;
 
   function findTab(id) {
@@ -344,6 +356,7 @@
     el.url.value = "";
     BW.setError(el.urlError, el.url, "");
     BW.setError(el.linkError, null, "");
+    resetLinks();
     // The next sign-in starts on Watch; a tab's address is kept, so a bookmarked tab opens after it.
     if (location.hash.indexOf("#/watch/") !== 0) {
       history.replaceState(null, "", "#/");
@@ -364,6 +377,8 @@
     lastData = null;
     lastOk = Date.now();
     setFailing(false);
+    el.urlKept.hidden = !BW.canSave;
+    el.linkSave.hidden = !BW.canSave;
     el.loginView.hidden = true;
     el.appView.hidden = false;
   }
@@ -400,6 +415,9 @@
       }
       showTab(tab);
       detail.tab = tab.id;
+      if (tab === tabs[0]) {
+        loadLinks();
+      }
       // A tab chosen from far down a long one starts at its top, not at the old scroll position.
       if (fromHash && !entered && tab.panel.getBoundingClientRect().top < 0) {
         tab.panel.scrollIntoView();
@@ -817,6 +835,9 @@
     setBusy(el.linkCast, castInFlight);
     el.linkCast.disabled = castInFlight || BW.castActive();
     el.linkReason.hidden = !BW.castActive();
+    Array.prototype.forEach.call(el.linkPanel.querySelectorAll('[data-action="cast"]'), function (button) {
+      button.disabled = el.linkCast.disabled;
+    });
   }
 
   async function moveTo(tv) {
@@ -1057,7 +1078,335 @@
       el.url.focus();
       return;
     }
-    BW.startCast({ url: url }, { button: el.linkCast, error: el.linkError });
+    castLink(url, el.linkCast, el.linkError);
+  }
+
+  // ---- saved and recent links ----
+
+  // The server keeps both lists; the page holds them only while signed in, because an address can carry a token.
+  var links = { saved: [], recent: [] };
+  // id -> {key, node}: a row is kept while its link is unchanged, so an open form, an error or a spinner stays.
+  var linkRows = {};
+  var linksSeq = 0; // a list read before a later change or read is ignored
+  var linksBusy = false;
+  var linksAgain = false; // a read was asked for during a change
+
+  async function castLink(url, button, error) {
+    var focused = document.activeElement === button;
+    // remember: only this form and its lists send it, so a cast from a plugin is not kept.
+    var started = await BW.startCast({ url: url, remember: true }, { button: button, error: error });
+    // The button was disabled meanwhile, which drops its focus.
+    if (focused && (document.activeElement === document.body || document.activeElement === button)) {
+      (button.disabled ? el.statusTitle : button).focus({ preventScroll: true });
+    }
+    if (started) {
+      loadLinks();
+    }
+  }
+
+  function shorten(text) {
+    return text.length > 48 ? text.slice(0, 32) + "\u2026" + text.slice(-15) : text;
+  }
+
+  function addressParts(url) {
+    try {
+      var parsed = new URL(url);
+      var rest = parsed.pathname + parsed.search + parsed.hash;
+      return { host: shorten(parsed.host), rest: rest === "/" ? "" : shorten(rest) };
+    } catch (err) {
+      return { host: shorten(url), rest: "" };
+    }
+  }
+
+  function make(tag, className, text) {
+    var node = document.createElement(tag);
+    node.className = className;
+    if (text) {
+      node.textContent = text;
+    }
+    return node;
+  }
+
+  function linkButton(text, className, action, label, handler) {
+    var button = make("button", "btn btn-small " + className);
+    button.type = "button";
+    button.setAttribute("data-action", action);
+    button.setAttribute("aria-label", label);
+    button.appendChild(make("span", "", text));
+    var spinner = make("span", "spinner");
+    spinner.setAttribute("aria-hidden", "true");
+    spinner.hidden = true;
+    button.appendChild(spinner);
+    button.addEventListener("click", handler);
+    return button;
+  }
+
+  function closeOnEscape(node, close) {
+    node.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      }
+    });
+  }
+
+  // Asks for a name in the page. While it is open it replaces `instead`; closing gives focus back to `opener`.
+  function askName(parent, instead, opener, id, about, value, save) {
+    var form = make("form", "stack link-name");
+    form.noValidate = true;
+    var field = make("div", "field");
+    var label = make("label", "field-label", "Name");
+    label.htmlFor = "link-name-" + id;
+    var input = document.createElement("input");
+    input.type = "text";
+    input.id = "link-name-" + id;
+    input.autocomplete = "off";
+    input.maxLength = 80;
+    input.value = value;
+    input.setAttribute("aria-label", "Name for " + about);
+    var error = make("p", "field-error");
+    error.id = "link-name-error-" + id;
+    error.hidden = true;
+    input.setAttribute("aria-describedby", error.id);
+    field.appendChild(label);
+    field.appendChild(input);
+    field.appendChild(error);
+    form.appendChild(field);
+    var buttons = make("div", "button-row");
+    var submit = linkButton("Save", "btn-secondary", "save-name", "Save name for " + about, function () {});
+    submit.type = "submit";
+    buttons.appendChild(submit);
+    buttons.appendChild(linkButton("Cancel", "btn-quiet", "cancel-name", "Cancel naming " + about, cancel));
+    form.appendChild(buttons);
+
+    function close() {
+      form.remove();
+      parent.hidden = parent === el.linkNaming;
+      instead.hidden = false;
+    }
+    function cancel() {
+      close();
+      opener.focus();
+    }
+    closeOnEscape(form, cancel);
+    form.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var name = input.value.trim();
+      BW.setError(error, input, name ? "" : "Enter a name.");
+      if (!name) {
+        input.focus();
+        return;
+      }
+      if (await save(name, submit, error)) {
+        close();
+      }
+    });
+    instead.hidden = true;
+    parent.hidden = false;
+    parent.appendChild(form);
+    input.focus();
+    input.select();
+  }
+
+  function linkRow(link) {
+    var parts = addressParts(link.url);
+    var saved = typeof link.name === "string";
+    var title = saved ? link.name : parts.host + parts.rest;
+    var path = "/api/links/" + encodeURIComponent(link.id);
+    var li = make("li", "tv-item");
+    var main = make("div", "tv-main");
+    main.appendChild(make("span", "tv-name", saved ? link.name : parts.host));
+    if (!saved && parts.rest) {
+      main.appendChild(make("span", "tv-host", parts.rest));
+    }
+    var actions = make("div", "tv-actions");
+    var error = make("p", "field-error tv-error");
+    error.hidden = true;
+
+    function remove(button) {
+      return changeLinks("DELETE", path, undefined, button, error, "Removed " + title + ".");
+    }
+    function askRemove() {
+      var box = make("div", "tv-confirm");
+      box.appendChild(make("p", "", "Remove " + title + "? You will need the link to save it again."));
+      var buttons = make("div", "button-row");
+      var keep = linkButton("Keep", "btn-quiet", "keep", "Keep " + title, close);
+      function close() {
+        box.remove();
+        actions.hidden = false;
+        removeButton.focus();
+      }
+      buttons.appendChild(linkButton("Remove", "btn-danger", "confirm-remove", "Remove " + title, async function (e) {
+        if (await remove(e.currentTarget) === false && box.isConnected) {
+          close();
+        }
+      }));
+      buttons.appendChild(keep);
+      box.appendChild(buttons);
+      closeOnEscape(box, close);
+      actions.hidden = true;
+      li.insertBefore(box, error);
+      keep.focus();
+    }
+
+    var cast = linkButton("Cast", "btn-secondary", "cast", "Cast " + title, function () {
+      castLink(link.url, cast, error);
+    });
+    var nameButton = linkButton(saved ? "Rename" : "Save", "btn-secondary", "name", (saved ? "Rename " : "Save ") + title, function () {
+      BW.setError(error, null, "");
+      askName(li, actions, nameButton, link.id, title, saved ? link.name : "", function (name, button, nameError) {
+        return saved
+          ? nameLink("PUT", path, { name: name }, link.url, button, nameError)
+          : nameLink("POST", "/api/links", { name: name, url: link.url }, link.url, button, nameError);
+      });
+    });
+    var removeButton = linkButton("Remove", "btn-secondary btn-danger-text", "remove", "Remove " + title, function () {
+      BW.setError(error, null, "");
+      if (saved) {
+        askRemove();
+      } else {
+        remove(removeButton);
+      }
+    });
+    [cast, nameButton, removeButton].forEach(function (button) { actions.appendChild(button); });
+    [main, actions, error].forEach(function (node) { li.appendChild(node); });
+    return li;
+  }
+
+  function setLinks(data) {
+    links = data;
+    var active = document.activeElement;
+    var section = active ? active.closest("#saved-links, #recent-links") : null;
+    var kept = {};
+    [[el.savedLinks, el.savedList, BW.byName(links.saved)], [el.recentLinks, el.recentList, links.recent]].forEach(function (part) {
+      var nodes = part[2].map(function (link) {
+        var key = JSON.stringify(link);
+        var row = linkRows[link.id];
+        kept[link.id] = row && row.key === key ? row : { key: key, node: linkRow(link) };
+        return kept[link.id].node;
+      });
+      part[1].replaceChildren.apply(part[1], nodes);
+      part[0].hidden = nodes.length === 0;
+    });
+    linkRows = kept;
+    updateControls();
+    if (!section) {
+      return;
+    }
+    // Moving a row drops its focus; a row that is gone leaves it on the list's heading, or on the form.
+    var gone = !active.isConnected || active.closest("[hidden]") !== null;
+    if (!gone) {
+      active.focus({ preventScroll: true });
+    }
+    if (gone || document.activeElement !== active) {
+      var form = el.linkSave.hidden ? el.linkNaming.querySelector("input") : el.linkSave;
+      (section.hidden && form ? form : section.querySelector("h2")).focus({ preventScroll: true });
+    }
+  }
+
+  async function loadLinks() {
+    if (!BW.canSave) {
+      return;
+    }
+    if (linksBusy) {
+      linksAgain = true;
+      return;
+    }
+    linksSeq += 1;
+    var seq = linksSeq;
+    var res = null;
+    try {
+      res = await request("GET", "/api/links");
+    } catch (err) { /* no answer: shown below */ }
+    if (seq !== linksSeq) {
+      return;
+    }
+    if (res && res.status === 401) {
+      BW.unauthorized();
+      return;
+    }
+    var ok = res !== null && res.status === 200 && res.data !== null;
+    if (ok) {
+      setLinks(res.data);
+    }
+    BW.setError(el.linksError, null, ok ? "" : "Couldn't load your links. Reload the page to try again.");
+  }
+
+  // Sends one change; the answer is both lists as they are now. Resolves to true, false after a refusal shown in
+  // `error`, or null when nothing was sent or the session ended.
+  async function changeLinks(method, path, body, button, error, done) {
+    if (linksBusy) {
+      return null;
+    }
+    linksBusy = true;
+    linksSeq += 1;
+    var gen = generation;
+    var message = "";
+    var gone = false;
+    BW.setError(error, null, "");
+    BW.setError(el.linksError, null, "");
+    el.linksResult.textContent = "";
+    setBusy(button, true);
+    try {
+      var res = await request(method, path, body);
+      if (gen !== generation) {
+        return null;
+      }
+      if (res.status === 401) {
+        BW.unauthorized();
+        return null;
+      }
+      if (res.status === 200 && res.data) {
+        setLinks(res.data);
+        el.linksResult.textContent = done;
+        return true;
+      }
+      message = BW.errorMessage(res, "Couldn't change your links. Try again.");
+      gone = res.status === 404;
+    } catch (err) {
+      message = MSG_NETWORK;
+    } finally {
+      if (gen === generation) {
+        linksBusy = false;
+        if (linksAgain) {
+          linksAgain = false;
+          loadLinks();
+        }
+      }
+      setBusy(button, false);
+    }
+    if (gen !== generation) {
+      return null;
+    }
+    if (gone) {
+      await loadLinks(); // changed on another device, so the row may be about to go
+    }
+    if (gen === generation) {
+      BW.setError(error.isConnected ? error : el.linksError, null, message);
+    }
+    return false;
+  }
+
+  // Saves or renames, then shows the person where the link is now.
+  async function nameLink(method, path, body, url, button, error) {
+    var ok = await changeLinks(method, path, body, button, error, "Saved " + body.name + ".");
+    var link = ok ? links.saved.filter(function (l) { return l.url === url; })[0] : null;
+    if (link) {
+      linkRows[link.id].node.querySelector('[data-action="name"]').focus();
+    }
+    return ok;
+  }
+
+  function resetLinks() {
+    linksSeq += 1;
+    linksBusy = false;
+    linksAgain = false;
+    clearChildren(el.linkNaming);
+    el.linkNaming.hidden = true;
+    el.linksResult.textContent = "";
+    BW.setError(el.linksError, null, "");
+    BW.setError(el.recentError, null, "");
+    setLinks({ saved: [], recent: [] });
   }
 
   // ---- sign in and boot ----
@@ -1130,6 +1479,23 @@
   });
   el.stop.addEventListener("click", onStop);
   el.linkForm.addEventListener("submit", onLinkSubmit);
+  el.linkSave.addEventListener("click", function () {
+    if (checkUrl() === null) {
+      el.url.focus();
+      return;
+    }
+    askName(el.linkNaming, el.linkSave, el.linkSave, "new", "the new link", "", function (name, button, error) {
+      var url = checkUrl();
+      if (url === null) {
+        el.url.focus();
+        return false;
+      }
+      return nameLink("POST", "/api/links", { name: name, url: url }, url, button, error);
+    });
+  });
+  el.recentClear.addEventListener("click", function () {
+    changeLinks("DELETE", "/api/links/recent", undefined, el.recentClear, el.recentError, "Cleared the recent links.");
+  });
   // Blur only ever shows the error, so a click on Cast is not moved by a line disappearing.
   el.url.addEventListener("blur", function () {
     var value = el.url.value.trim();
@@ -1171,6 +1537,9 @@
     }
     if (document.visibilityState === "visible") {
       startPolling();
+      if (!el.watchView.hidden && shownTab === tabs[0]) {
+        loadLinks(); // another device may have changed them
+      }
     } else {
       stopPolling();
     }
