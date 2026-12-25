@@ -31,7 +31,7 @@ ExecStart=/usr/bin/podman run --cidfile=%t/%n.ctr-id --cgroups=no-conmon --rm --
   --init --read-only --tmpfs=/tmp:rw,nosuid,nodev,size=256m --shm-size=256m \
   --cap-drop=all --cap-add=NET_ADMIN --cap-add=SETUID --cap-add=SETGID --cap-add=SETPCAP --cap-add=SYS_CHROOT --cap-add=CHOWN \
   --security-opt=no-new-privileges \
-  --memory=2g --memory-swap=2g --cpus=2 --pids-limit=512 \
+  --memory=3g --memory-swap=3g --cpus=2 --pids-limit=512 \
   --log-driver=journald \
   localhost/beamos:latest
 ExecStop=/usr/bin/podman stop --ignore -t 10 --cidfile=%t/%n.ctr-id

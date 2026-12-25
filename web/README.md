@@ -365,7 +365,7 @@ The setting is read with `GET /api/settings/clients` and changed with `PUT /api/
 
 How much memory the relay may use for the video it keeps, which is how far back a viewer can pause or rewind.
 
-- **Automatic** (the default) keeps 2 minutes and uses at most an eighth of the memory the relay may use, 256 MB in a 2 GB container.
+- **Automatic** (the default) keeps 2 minutes and uses at most an eighth of the memory the relay may use, 384 MB in a 3 GB container.
 - **A size**, from 64 MB to a quarter of that memory, keeps as much as fits, at most 30 minutes. The page says about how long that is, from the bit rate of the current stream, or for 6 Mbit/s when nothing plays.
 - A change applies to the running stream at once. A smaller size drops the oldest video.
 - A paused viewer is waited for as long as the kept video lasts, at least 3 minutes. So with a large size, a stream whose TV went away without telling Beamos can run on for up to 30 minutes.

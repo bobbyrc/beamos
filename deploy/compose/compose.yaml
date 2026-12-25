@@ -36,8 +36,8 @@ services:
       - no-new-privileges
       # Docker's default profile plus the two calls Chromium's own sandbox needs.
       - seccomp=./seccomp.json
-    mem_limit: 2g
-    memswap_limit: 2g
+    mem_limit: 3g
+    memswap_limit: 3g
     cpus: 2
     pids_limit: 512
     healthcheck:
