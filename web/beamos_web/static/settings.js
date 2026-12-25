@@ -103,6 +103,7 @@
     upError: $("updates-error"),
     upAuto: $("updates-auto"),
     upInstall: $("updates-install"),
+    upCancel: $("updates-cancel"),
     upCheck: $("updates-check")
   };
 
@@ -1497,7 +1498,7 @@
     off: "This build does not update itself.",
     checking: "Checking\u2026",
     asking: "Beamos asks in its window on your computer whether to install.",
-    waiting: "The update is installed when the cast stops.",
+    waiting: "Beamos installs the update when playback stops.",
     downloading: "Downloading\u2026",
     installing: "Installing. Beamos opens again by itself."
   };
@@ -1524,6 +1525,7 @@
     put(els.upAuto, "checked", data.auto);
     put(els.upAuto.parentNode, "hidden", data.phase === "off");
     put(els.upInstall, "hidden", data.phase !== "available");
+    put(els.upCancel, "hidden", data.phase !== "waiting");
     put(els.upCheck, "hidden", data.phase === "off");
     put(els.upCheck, "disabled", !idle);
     put(els.updates, "hidden", false);
@@ -1550,6 +1552,7 @@
 
   els.upCheck.addEventListener("click", function () { askUpdate("POST", "check", {}); });
   els.upInstall.addEventListener("click", function () { askUpdate("POST", "install", {}); });
+  els.upCancel.addEventListener("click", function () { askUpdate("POST", "cancel", {}); });
   els.upAuto.addEventListener("change", function () { askUpdate("PUT", "auto", { on: els.upAuto.checked }); });
 
   // The panel helpers each kind's file gets as its ui argument (see static/devices/<kind>.js).

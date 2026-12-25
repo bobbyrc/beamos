@@ -394,6 +394,9 @@
     lastOk = Date.now();
     setFailing(false);
     el.urlKept.hidden = !BW.canSave;
+    if (BW.app) {
+      el.urlKept.textContent = " Links you cast or save here are kept on this computer.";
+    }
     el.linkSave.hidden = !BW.canSave;
     el.loginView.hidden = true;
     el.appView.hidden = false;

@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import Mock, call, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
@@ -116,7 +116,7 @@ class AppTests(IsolatedAsyncioTestCase):
         self.assertEqual((await (await client.get("/api/status", headers={"Cookie": cookie})).json())["notice"], notice)
 
     async def test_the_page_can_ask_the_app_for_an_update_but_not_say_which(self):
-        update = Mock(view={"phase": "available", "version": "1.1.0"})
+        update = Mock(view={"phase": "available", "version": "1.1.0"}, ask=AsyncMock())
         client = await self.start(FakeTv([TvState.IDLE]), app_update=update)
         self.assertEqual((await client.get("/api/app/update")).status, 401)
         cookie, csrf = await self.login(client)
@@ -133,8 +133,8 @@ class AppTests(IsolatedAsyncioTestCase):
         for body in ({}, {"on": 1}, {"on": True, "url": "x"}):
             self.assertEqual(await send("PUT", "auto", body), 400)
         self.assertEqual(update.method_calls, [])
-        self.assertEqual([await send("POST", "check", {}), await send("POST", "install", {}), await send("PUT", "auto", {"on": False})], [202] * 3)
-        self.assertEqual(update.method_calls, [call.ask("check"), call.ask("install"), call.set_auto(False)])
+        self.assertEqual([await send("POST", "check", {}), await send("POST", "install", {}), await send("POST", "cancel", {}), await send("PUT", "auto", {"on": False})], [202] * 4)
+        self.assertEqual(update.method_calls, [call.ask("check"), call.ask("install"), call.ask("cancel"), call.set_auto(False)])
 
     async def test_a_server_has_no_app_route(self):
         client = await self.start(FakeTv([TvState.IDLE]))

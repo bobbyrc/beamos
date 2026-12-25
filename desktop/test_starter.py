@@ -209,17 +209,25 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
             asyncio.run(scenario())
         self.assertIsNone(browser.notice)
 
-    def test_the_window_hears_of_a_cast_before_it_is_asked_to_install(self):
-        updates, tv = starter.Updates(), None
-        updates.casting = lambda: tv
+    def test_the_window_hears_what_plays_before_it_is_asked_to_install_and_while_it_waits(self):
+        updates = starter.Updates()
+        updates.playing = mock.AsyncMock(return_value={"tv": "Den", "device": True})
         said = io.StringIO()
-        with contextlib.redirect_stdout(said):
-            updates.ask("check")
-            tv = "Den"
-            updates.ask("install")
+
+        async def scenario():
+            await updates.ask("check")
+            await updates.ask("install")
             updates.set_auto(False)
+            for phase in ("available", "waiting"):
+                updates.view = {"phase": phase}
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(updates.run(), 0.1)
+
+        with contextlib.redirect_stdout(said):
+            asyncio.run(scenario())
         self.assertEqual([json.loads(line) for line in said.getvalue().splitlines()], [
-            {"event": "update-check"}, {"event": "casting", "tv": "Den"}, {"event": "update-install"}, {"event": "update-auto", "on": False}])
+            {"event": "update-check"}, {"event": "playing", "tv": "Den", "device": True}, {"event": "update-install"}, {"event": "update-auto", "on": False},
+            {"event": "playing", "tv": "Den", "device": True}])
 
     def test_an_update_must_carry_its_version_in_the_signature(self):
         updater = json.loads((HERE / "app" / "tauri.conf.json").read_text())["plugins"]["updater"]

@@ -786,7 +786,7 @@ async def update_ask(request: web.Request) -> web.Response:
     check_csrf(request, session)
     if await read_json(request) != {}:
         raise _Refused(err(400, "bad_request", "This takes no fields."))
-    request.app[APP_UPDATE].ask(request.match_info["what"])
+    await request.app[APP_UPDATE].ask(request.match_info["what"])
     return web.json_response({}, status=202)
 
 
@@ -1385,7 +1385,7 @@ def create_app(
     if app_update is not None:
         app[APP_UPDATE] = app_update
         app.router.add_get("/api/app/update", update_get)
-        app.router.add_post("/api/app/update/{what:check|install}", update_ask)
+        app.router.add_post("/api/app/update/{what:check|install|cancel}", update_ask)
         app.router.add_put("/api/app/update/auto", update_auto)
     app.router.add_post("/api/logout", logout)
     app.router.add_get("/api/status", status)

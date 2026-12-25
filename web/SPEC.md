@@ -1192,7 +1192,7 @@ With `create_app(app_update=…)` the app also has these, and the page shows Upd
 | Route | Needs | Answer |
 |---|---|---|
 | `GET /api/app/update` | session | `200` with what the app last said: `{"installed", "auto", "lastCheck", "phase", "percent", "error", "version", "notes"}`, or `{}` before that. `version`, `notes` and `error` are plain text, written elsewhere: the page never treats them as HTML |
-| `POST /api/app/update/check`, `POST /api/app/update/install` `{}` | session+CSRF | `202`; `400 bad_request` for any field |
+| `POST /api/app/update/check`, `/install`, `/cancel` `{}` | session+CSRF | `202`; `cancel` ends only the wait for playback to stop; `400 bad_request` for any field |
 | `PUT /api/app/update/auto` `{"on": bool}` | session+CSRF | `202`; `400 bad_request` |
 
 They only pass a wish on. The app decides which version, from where, and installs nothing before a click in its own dialog,
