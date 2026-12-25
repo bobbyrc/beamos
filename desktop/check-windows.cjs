@@ -33,6 +33,10 @@ async function main() {
   await until('it installs without an administrator', () => fs.existsSync(exe));
   // Lets this script use the page. CI runs as an administrator, and there WebView2 ignores the environment variable for this.
   execFileSync('reg', ['add', 'HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments', '/v', 'beamos-app.exe', '/d', '--remote-debugging-port=9333', '/f']);
+  // A plugin that is only a name, for its link to another site: no build should wait for GitHub's sign-in.
+  fs.mkdirSync(path.join(state, 'plugins', 'installed', 'example'), { recursive: true });
+  fs.writeFileSync(path.join(state, 'plugins', 'installed', 'example', 'beamos-plugin.json'), '{"name":"example","apiVersion":1,"title":"Example"}');
+  fs.writeFileSync(path.join(state, 'plugins', 'plugins.json'), '{"plugins":{"example":{"repo":"https://github.com/example/example","commit":"","installedAt":"","private":false}}}');
   start();
   await until('the window signs in', signedIn(1));
   await until('the relay runs', () => read().includes('"event":"listening"'));
@@ -41,9 +45,8 @@ async function main() {
   const browser = await chromium.connectOverCDP('http://127.0.0.1:9333');
   const page = browser.contexts()[0].pages()[0];
   await page.getByRole('link', { name: 'Plugins' }).click();
-  await page.getByRole('button', { name: 'Sign in to GitHub' }).click();
-  const address = await page.getByRole('link', { name: 'Open GitHub' }).getAttribute('href');
-  await page.getByRole('link', { name: 'Open GitHub' }).click();
+  const link = page.getByRole('link', { name: 'example/example' }), address = await link.getAttribute('href');
+  await link.click();
   const opened = () => processes().filter(p => !/rundll32/i.test(p.Name) && (p.CommandLine ?? '').includes(address)).length;
   await until('a link to another site opens in the browser', () => opened() === 1);
   await new Promise(resolve => setTimeout(resolve, 2000));

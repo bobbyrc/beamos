@@ -22,6 +22,11 @@ signed_in() { [ "$(grep -c 'app window signed in' "$log")" = "$1" ]; }
 gone() { ! pgrep -f "$app/Contents"; }
 
 codesign --verify --strict "$app"
+# A plugin that is only a name, for its link to another site: no build should wait for GitHub's sign-in.
+plugins="$HOME/Library/Application Support/io.github.bobbyrc.beamos/plugins"
+(umask 077 && mkdir -p "$plugins/installed/example")
+echo '{"name":"example","apiVersion":1,"title":"Example"}' > "$plugins/installed/example/beamos-plugin.json"
+echo '{"plugins":{"example":{"repo":"https://github.com/example/example","commit":"","installedAt":"","private":false}}}' > "$plugins/plugins.json"
 open "$app"
 wait_for "the window signs in" signed_in 1
 wait_for "the relay runs" grep -q '"event":"listening"' "$log"
@@ -63,9 +68,8 @@ AS
 # CI may not ask Safari what it shows, so count the runs of `open`, with which the app opens the link, in the system's log.
 opened() { [ "$(/usr/bin/log show --start "$since" --style compact --predicate 'process == "open"' | grep -oE ' open\[[0-9]+' | sort -u | wc -l)" -eq 1 ]; }
 wait_for "the page shows its tabs" press Plugins
-wait_for "the GitHub sign-in starts" press "Sign in to GitHub"
 since=$(date '+%F %T')
-wait_for "a link to another site can be clicked" press "Open GitHub"
+wait_for "a link to another site can be clicked" press "example/example"
 wait_for "it opens in the browser" opened
 sleep 2
 wait_for "and only once" opened
