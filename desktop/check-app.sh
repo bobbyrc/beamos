@@ -6,7 +6,7 @@ set -euo pipefail
 
 app=$1
 log=$HOME/Library/Logs/io.github.bobbyrc.beamos/beamos.log
-trap 'status=$?; kill ${watcher:-} 2>/dev/null || true; [ $status = 0 ] || { echo "--- beamos.log"; cat "$log"; pgrep -fl "$app/Contents" || true; }' EXIT
+trap 'status=$?; [ $status = 0 ] || { echo "--- beamos.log"; cat "$log"; pgrep -fl "$app/Contents" || true; }' EXIT
 
 wait_for() { # what, command...
   local what=$1; shift
@@ -60,19 +60,15 @@ on run {wanted}
 end run
 AS
 }
-# CI may not ask Safari what it shows, so count the `open` programs that the app starts for the link.
-opens=$(mktemp)
-while sleep 0.02; do pgrep -f '^/usr/bin/open https://github\.com/login' || true; done >"$opens" &
-watcher=$!
-opened() { [ "$(sort -u "$opens" | wc -l)" -eq 1 ]; }
+# CI may not ask Safari what it shows, so count the runs of `open`, with which the app opens the link, in the system's log.
+opened() { [ "$(/usr/bin/log show --start "$since" --style compact --predicate 'process == "open"' | grep -oE ' open\[[0-9]+' | sort -u | wc -l)" -eq 1 ]; }
 wait_for "the page shows its tabs" press Plugins
 wait_for "the GitHub sign-in starts" press "Sign in to GitHub"
+since=$(date '+%F %T')
 wait_for "a link to another site can be clicked" press "Open GitHub"
 wait_for "it opens in the browser" opened
 sleep 2
 wait_for "and only once" opened
-kill $watcher
-wait $watcher 2>/dev/null || true
 
 press "close button" # the browser is in front now, so not Command-W
 sleep 2
