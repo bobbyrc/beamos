@@ -7,10 +7,10 @@ const { checkUrl, isPublicAddress, guardLookup } = require('./relay-net.cjs');
 function onOwnNetwork(ip) {
   const own = new net.BlockList();
   for (const { cidr, family, internal } of Object.values(os.networkInterfaces()).flat()) {
-    if (!cidr || internal) continue; // ::1 as a /64 would also match every IPv4 address
+    if (!cidr) continue;
     const [address, bits] = cidr.split('/');
-    // DHCPv6 reports a single address (/128), but its neighbours share the /64.
-    own.addSubnet(address, family === 'IPv6' ? Math.min(Number(bits), 64) : Number(bits), family.toLowerCase());
+    // DHCPv6 reports a single address (/128), but its neighbours share the /64. Not for ::1, whose /64 would match every IPv4 address.
+    own.addSubnet(address, family === 'IPv6' && !internal ? Math.min(Number(bits), 64) : Number(bits), family.toLowerCase());
   }
   return own.check(ip, net.isIPv6(ip) ? 'ipv6' : 'ipv4');
 }
@@ -36,8 +36,14 @@ function createFilter({ allowAddress = allowed, connect = net.connect, timeoutMs
     client.on('close', () => remote.destroy());
     remote.on('connect', () => {
       remote.setTimeout(0);
-      remote.off('error', refuse).on('error', () => client.destroy());
-      remote.on('close', () => client.destroySoon()); // after the bytes still queued for a slow reader
+      remote.off('error', refuse).on('error', err => { if (err.code !== 'EPIPE') client.destroy(); }); // EPIPE: only the browser's own bytes came too late
+      // The browser may still be reading the end of the reply. Bytes it sends meanwhile are read and dropped, because closing with unread bytes
+      // resets the connection and loses that end.
+      remote.on('close', () => {
+        client.unpipe(remote);
+        client.resume();
+        client.end(() => client.setTimeout(timeoutMs, () => client.destroy()));
+      });
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head.length) remote.write(head);
       remote.pipe(client);

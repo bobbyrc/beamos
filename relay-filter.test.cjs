@@ -24,7 +24,10 @@ async function listen(t, server) {
 function tunnel(port, target) {
   return new Promise((resolve, reject) => {
     http.request({ port, host: '127.0.0.1', method: 'CONNECT', path: target, agent: false })
-      .on('connect', (res, socket) => resolve({ status: res.statusCode, socket })).on('error', reject).end();
+      .on('connect', (res, socket, head) => {
+        if (head.length) socket.unshift(head); // the reply may arrive together with the filter's answer
+        resolve({ status: res.statusCode, socket });
+      }).on('error', reject).end();
   });
 }
 
@@ -99,11 +102,11 @@ test('the real connect uses the checked lookup', async t => {
 });
 
 test('public addresses in a subnet of this computer are refused', async t => {
-  t.mock.method(os, 'networkInterfaces', () => ({ lo0: [{ address: '::1', family: 'IPv6', cidr: '::1/128', internal: true }], en0: [
+  t.mock.method(os, 'networkInterfaces', () => ({ lo0: [{ address: '::1', family: 'IPv6', cidr: '::1/128', internal: true }, { address: '9.9.9.9', family: 'IPv4', cidr: '9.9.9.9/32', internal: true }], en0: [
     { address: '2a00:1450:1:2::5', family: 'IPv6', cidr: '2a00:1450:1:2::5/64' }, { address: '8.8.4.4', family: 'IPv4', cidr: '8.8.4.4/24' }, { address: 'x', family: 'IPv4', cidr: null },
     { address: '2a00:1450:1:9::5', family: 'IPv6', cidr: '2a00:1450:1:9::5/128' },
   ] }));
-  for (const [ip, own] of [['2a00:1450:1:2::99', true], ['2a00:1450:1:3::99', false], ['2a00:1450:1:9::99', true], ['8.8.4.1', true], ['8.8.8.8', false], ['::ffff:8.8.4.1', true]]) assert.equal(onOwnNetwork(ip), own, ip);
+  for (const [ip, own] of [['2a00:1450:1:2::99', true], ['2a00:1450:1:3::99', false], ['2a00:1450:1:9::99', true], ['8.8.4.1', true], ['8.8.8.8', false], ['9.9.9.9', true], ['::ffff:8.8.4.1', true]]) assert.equal(onOwnNetwork(ip), own, ip);
   answers(t, () => ['2a00:1450:1:2::99']);
   const tried = [];
   const port = await listen(t, createFilter({ connect: fakeConnect(tried, 1) }));
@@ -117,20 +120,35 @@ test('an address is refused when the system cannot list its interfaces', async t
   assert.equal((await tunnel(port, '8.8.8.8:443')).status, 403);
 });
 
-test('a slow reader gets every byte of a reply that ends with the connection', async t => {
+for (const talks of [false, true]) test(`a slow reader${talks ? ' that still sends' : ''} gets every byte of a reply that ends with the connection`, async t => {
   const size = i => (300 + 16 * i) * 1024;
   let n = 0;
-  const origin = await listen(t, net.createServer(s => s.on('error', () => {}).end(Buffer.alloc(size(n++)))));
+  const origin = await listen(t, net.createServer(s => s.on('error', () => {}).resume().end(Buffer.alloc(size(n++)))));
   const port = await listen(t, createFilter({ allowAddress: () => true, connect: () => net.connect(origin, '127.0.0.1') }));
   const got = await Promise.all(Array.from({ length: 60 }, async () => {
     const { socket } = await tunnel(port, 'site.example:443');
     socket.pause();
+    if (talks) socket.write('x'.repeat(40));
     await sleep(500);
     let bytes = 0;
     for await (const chunk of socket) bytes += chunk.length;
     return bytes;
   }));
   assert.deepEqual(got.sort((a, b) => a - b), Array.from({ length: 60 }, (_, i) => size(i)));
+});
+
+test('a browser that never closes its side is closed after the timeout', async t => {
+  const origin = await listen(t, net.createServer(s => s.on('error', () => {}).end('bye')));
+  const server = createFilter({ allowAddress: () => true, timeoutMs: 100, connect: () => net.connect(origin, '127.0.0.1') });
+  const port = await listen(t, server);
+  const left = () => new Promise(resolve => server.getConnections((err, n) => resolve(n)));
+  const socket = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true }).on('error', () => {}).resume();
+  socket.write('CONNECT site.example:443 HTTP/1.1\r\nHost: site.example:443\r\n\r\n');
+  await new Promise(resolve => socket.once('end', resolve));
+  assert.equal(await left(), 1);
+  await sleep(400);
+  assert.equal(await left(), 0);
+  socket.destroy();
 });
 
 test('plain HTTP is refused, and a server that fails or never answers ends as refused', async t => {
