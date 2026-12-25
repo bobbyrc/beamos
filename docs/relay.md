@@ -23,6 +23,7 @@ The Fire TV player page uses hls.js 1.7.5, an Apache-2.0 library installed throu
 | `BEAMOS_HLS_LOG` | no | Only the value `1` logs one `hls_request` line per HLS playlist or segment request, and one for each Fire TV player page request (`kind` `page`), with the client address, method, status, whether a Range header was sent, and the User-Agent cut to 80 characters; never the token or path. For diagnosing a TV that will not play; leave it unset otherwise. |
 | `BEAMOS_API_SOCKET` | no | Absolute path of an extra private Unix control socket, e.g. `/run/beamos/api.sock`. |
 | `BEAMOS_BROWSER_CHANNEL` | no | Unset: Playwright's bundled Chromium. `chrome`: Google Chrome stable at `/opt/google/chrome` (set by `Containerfile.chrome`). Any other value fails every browser launch with `browser_unavailable`. |
+| `BEAMOS_BROWSER_FILTER` | no | Unset: the browser connects directly, and the container's egress firewall is its limit. `1`: every connection of the browser goes through a filter inside the relay, for running without such a container. See [Without a container](#without-a-container). Any other value fails every browser launch with `browser_unavailable`. |
 | `BEAMOS_PLUGINS_DIR` | no | Absolute path of the built-in plugins directory. Unset: `plugins/` beside `service.cjs`. A missing directory means no built-in plugins. |
 | `BEAMOS_PLUGIN_STORE` | no | Absolute path of the plugin store. Its `installed/` directory holds the plugins installed from the Plugins tab. Unset: no installed plugins. See [PLUGINS.md](../PLUGINS.md#3-loading). |
 
@@ -209,6 +210,17 @@ Also:
 - publish only TCP 18763, and only on the LAN interface.
 
 Verify from inside the running container. Connections to the host LAN IP, Home Assistant, the gateway and 169.254.169.254 must fail. A public HTTPS fetch must work. Keep that output as evidence. Plugins that open pages benefit from this isolation in default mode too.
+
+### Without a container
+
+`BEAMOS_BROWSER_FILTER=1` gives the browser one way out: a proxy on 127.0.0.1 inside the relay. The proxy allows only TCP 443 to addresses that the fetcher would also accept, and refuses addresses in the computer's own subnets (for IPv6, at least its /64), because home devices often have public IPv6 addresses. It looks a name up once and connects to the address it checked. This covers redirects, a DNS answer that changes, WebRTC and WebTransport.
+
+It is weaker than the container:
+
+- It limits the browser only. Plugin code runs in the relay and in the controller with the rights of the user. The fetcher keeps its own checks, which do not know the computer's own subnets.
+- A flaw in Chromium that gives a page control of the browser process gets around it.
+- It cannot recognise other private networks that use public addresses, such as a second IPv6 subnet at home, or the router's own public address.
+- Firefox is refused while it is on, because only Chromium is set up for it.
 
 ## Tests
 

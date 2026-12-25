@@ -71,9 +71,9 @@ async function resolvesPublic(hostname, { allowAddress = isPublicAddress } = {})
   }
 }
 
-function createFetcher({ allowAddress = isPublicAddress, protocols = ['https:'], allowAnyPort = false, timeoutMs = 10000, maxRedirects = 3 } = {}) {
-  // Connections are pinned to the addresses that passed the check, so a DNS rebind between check and connect cannot reach a private host.
-  const guardedLookup = (hostname, opts, cb) => {
+// Connections are pinned to the addresses that passed the check, so a DNS rebind between check and connect cannot reach a private host.
+function guardLookup(allowAddress) {
+  return (hostname, opts, cb) => {
     dns.lookup(hostname, { all: true, verbatim: true }, (err, addrs) => {
       if (err) return cb(err);
       if (!addrs.length || addrs.some(a => !allowAddress(a.address))) return cb(Object.assign(new Error('blocked_address'), { code: 'blocked_address' }));
@@ -81,6 +81,10 @@ function createFetcher({ allowAddress = isPublicAddress, protocols = ['https:'],
       cb(null, addrs[0].address, addrs[0].family);
     });
   };
+}
+
+function createFetcher({ allowAddress = isPublicAddress, protocols = ['https:'], allowAnyPort = false, timeoutMs = 10000, maxRedirects = 3 } = {}) {
+  const guardedLookup = guardLookup(allowAddress);
 
   return function fetch(url, { maxBytes }) {
     return new Promise((resolve, reject) => {
@@ -156,4 +160,4 @@ function createFetcher({ allowAddress = isPublicAddress, protocols = ['https:'],
   };
 }
 
-module.exports = { isPublicAddress, checkUrl, resolvesPublic, createFetcher };
+module.exports = { isPublicAddress, checkUrl, resolvesPublic, guardLookup, createFetcher };
