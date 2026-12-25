@@ -6,7 +6,7 @@ set -euo pipefail
 
 app=$1
 log=$HOME/Library/Logs/io.github.bobbyrc.beamos/beamos.log
-trap 'status=$?; [ $status = 0 ] || { echo "--- beamos.log"; cat "$log"; pgrep -fl "$app/Contents" || true; }' EXIT
+trap 'status=$?; kill ${watcher:-} 2>/dev/null || true; [ $status = 0 ] || { echo "--- beamos.log"; cat "$log"; pgrep -fl "$app/Contents" || true; }' EXIT
 
 wait_for() { # what, command...
   local what=$1; shift
@@ -60,13 +60,19 @@ on run {wanted}
 end run
 AS
 }
-tabs() { osascript -e 'tell application "Safari" to get URL of tabs of windows' | { grep -o 'github\.com/login' || true; } | wc -l; }
-opened() { [ $(tabs) = $((before + 1)) ]; }
-before=$(tabs)
+# CI may not ask Safari what it shows, so count the `open` programs that the app starts for the link.
+opens=$(mktemp)
+while sleep 0.02; do pgrep -f '^/usr/bin/open https://github\.com/login' || true; done >"$opens" &
+watcher=$!
+opened() { [ "$(sort -u "$opens" | wc -l)" -eq 1 ]; }
 wait_for "the page shows its tabs" press Plugins
 wait_for "the GitHub sign-in starts" press "Sign in to GitHub"
 wait_for "a link to another site can be clicked" press "Open GitHub"
-wait_for "it opens once in the browser" opened
+wait_for "it opens in the browser" opened
+sleep 2
+wait_for "and only once" opened
+kill $watcher
+wait $watcher 2>/dev/null || true
 
 osascript -e 'tell application "System Events" to keystroke "w" using command down'
 sleep 2
