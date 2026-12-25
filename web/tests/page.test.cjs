@@ -1114,6 +1114,77 @@ describe('Video buffer', () => {
   }, 320));
 });
 
+describe('pairing', () => {
+  const tvs = [{ id: 'a', name: 'Den', kind: 'appletv', host: '192.168.1.20' }, { id: 'r', name: 'Hall', kind: 'roku', host: '192.168.1.21' }];
+  // starts: the protocol of each POST /api/pairing. next: whether a second PIN follows the first.
+  async function withPairing(protocol, next, fn) {
+    const { page, context } = await open({ hash: '#/settings', before: async page => {
+      const json = (body, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      await page.route('**/api/session', route => route.fulfill(json({ authenticated: true, csrfToken: 'x', tvs, canSave: true })));
+      await page.route('**/api/tvs', route => route.fulfill(json({ tvs })));
+      await page.route('**/api/pairing', route => route.fulfill(json({ pairing: { id: 'p1', expiresIn: 120, protocol } }, 201)));
+      await page.route('**/api/pairing/*/pin', route => {
+        const more = next && route.request().url().includes('p1');
+        return route.fulfill(json({ tvs, ...(more ? { pairing: { id: 'p2', expiresIn: 120, protocol: 'airplay' } } : {}) }));
+      });
+    } });
+    try { await fn(page); } finally { await context.close(); }
+  }
+  const step = page => page.evaluate(() => ['pair-step2-title', 'pair-step2-count', 'pair-accepted', 'pair-pin-label'].map(id => {
+    const node = document.getElementById(id);
+    return node.offsetParent ? node.textContent : null;
+  }));
+  const pin = async page => { await page.locator('#pair-pin').fill('1234'); await page.locator('#pair-submit').click(); };
+
+  test('an Apple TV says before the first PIN that two follow, counts them, and says when the first was right', () => withPairing('companion', true, async page => {
+    await page.locator('#add-tv').click();
+    await page.locator('#find-manual').click();
+    await page.locator('#pair-start').click();
+    assert.equal(await page.locator('#pair-appletv-note').isVisible(), true);
+    assert.equal(await page.locator('#pair-step1-count').isVisible(), false);
+    await page.locator('#pair-name').fill('Office');
+    await page.locator('#pair-host').fill('192.168.1.30');
+    await page.locator('#pair-show-pin').click();
+    await page.locator('#pair-pin').waitFor();
+    assert.deepEqual(await step(page), ['Enter the first PIN', 'PIN 1 of 2', null, 'Enter the 4-digit PIN shown on Office. A second one follows.']);
+    await pin(page);
+    await page.locator('#pair-accepted').waitFor();
+    assert.deepEqual(await step(page), ['Enter the second PIN', 'PIN 2 of 2', 'First PIN accepted.', 'Office now shows another PIN, for AirPlay. Enter it to finish.']);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'pair-pin');
+    await pin(page);
+    await page.waitForFunction(() => document.getElementById('pair-panel').hidden);
+  }));
+
+  test('Pair again counts two PINs, and one PIN when only AirPlay is missing or the TV is a Roku', async () => {
+    const again = (page, id) => page.locator(`[data-id="${id}"] [data-action="again"]`).click().then(() => page.locator('#pair-pin').waitFor());
+    await withPairing('companion', true, async page => {
+      await again(page, 'a');
+      assert.deepEqual((await step(page)).slice(0, 3), ['Enter the first PIN', 'PIN 1 of 2', null]);
+    });
+    await withPairing('airplay', false, async page => {
+      await again(page, 'a');
+      assert.deepEqual((await step(page)).slice(0, 3), ['Enter the AirPlay PIN', null, null]);
+    });
+    await withPairing('companion', false, async page => {
+      await again(page, 'r');
+      assert.deepEqual((await step(page)).slice(0, 3), ['Enter the PIN', null, null]);
+    });
+  });
+
+  test('a Roku keeps its two steps', () => withPairing('companion', false, async page => {
+    await page.locator('#add-tv').click();
+    await page.locator('#find-manual').click();
+    await page.locator('#roku-start').click();
+    assert.equal(await page.locator('#pair-appletv-note').isVisible(), false);
+    assert.equal(await page.locator('#pair-step1-count').textContent(), 'Step 1 of 2');
+    await page.locator('#pair-name').fill('Office');
+    await page.locator('#pair-host').fill('192.168.1.30');
+    await page.locator('#pair-show-pin').click();
+    await page.locator('#pair-pin').waitFor();
+    assert.deepEqual((await step(page)).slice(0, 3), ['Enter the PIN', 'Step 2 of 2', null]);
+  }));
+});
+
 describe('this device', () => {
   const TV = { id: 'a', name: 'Den', kind: 'appletv' };
   const FIXTURES = path.join(__dirname, '..', '..', 'fixtures', 'tvplayer');
