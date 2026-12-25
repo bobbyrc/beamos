@@ -223,6 +223,32 @@ class SearchTests(Base):
         self.assertEqual(self.state.device_id(DEN), "cast-den")
 
 
+class BlockedTests(Base):
+    async def test_a_blocked_search_says_so_and_goes_on_by_itself(self) -> None:
+        self.setup_state()
+        answers = [True, False]
+        finder = self.finder(blocked=lambda: answers.pop(0))
+        finder.start()
+        await wait_until(lambda: finder.view().get("blocked"))
+        self.assertEqual(finder.view()["state"], "searching")
+        await self.wait_done(finder)
+        self.assertEqual(answers, [])
+        self.assertNotIn("blocked", finder.view())
+        self.assertFalse(finder.view()["partial"])
+
+    async def test_it_stops_waiting_in_the_end_and_still_says_why(self) -> None:
+        self.setup_state()
+        finder = self.finder(blocked=lambda: True, blocked_timeout=0.05)
+        finder.start()
+        await self.wait_done(finder)
+        self.assertTrue(finder.view()["blocked"])
+
+    async def test_a_server_has_no_such_key(self) -> None:
+        self.setup_state()
+        finder = self.finder()
+        self.assertNotIn("blocked", finder.view())
+
+
 class LocateTests(Base):
     async def test_locate_finds_a_moved_tv(self):
         await self.home.cast("192.168.1.50", udn="cast-den")
