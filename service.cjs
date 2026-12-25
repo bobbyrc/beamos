@@ -51,11 +51,13 @@ function readConfig(env) {
   }
   const port = env.BEAMOS_PORT;
   if (port !== undefined && !(/^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535)) throw new Error('BEAMOS_PORT must be a port number');
+  const videoOnly = env.BEAMOS_TCP_VIDEO_ONLY === '1';
+  if (videoOnly && socketPath === undefined) throw new Error('BEAMOS_TCP_VIDEO_ONLY needs BEAMOS_API_SOCKET, or nothing could control the relay');
   const pluginsDir = env.BEAMOS_PLUGINS_DIR;
   if (pluginsDir !== undefined && !nodePath.isAbsolute(pluginsDir)) throw new Error('BEAMOS_PLUGINS_DIR must be an absolute path');
   const pluginStore = env.BEAMOS_PLUGIN_STORE;
   if (pluginStore !== undefined && !nodePath.isAbsolute(pluginStore)) throw new Error('BEAMOS_PLUGIN_STORE must be an absolute path');
-  return { host, baseUrl: raw, token, publicHttps: env.BEAMOS_PUBLIC_HTTPS === '1', ...(env.BEAMOS_HLS_LOG === '1' && { hlsLog: true }), ...(port !== undefined && { port: Number(port) }), ...(socketPath !== undefined && { socketPath }), ...(pluginsDir !== undefined && { pluginsDir }), ...(pluginStore !== undefined && { pluginStore }) };
+  return { host, baseUrl: raw, token, publicHttps: env.BEAMOS_PUBLIC_HTTPS === '1', ...(env.BEAMOS_HLS_LOG === '1' && { hlsLog: true }), ...(port !== undefined && { port: Number(port) }), ...(socketPath !== undefined && { socketPath }), ...(videoOnly && { videoOnly }), ...(pluginsDir !== undefined && { pluginsDir }), ...(pluginStore !== undefined && { pluginStore }) };
 }
 
 // Fails closed: the directory must be ours and private, and only a stale socket we own is removed,
@@ -148,7 +150,7 @@ function validClients(list) {
 }
 
 function createService(options) {
-  const { host, baseUrl, token, memory = Math.min(process.constrainedMemory() || Infinity, os.totalmem()), publicHttps = false, hlsLog = false, port = 18763, socketPath, parseSource, openSource, log = defaultLog, now = Date.now, tickMs = 1000, plugins: builtIns = [], loadInstalled: readInstalled = () => [] } = options;
+  const { host, baseUrl, token, memory = Math.min(process.constrainedMemory() || Infinity, os.totalmem()), publicHttps = false, hlsLog = false, port = 18763, socketPath, videoOnly = false, parseSource, openSource, log = defaultLog, now = Date.now, tickMs = 1000, plugins: builtIns = [], loadInstalled: readInstalled = () => [] } = options;
   const timings = { ...DEFAULT_TIMINGS, ...options.timings };
   let installed = []; // { name, instance, error }: a skipped plugin keeps its error and no instance
   let plugins = builtIns;
@@ -748,12 +750,13 @@ function createService(options) {
     return sendJson(res, 405, { error: 'method_not_allowed' }, { allow });
   }
 
-  async function route(req, res, media) {
+  async function route(req, res, media, api) {
     const path = req.url.split('?')[0];
     const m = path.match(HLS_PATH);
     if (m) return media ? serveHls(req, res, m) : sendJson(res, 404, { error: 'not_found' });
     const page = path.match(relayTvPlayer.PAGE_PATH);
     if (page) return media ? servePage(req, res, page) : sendJson(res, 404, { error: 'not_found' });
+    if (!api) return sendJson(res, 404, { error: 'not_found' });
     if (!authorized(req)) return sendJson(res, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer' });
     if (path === '/clients') {
       if (req.method === 'GET') return sendJson(res, 200, { clients });
@@ -788,9 +791,10 @@ function createService(options) {
   }
 
   // The TCP listener serves HA, the API and VLC media; the optional Unix socket is a private control channel with the same authenticated API and none of the media that needs no token.
-  function makeServer(media) {
+  // With videoOnly the TCP listener serves that media and nothing else.
+  function makeServer(media, api) {
     const srv = http.createServer((req, res) => {
-      route(req, res, media).catch(() => res.destroy());
+      route(req, res, media, api).catch(() => res.destroy());
     });
     srv.requestTimeout = 10000;
     srv.headersTimeout = 5000;
@@ -798,8 +802,8 @@ function createService(options) {
     srv.maxConnections = 64;
     return srv;
   }
-  const server = makeServer(true);
-  const socketServer = socketPath ? makeServer(false) : null;
+  const server = makeServer(true, !videoOnly);
+  const socketServer = socketPath ? makeServer(false, true) : null;
 
   const listenOn = (srv, ...args) => new Promise((resolve, reject) => {
     srv.once('error', reject);

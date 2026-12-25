@@ -19,12 +19,13 @@ function privateDir(t) {
   return dir;
 }
 
-function setup(t, socketPath) {
+function setup(t, socketPath, options = {}) {
   const opened = [];
   const service = createService({
     host: '127.0.0.1', port: 0, baseUrl: 'http://192.168.1.20:18763', token: TOKEN, socketPath, tickMs: 0, log: () => {},
     parseSource: url => ({ kind: 'public', url }),
     openSource: async args => { const h = { ...args, closed: false, close() { this.closed = true; } }; opened.push(h); return h; },
+    ...options,
   });
   t.after(() => service.close());
   return { service, opened };
@@ -97,6 +98,34 @@ test('socket requires auth, shares state with TCP, and never serves media', asyn
   assert.equal((await request(sock, 'DELETE', '/streams/current?streamId=wrong', { headers: AUTH })).status, 409);
   assert.equal((await request(sock, 'DELETE', `/streams/current?streamId=${started.json.streamId}`, { headers: AUTH })).json.state, 'idle');
   assert.equal((await request(tcp, 'GET', media)).status, 404);
+});
+
+test('with videoOnly the TCP port serves the video and nothing else', async t => {
+  const env = { BEAMOS_HOST: '127.0.0.1', BEAMOS_BASE_URL: 'http://192.168.1.20:18763', BEAMOS_TOKEN: TOKEN, BEAMOS_TCP_VIDEO_ONLY: '1' };
+  assert.throws(() => readConfig(env), /needs BEAMOS_API_SOCKET/);
+  assert.equal(readConfig({ ...env, BEAMOS_API_SOCKET: '/run/beamos/api.sock' }).videoOnly, true);
+  assert.equal('videoOnly' in readConfig({ ...env, BEAMOS_TCP_VIDEO_ONLY: 'true' }), false);
+
+  const socketPath = path.join(privateDir(t), 'api.sock');
+  const plugin = { name: 'demo', instance: { routes: [{ method: 'GET', path: '/demo', handler: () => ({ json: {} }) }] } };
+  const { service, opened } = setup(t, socketPath, { videoOnly: true, plugins: [plugin] });
+  await service.listen();
+  const tcp = { port: service.server.address().port };
+  await request({ socketPath }, 'POST', '/streams', { headers: AUTH, body: { url: 'https://ok.example/' } });
+  const own = await request({ socketPath }, 'POST', '/streams/device', { headers: AUTH, body: { url: 'https://ok.example/' } });
+  for (const { onSegment } of opened) for (let i = 1; i <= 3; i++) onSegment({ bytes: ts(i), duration: 4 });
+
+  const media = new URL((await request({ socketPath }, 'GET', '/streams/current', { headers: AUTH })).json.playlistUrl).pathname;
+  for (const name of ['live.m3u8', '1.ts', 'player', 'player.js', 'hls.js']) assert.equal((await request(tcp, 'GET', media.replace('live.m3u8', name))).status, 200, name);
+  const report = { page: 1, state: 'playing', position: 0, muted: false, visible: true, fullscreen: false, recoveries: 0 };
+  assert.ok((await request(tcp, 'POST', media.replace('live.m3u8', 'player/status'), { body: report })).status < 300);
+
+  const device = `/streams/device/${own.json.streamId}/live.m3u8`;
+  const paths = ['/', '/clients', '/buffer', '/plugins', '/plugins/reload', '/streams', '/streams/current', '/streams/device', device, '/demo'];
+  for (const path of paths) for (const method of ['GET', 'POST', 'PUT', 'DELETE']) for (const headers of [{}, AUTH]) {
+    assert.equal((await request(tcp, method, path, { headers })).status, 404, `${method} ${path}`);
+  }
+  for (const path of ['/streams/current', '/streams/device', device, '/demo']) assert.equal((await request({ socketPath }, 'GET', path, { headers: AUTH })).status, 200, path);
 });
 
 test('concurrent starts across socket and TCP give exactly one stream', async t => {
