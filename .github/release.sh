@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: release.sh TAG DIR  Makes the GitHub release of a tag from the disk image and the archive for updates in DIR.
+# Usage: release.sh TAG DIR  Makes the GitHub release of a tag from the disk image and the archive for updates in DIR, after sign.sh.
 # Signs the archive with the key in TAURI_SIGNING_PRIVATE_KEY (its password in TAURI_SIGNING_PRIVATE_KEY_PASSWORD) and needs
 # desktop/app/node_modules for that. GH=echo only shows the command; PUBKEY then stands in for the public key of the app.
 set -euo pipefail
@@ -20,7 +20,7 @@ cat > "$notes" <<TEXT
 
 For Macs with Apple silicon and macOS 13.5 or later. Open \`${images[0]}\` and drag Beamos to Applications.
 
-Apple has not checked this app, so macOS refuses to open it the first time. Close that message, open System Settings > Privacy & Security, scroll down to the line about Beamos, and click Open Anyway.
+The app is signed, and Apple has checked it for known malware.
 
 ## Server
 
