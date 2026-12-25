@@ -298,9 +298,13 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
             pipe = windows.OwnPipe()
             await web.NamedPipeSite(runner, pipe.renew()).start()
             async with ClientSession(connector=pipe, headers={"Authorization": "secret"}) as session:
-                with mock.patch.object(windows, "is_ours", return_value=False), self.assertRaises(ClientError):
-                    await session.get("http://relay/")
-                self.assertEqual(got, [])
+                for answer in ({"return_value": False}, {"side_effect": OSError("Windows does not say")}):
+                    with mock.patch.object(windows, "is_ours", **answer), self.assertRaises((ClientError, OSError)):
+                        await session.get("http://relay/")
+                    self.assertEqual(got, [])
+                    async with asyncio.timeout(5):
+                        while runner.server.connections:  # it hangs up as well
+                            await asyncio.sleep(0.05)
                 async with session.get("http://relay/") as reply:
                     self.assertEqual(await reply.text(), "ok")
             await runner.cleanup()

@@ -104,7 +104,10 @@ class OwnPipe(aiohttp.NamedPipeConnector):
 
     async def _create_connection(self, req, traces, timeout):
         protocol = await super()._create_connection(req, traces, timeout)
-        if not is_ours(protocol.transport.get_extra_info("pipe").handle):
+        try:
+            if not is_ours(protocol.transport.get_extra_info("pipe").handle):
+                raise aiohttp.ClientConnectionError("the pipe belongs to somebody else")
+        except BaseException:  # also when Windows does not say whose it is
             protocol.close()
-            raise aiohttp.ClientConnectionError("the pipe belongs to somebody else")
+            raise
         return protocol
