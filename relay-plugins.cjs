@@ -48,6 +48,8 @@ function describe(dir, error) {
   return text.split('\n')[0]
     .replaceAll(dir + path.sep, '')
     .replace(/(https?:\/\/[^\s'"`?#]*)[?#][^\s'"`]*/g, '$1')
+    .replace(/(['"`])(?:[a-z]:[\\/]|\\\\)[^'"`]*\1/gi, '$1[path]$1') // Windows paths, before the rules for / take a part of them
+    .replace(/(?:(?<!\w)[a-z]:[\\/]|\\\\)[^\s'"`]+/gi, '[path]')
     .replace(/(['"`])(?:file:\/\/)?\/(?!\/)[^'"`]*\1/g, '$1[path]$1')
     .replace(/(?:file:\/\/|(?<![\w.\/-]))\/(?!\/)[^\s'"`]+/g, '[path]')
     .replace(/[\p{C}\u2028\u2029]/gu, '') || 'unknown error';

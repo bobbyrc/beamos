@@ -349,10 +349,17 @@ test('changed code runs on the next load, including a helper, and a helper moved
 }));
 
 test('describe shows the plugin path as relative and hides other absolute paths', () => {
-  const dir = '/srv/store/installed/hello';
-  assert.equal(describe(dir, new Error(`Cannot find module '${dir}/relay.cjs'`)), "Cannot find module 'relay.cjs'");
+  const dir = path.resolve('/srv/store/installed/hello');
+  assert.equal(describe(dir, new Error(`Cannot find module '${path.join(dir, 'relay.cjs')}'`)), "Cannot find module 'relay.cjs'");
   assert.equal(describe(dir, new Error('ENOENT: no such file, open /etc/hosts')), 'ENOENT: no such file, open [path]');
   assert.equal(describe(dir, new Error('cannot open "/Users/a b/c.cjs" or \'file:///x y/z\'')), 'cannot open "[path]" or \'[path]\'');
+});
+
+test('describe hides Windows paths', () => {
+  for (const [text, shown] of [
+    ["open 'C:\\Users\\a b\\c.cjs'", "open '[path]'"], ['open C:\\Users\\a\\c.cjs failed', 'open [path] failed'],
+    ['at file:///C:/Users/a/c.cjs', 'at [path]'], ['open d:/x.cjs', 'open [path]'], ['read "\\\\server\\share\\x"', 'read "[path]"'],
+  ]) assert.equal(describe('/srv/hello', new Error(text)), shown);
 });
 
 test('describe leaves URLs and slashed words alone, keeps one line, and survives a message that throws', () => {
