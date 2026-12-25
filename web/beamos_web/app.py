@@ -242,7 +242,8 @@ async def app_open(request: web.Request) -> web.Response:
     # Not a 302: a SameSite=Strict cookie is not sent on a redirect that another program started.
     resp = web.Response(text='<!doctype html><meta http-equiv="refresh" content="0;url=/">', content_type="text/html")
     session = request.app[STORE].create()
-    resp.set_cookie(request.app[COOKIE_NAME], session.id, path="/", secure=True, httponly=True, samesite="Strict")
+    # Not Secure: WebKit on macOS 15 drops such a cookie on http://127.0.0.1, the only address an app has.
+    resp.set_cookie(request.app[COOKIE_NAME], session.id, path="/", secure=False, httponly=True, samesite="Strict")
     log.info("app window signed in")
     return resp
 

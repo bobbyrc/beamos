@@ -1186,8 +1186,8 @@ ends with the browser; the server expires it after 12 h anyway).
 **Desktop app.** `create_app(app_keys=OneTimeKeys())` is for an app that opens its own window; no environment variable turns
 it on, so a server never has it. The app makes a key, valid once and for 60 seconds, and opens
 `GET /app/open?key=<key>`, which starts a session and goes to `/`; a used, old or wrong key gets `403`. The cookie is then
-named `beamos`, because WebKit drops a `__Host-` cookie on `http://127.0.0.1`; its attributes stay the same. Sessions last
-until the app quits. `/api/login` and `/api/password` do not exist, `GET /api/session` also has `"app": true`, and the page
+named `beamos` and has no `Secure`, because WebKit drops a `__Host-` cookie on `http://127.0.0.1`, and on macOS 15 every
+`Secure` one; its other attributes stay the same. Sessions last until the app quits. `/api/login` and `/api/password` do not exist, `GET /api/session` also has `"app": true`, and the page
 hides the password form, the Password section and `Sign out`.
 
 With `create_app(app_update=…)` the app also has these, and the page shows Updates in Settings. On a server they are `404`.
