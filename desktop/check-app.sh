@@ -15,6 +15,7 @@ wait_for() { # what, command...
     sleep 1
   done
   echo "FAIL: $what" >&2
+  "$@" >&2 || true # once more, to see why
   return 1
 }
 signed_in() { [ "$(grep -c 'app window signed in' "$log")" = "$1" ]; }
@@ -31,25 +32,37 @@ echo "ok: the page answers"
 browser() { ls "$HOME/Library/Application Support/io.github.bobbyrc.beamos/browser/"chromium_headless_shell-*/INSTALLATION_COMPLETE; }
 wait_for "the hidden browser is downloaded" browser
 
-# A click in the page, as a person or VoiceOver does it.
+# A click in the page, as VoiceOver does it. A failure lists what the page has.
 press() {
   osascript - "$1" <<'AS'
 on run {wanted}
-  tell application "System Events" to tell process "beamos-app"
+  set seen to ""
+  tell application "System Events" to tell (first process whose bundle identifier is "io.github.bobbyrc.beamos")
     repeat with thing in (get entire contents of window 1)
       try
-        if role of thing is in {"AXLink", "AXButton"} and (title of thing is wanted or description of thing is wanted) then
-          perform action "AXPress" of thing
-          return
+        if role of thing is in {"AXLink", "AXButton"} then
+          set texts to {title of thing, description of thing}
+          try
+            set end of texts to value of static text 1 of thing
+          end try
+          if wanted is in texts then
+            perform action "AXPress" of thing
+            return
+          end if
+          repeat with one in texts
+            set seen to seen & one & ", "
+          end repeat
         end if
       end try
     end repeat
   end tell
-  error "no " & wanted
+  error "no " & wanted & " among: " & seen
 end run
 AS
 }
-opened() { [ "$(osascript -e 'tell application "Safari" to get URL of tabs of windows' | grep -o 'github\.com/login' | wc -l | tr -d ' ')" = 1 ]; }
+tabs() { osascript -e 'tell application "Safari" to get URL of tabs of windows' | { grep -o 'github\.com/login' || true; } | wc -l; }
+opened() { [ $(tabs) = $((before + 1)) ]; }
+before=$(tabs)
 wait_for "the page shows its tabs" press Plugins
 wait_for "the GitHub sign-in starts" press "Sign in to GitHub"
 wait_for "a link to another site can be clicked" press "Open GitHub"
