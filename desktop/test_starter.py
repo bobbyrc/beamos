@@ -23,6 +23,8 @@ HERE = Path(__file__).resolve().parent
 # Notes each start, then runs until its stdin closes, as the relay does.
 FAKE_NODE = f"""#!{sys.executable}
 import json, os, sys
+if "install" in sys.argv:
+    sys.exit()
 with open(os.path.join(os.path.dirname(__file__), "starts"), "a") as f:
     f.write(json.dumps({{"pid": os.getpid(), "args": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
 sys.stdin.read()
@@ -157,7 +159,7 @@ class Parts(Case):
             job.cancel()
             await asyncio.gather(job, return_exceptions=True)
 
-        with mock.patch.dict(os.environ, BEAMOS_NODE=str(self.node)):
+        with mock.patch.object(starter, "NODE", str(self.node)):
             asyncio.run(scenario())
         for start, host in zip(self.starts(), ("127.0.0.1", "localhost")):
             self.assertEqual(start["env"]["BEAMOS_BASE_URL"], f"http://{host}:{start['env']['BEAMOS_PORT']}")
@@ -166,6 +168,33 @@ class Parts(Case):
     def test_the_relay_gets_another_port_when_its_own_is_taken(self):
         with socket.create_server(("127.0.0.1", 0)) as taken, mock.patch.object(starter, "RELAY_PORT", taken.getsockname()[1]):
             self.assertNotEqual(starter.free_port("127.0.0.1"), starter.RELAY_PORT)
+
+    def test_the_browser_download_shows_its_progress_and_is_tried_again(self):
+        executable(self.node, f"""#!{sys.executable}
+import os, sys, time
+assert sys.argv[2:] == ["install", "--only-shell", "chromium"] and os.environ["PLAYWRIGHT_BROWSERS_PATH"].endswith("/browser")
+here = os.path.dirname(__file__)
+print("|■■■        |  30% of 102.6 MiB", flush=True)
+while not os.path.exists(here + "/go"):
+    time.sleep(0.02)
+os.unlink(here + "/go")
+sys.exit(0 if os.path.exists(here + "/works") else 1)
+""")
+        browser = starter.Browser(self.dir / "browser")
+
+        async def scenario():
+            job = asyncio.create_task(browser.run(wait=0.5))
+            await asyncio.to_thread(until, lambda: "30%" in (browser.notice or ""))
+            (self.dir / "go").touch()
+            await asyncio.to_thread(until, lambda: "try again" in browser.notice)
+            await asyncio.to_thread(until, lambda: "30%" in browser.notice)
+            (self.dir / "works").touch()
+            (self.dir / "go").touch()
+            await job
+
+        with mock.patch.object(starter, "NODE", str(self.node)):
+            asyncio.run(scenario())
+        self.assertIsNone(browser.notice)
 
     def test_stays_awake_only_during_a_cast(self):
         executable(self.dir / "caffeinate", FAKE_NODE.replace("sys.stdin.read()", "import time; time.sleep(60)"))

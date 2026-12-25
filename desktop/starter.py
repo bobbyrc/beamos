@@ -6,12 +6,13 @@ The window that starts this reads one JSON object per line from stdout: {"event"
 the window in, once. It writes `open` to stdin to get another one, and closes stdin to stop everything. Logs go to stderr, and
 never hold such an address: do not put it in one, nor in the arguments of a program, where every user of the computer can see it.
 
-Environment: BEAMOS_NODE (default `node`) and PLAYWRIGHT_BROWSERS_PATH (default: where Playwright keeps its browsers)."""
+Environment: BEAMOS_NODE (default `node`)."""
 
 import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import signal
 import socket
@@ -35,7 +36,8 @@ from beamos_web.discovery import Prober
 RELAY_PORT = 18763  # the usual one, when nothing else on this computer has it
 LOOPBACK = "127.0.0.1"
 CAFFEINATE = "/usr/bin/caffeinate"
-KEPT_ENV = ("PATH", "HOME", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH")  # the relay gets nothing else of the user's environment
+NODE = os.environ.get("BEAMOS_NODE", "node")
+KEPT_ENV = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}  # all that the relay gets of the user's environment
 log = logging.getLogger("beamos_desktop")
 
 
@@ -66,7 +68,7 @@ class Relay:
 
     def __init__(self, host: str, env: dict[str, str]) -> None:
         self.host = host
-        self._env = {**{k: os.environ[k] for k in KEPT_ENV if k in os.environ}, **env}
+        self._env = {**KEPT_ENV, **env}
         self._process: asyncio.subprocess.Process | None = None
 
     async def run(self) -> None:
@@ -77,7 +79,7 @@ class Relay:
                 try:
                     port = free_port(self.host)
                     self._process = await asyncio.create_subprocess_exec(
-                        os.environ.get("BEAMOS_NODE", "node"), "-r", str(ROOT / "desktop" / "parent.cjs"), str(ROOT / "service.cjs"),
+                        NODE, "-r", str(ROOT / "desktop" / "parent.cjs"), str(ROOT / "service.cjs"),
                         stdin=asyncio.subprocess.PIPE, stdout=sys.stderr, cwd=ROOT,
                         env={**self._env, "BEAMOS_HOST": self.host, "BEAMOS_PORT": str(port), "BEAMOS_BASE_URL": f"http://{self.host}:{port}"})
                     log.warning("relay ended code=%s", await self._process.wait())
@@ -104,6 +106,42 @@ class Relay:
         except TimeoutError:
             process.kill()
             await process.wait()
+
+
+class Browser:
+    """Downloads the relay's browser when the version this app needs is not in the folder, and removes an older one."""
+
+    def __init__(self, folder: Path) -> None:
+        self._folder = folder
+        self.notice: str | None = None  # what the page says until it is there
+
+    async def run(self, wait: float = 5) -> None:
+        while not await self._install():
+            log.warning("no browser yet, trying again in %s s", wait)
+            self.notice = "Beamos could not download the browser that opens web pages for a cast. It will try again by itself."
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, 300)
+        self.notice = None
+
+    async def _install(self) -> bool:
+        process, percent = None, 0
+        try:
+            process = await asyncio.create_subprocess_exec(
+                NODE, str(ROOT / "node_modules" / "playwright" / "cli.js"), "install", "--only-shell", "chromium",
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=sys.stderr,
+                env={**KEPT_ENV, "PLAYWRIGHT_BROWSERS_PATH": str(self._folder)})
+            async for line in process.stdout:
+                if progress := re.search(rb"(\d+)% of", line):
+                    percent = max(percent, int(progress[1]))  # a small second download starts again at 0
+                    self.notice = f"Beamos is downloading the browser that opens web pages for a cast: {percent}%."
+            return await process.wait() == 0
+        except OSError as exc:
+            log.error("the browser download did not start: %s", exc.strerror)
+            return False
+        finally:
+            if process is not None and process.returncode is None:
+                process.terminate()
+                await process.wait()
 
 
 async def stay_awake(casting, every: float = 5) -> None:
@@ -153,11 +191,13 @@ async def main(state: Path, run: Path) -> None:
         "BEAMOS_WEB_PASSWORD_HASH": auth.hash_password(secrets.token_urlsafe(24)),  # nobody can use it: an app has no login
     })
     keys = auth.OneTimeKeys()
+    browser = Browser(state / "browser")
     controller = RoutingController(**controllers(config.state_dir))
     app = create_app(config, controller, prober=Prober(serial=controller.serial),
-                     plugins_dir=ROOT / "web" / "plugins", plugin_store=state / "plugins", app_keys=keys)
+                     plugins_dir=ROOT / "web" / "plugins", plugin_store=state / "plugins", app_keys=keys, app_notice=lambda: browser.notice)
     relay = Relay(lan_address(), {
         "BEAMOS_TOKEN": token, "BEAMOS_API_SOCKET": api, "BEAMOS_PLUGIN_STORE": str(state / "plugins"),
+        "PLAYWRIGHT_BROWSERS_PATH": str(state / "browser"),
         "BEAMOS_BROWSER_FILTER": "1", "BEAMOS_PUBLIC_HTTPS": "1", "BEAMOS_TCP_VIDEO_ONLY": "1"})
     stop = asyncio.Event()
 
@@ -178,7 +218,7 @@ async def main(state: Path, run: Path) -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
     async with asyncio.TaskGroup() as group:  # one job that fails ends them all, so the window sees us end instead of waiting
-        jobs = [group.create_task(relay.run())]
+        jobs = [group.create_task(relay.run()), group.create_task(browser.run())]
         runner = web.AppRunner(app, access_log=None)  # an access log would hold the sign-in address
         try:
             await runner.setup()

@@ -133,6 +133,16 @@ test('no TVs: Watch says to add one, and Cast says so too', async () => {
   }
 });
 
+test('a notice of the app shows until it is gone', () => withPage({}, async page => {
+  let notice = '<b>Downloading</b>: 30%.';
+  await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+    cast: { phase: 'idle' }, relay: { reachable: true, state: 'idle', streamId: null, error: null }, notice }) }));
+  await page.waitForSelector('#app-notice', { state: 'visible' });
+  assert.equal(await page.locator('#app-notice').textContent(), notice);
+  notice = undefined;
+  await page.waitForSelector('#app-notice', { state: 'hidden' });
+}));
+
 test('the app has no password form, password section or Sign out', async () => {
   const context = await browser.newContext();
   try {
