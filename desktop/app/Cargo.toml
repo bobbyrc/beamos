@@ -1,0 +1,15 @@
+[package]
+name = "beamos-app"
+version = "0.0.0"
+edition = "2024"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde_json = "1"
+tauri = { version = "2", features = ["image-png", "tray-icon"] }
+
+[profile.release]
+lto = true
+strip = true

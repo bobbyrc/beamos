@@ -1,0 +1,17 @@
+{
+  "productName": "Beamos",
+  "version": "0.0.0",
+  "identifier": "io.github.bobbyrc.beamos",
+  "build": { "frontendDist": "page" },
+  "app": {
+    "windows": [],
+    "security": { "csp": "default-src 'none'; style-src 'unsafe-inline'" }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "category": "Video",
+    "icon": ["icons/icon.icns"],
+    "macOS": { "minimumSystemVersion": "13.5", "signingIdentity": "-" }
+  }
+}
