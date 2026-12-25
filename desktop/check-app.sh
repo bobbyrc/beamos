@@ -25,8 +25,11 @@ open "$app"
 wait_for "the window signs in" signed_in 1
 wait_for "the relay runs" grep -q '"event":"listening"' "$log"
 port=$(lsof -nP -a -c python -iTCP@127.0.0.1 -sTCP:LISTEN -Fn | sed -n 's/^n127\.0\.0\.1://p')
-curl -fsS "http://127.0.0.1:$port/" | grep -q '<title>Beamos'
+page=$(curl -fsS "http://127.0.0.1:$port/")
+[[ $page = *"<title>Beamos"* ]]
 echo "ok: the page answers"
+browser() { ls "$HOME/Library/Application Support/io.github.bobbyrc.beamos/browser/"chromium_headless_shell-*/INSTALLATION_COMPLETE; }
+wait_for "the hidden browser is downloaded" browser
 
 osascript -e 'tell application "System Events" to keystroke "w" using command down'
 sleep 2
