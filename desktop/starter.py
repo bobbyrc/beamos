@@ -3,7 +3,9 @@
     python3 desktop/starter.py STATE_FOLDER
 
 The window that starts this reads one JSON object per line from stdout: {"event": "open", "url": ...} is an address that signs
-the window in, once. It writes `open` to stdin to get another one, and closes stdin to stop everything. Logs go to stderr, and
+the window in, once. It writes `open` to stdin to get another one, and closes stdin to stop everything. About updates, which are the
+window's work, the page's wishes go out as `update-check`, `update-install` and `update-auto`, and `casting` names the TV of a cast;
+`update {...}` on stdin is what the page shows. Logs go to stderr, and
 never hold such an address: do not put it in one, nor in the arguments of a program, where every user of the computer can see it.
 
 Environment: BEAMOS_NODE (default `node`)."""
@@ -144,6 +146,41 @@ class Browser:
                 await process.wait()
 
 
+def say(event: str, **fields) -> None:
+    print(json.dumps({"event": event, **fields}), flush=True)
+
+
+class Updates:
+    """Carries the page's wishes to the window, and what the window answers to the page."""
+
+    def __init__(self) -> None:
+        self.view: dict = {}
+        self.casting = lambda: None  # the TV that plays, or None
+        self._told = None
+
+    def ask(self, what: str) -> None:
+        self.tell_casting()  # the window's dialog says whether a cast would end
+        say(f"update-{what}")
+
+    def set_auto(self, on: bool) -> None:
+        say("update-auto", on=on)
+
+    def tell_casting(self) -> None:
+        if (tv := self.casting()) != self._told:
+            self._told = tv
+            say("casting", tv=tv)
+
+    @property
+    def notice(self) -> str | None:
+        found = self.view.get("phase") == "available" and self.view.get("version")
+        return f"Beamos {found} is available. See Updates in Settings." if found else None
+
+    async def run(self) -> None:
+        while True:
+            self.tell_casting()
+            await asyncio.sleep(1)
+
+
 async def stay_awake(casting, every: float = 5) -> None:
     """Holds off idle sleep during a cast. caffeinate watches our process id, so a crash cannot leave it on."""
     awake = None
@@ -191,10 +228,10 @@ async def main(state: Path, run: Path) -> None:
         "BEAMOS_WEB_PASSWORD_HASH": auth.hash_password(secrets.token_urlsafe(24)),  # nobody can use it: an app has no login
     })
     keys = auth.OneTimeKeys()
-    browser = Browser(state / "browser")
+    browser, updates = Browser(state / "browser"), Updates()
     controller = RoutingController(**controllers(config.state_dir))
     app = create_app(config, controller, prober=Prober(serial=controller.serial),
-                     plugins_dir=ROOT / "web" / "plugins", plugin_store=state / "plugins", app_keys=keys, app_notice=lambda: browser.notice)
+                     plugins_dir=ROOT / "web" / "plugins", plugin_store=state / "plugins", app_keys=keys, app_notice=lambda: browser.notice or updates.notice, app_update=updates)
     relay = Relay(lan_address(), {
         "BEAMOS_TOKEN": token, "BEAMOS_API_SOCKET": api, "BEAMOS_PLUGIN_STORE": str(state / "plugins"),
         "PLAYWRIGHT_BROWSERS_PATH": str(state / "browser"),
@@ -202,18 +239,23 @@ async def main(state: Path, run: Path) -> None:
     stop = asyncio.Event()
 
     def say_open() -> None:
-        print(json.dumps({"event": "open", "url": f"{origin}/app/open?key={keys.create()}"}), flush=True)
+        say("open", url=f"{origin}/app/open?key={keys.create()}")
 
     async def listen_to_window() -> None:
-        reader = asyncio.StreamReader()
+        reader = asyncio.StreamReader(limit=1 << 20)  # release notes come in one line
         await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
         while line := await reader.readline():
             if line.strip() == b"open":
                 say_open()
+            elif line.startswith(b"update "):
+                updates.view = json.loads(line[7:])
         stop.set()
 
-    def casting() -> bool:
-        return app[CAST].snapshot()["phase"] in ACTIVE | {"playing", "paused"}
+    def casting() -> str | None:
+        cast = app[CAST].snapshot()
+        return cast["tv"]["name"] if cast["phase"] in ACTIVE | {"playing", "paused"} else None
+
+    updates.casting = casting
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
@@ -224,7 +266,7 @@ async def main(state: Path, run: Path) -> None:
             await runner.setup()
             await web.SockSite(runner, listener).start()
             suggest_network(app, relay.host)
-            jobs += [group.create_task(job) for job in (listen_to_window(), follow_address(app, relay))]
+            jobs += [group.create_task(job) for job in (listen_to_window(), follow_address(app, relay), updates.run())]
             if sys.platform == "darwin":
                 jobs.append(group.create_task(stay_awake(casting)))
             say_open()

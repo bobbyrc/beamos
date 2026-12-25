@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the macOS app for Apple silicon: build.sh WORK_FOLDER [VERSION]. The app and its disk image end up in WORK_FOLDER/out.
+# Builds the macOS app for Apple silicon: build.sh WORK_FOLDER [VERSION]. The app, its disk image and the archive for updates end up in WORK_FOLDER/out.
 # Needs Node, npm and Rust. Everything it downloads goes into WORK_FOLDER. It signs ad hoc only, without an identity.
 set -euo pipefail
 mkdir -p "$1"
@@ -50,4 +50,5 @@ npm ci --no-audit --no-fund
 CI=true CARGO_TARGET_DIR=$W/target npx tauri build --config \
   "{\"version\":\"$VERSION\",\"bundle\":{\"resources\":{\"$C/\":\"core/\"}}}" -- --locked
 cp -R "$W/target/release/bundle/macos/Beamos.app" "$W"/target/release/bundle/dmg/*_"$VERSION"_*.dmg "$W/out/"
+COPYFILE_DISABLE=1 tar -czf "$W/out/Beamos.app.tar.gz" -C "$W/out" Beamos.app
 du -sh "$W"/out/*

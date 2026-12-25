@@ -94,7 +94,16 @@
     bufError: $("buffer-error"),
     bufSubmit: $("buffer-submit"),
     bufResult: $("buffer-result"),
-    bufWarning: $("buffer-warning")
+    bufWarning: $("buffer-warning"),
+    updates: $("updates"),
+    upInstalled: $("updates-installed"),
+    upStatus: $("updates-status"),
+    upProgress: $("updates-progress"),
+    upNotes: $("updates-notes"),
+    upError: $("updates-error"),
+    upAuto: $("updates-auto"),
+    upInstall: $("updates-install"),
+    upCheck: $("updates-check")
   };
 
   var seq = 0;
@@ -391,6 +400,7 @@
     loadTvs();
     loadClients();
     loadBuffer();
+    pollUpdate();
   }
 
   // Remove flow
@@ -1439,6 +1449,8 @@
 
   function reset() {
     seq++;
+    clearTimeout(updateTimer);
+    els.updates.hidden = true;
     stopTimer();
     stopFind();
     clearFind();
@@ -1479,6 +1491,66 @@
     });
     setBusy(els.pwSubmit, false);
   }
+
+  // Updates of the desktop app. The app does the work and sends this text; an install waits for a click in its own dialog.
+  var UPDATE_STATUS = {
+    off: "This build does not update itself.",
+    checking: "Checking\u2026",
+    asking: "Beamos asks in its window on your computer whether to install.",
+    waiting: "The update is installed when the cast stops.",
+    downloading: "Downloading\u2026",
+    installing: "Installing. Beamos opens again by itself."
+  };
+  var updateTimer = null;
+
+  // Written only when changed: this runs every second, and a status line is read out when it is written.
+  function put(node, property, value) {
+    if (node[property] !== value) node[property] = value;
+  }
+
+  function showUpdate(data) {
+    var idle = data.phase === "idle" || data.phase === "available";
+    var checked = data.lastCheck ? "Last checked " + new Date(data.lastCheck * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) + "." : "Not checked yet.";
+    var status = data.phase === "available" ? "Beamos " + data.version + " is available."
+      : data.phase === "idle" ? (data.lastCheck && !data.error ? "Beamos is up to date." : "") : UPDATE_STATUS[data.phase];
+    put(els.upInstalled, "textContent", "Beamos " + data.installed + (data.phase === "off" ? "." : ". " + checked));
+    put(els.upStatus, "textContent", status || "");
+    put(els.upProgress, "hidden", data.phase !== "downloading");
+    put(els.upProgress, "value", data.percent);
+    put(els.upNotes, "textContent", data.notes || "");
+    put(els.upNotes, "hidden", !data.notes);
+    put(els.upError, "textContent", data.error);
+    put(els.upError, "hidden", !data.error);
+    put(els.upAuto, "checked", data.auto);
+    put(els.upAuto.parentNode, "hidden", data.phase === "off");
+    put(els.upInstall, "hidden", data.phase !== "available");
+    put(els.upCheck, "hidden", data.phase === "off");
+    put(els.upCheck, "disabled", !idle);
+    put(els.updates, "hidden", false);
+  }
+
+  function pollUpdate() {
+    clearTimeout(updateTimer);
+    if (!BW.app || els.updates.closest("main").hidden) return;
+    var my = seq;
+    send("GET", "/api/app/update").then(function (res) {
+      if (my !== seq || !res) return;
+      if (res.status === 200 && res.data.phase) showUpdate(res.data);
+      updateTimer = setTimeout(pollUpdate, 1000);
+    }, function () {
+      if (my === seq) updateTimer = setTimeout(pollUpdate, 1000);
+    });
+  }
+
+  function askUpdate(method, path, body) {
+    send(method, "/api/app/update/" + path, body).then(pollUpdate, function () {
+      BW.setError(els.upError, null, NETWORK);
+    });
+  }
+
+  els.upCheck.addEventListener("click", function () { askUpdate("POST", "check", {}); });
+  els.upInstall.addEventListener("click", function () { askUpdate("POST", "install", {}); });
+  els.upAuto.addEventListener("change", function () { askUpdate("PUT", "auto", { on: els.upAuto.checked }); });
 
   // The panel helpers each kind's file gets as its ui argument (see static/devices/<kind>.js).
   var ui = {

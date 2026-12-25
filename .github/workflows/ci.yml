@@ -127,14 +127,21 @@ jobs:
           fi
           bash desktop/build.sh "$RUNNER_TEMP/app" "$version"
           mkdir app
-          cp "$RUNNER_TEMP"/app/out/*.dmg "app/Beamos-$version-${GITHUB_SHA:0:7}-arm64.dmg"
+          name=app/Beamos-$version-${GITHUB_SHA:0:7}-arm64
+          cp "$RUNNER_TEMP"/app/out/*.dmg "$name.dmg"
+          cp "$RUNNER_TEMP/app/out/Beamos.app.tar.gz" "$name.app.tar.gz"
       - run: bash desktop/check-app.sh "$RUNNER_TEMP/app/out/Beamos.app"
       - name: Rehearse the release
-        run: GH=echo bash .github/release.sh v0.0.0 app
+        run: |
+          # With a key made for this one run. The real one is only in the release job.
+          (cd desktop/app && npx --no-install tauri signer generate --ci -p "" -w "$RUNNER_TEMP/key" > /dev/null)
+          cp -R app "$RUNNER_TEMP/rehearsal"
+          TAURI_SIGNING_PRIVATE_KEY=$(cat "$RUNNER_TEMP/key") TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" PUBKEY=$(cat "$RUNNER_TEMP/key.pub") \
+            GH=echo bash .github/release.sh v0.0.0 "$RUNNER_TEMP/rehearsal"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app
-          path: app/*.dmg
+          path: app/
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
@@ -303,6 +310,7 @@ jobs:
     needs: [publish, app]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    environment: release # holds the updater's key
     permissions:
       contents: write
     steps:
@@ -313,7 +321,14 @@ jobs:
         with:
           name: app
           path: app/
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: desktop/app
       - run: bash .github/release.sh "$GITHUB_REF_NAME" app
         env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

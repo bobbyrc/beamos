@@ -13,5 +13,12 @@
     "category": "Video",
     "icon": ["icons/icon.icns"],
     "macOS": { "minimumSystemVersion": "13.5", "signingIdentity": "-" }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "endpoints": ["https://github.com/bobbyrc/beamos/releases/latest/download/latest.json"]
+    }
   }
 }

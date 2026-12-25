@@ -1,7 +1,9 @@
 """Runs starter.py with a stand-in for the relay. No network, no TV and no browser."""
 
 import asyncio
+import contextlib
 import http.cookiejar
+import io
 import json
 import os
 import shutil
@@ -84,9 +86,12 @@ class Starter(Case):
         self.assertEqual(message["event"], "open")
         return message["url"]
 
-    def signed_in(self, url):
-        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(
+    def opener(self):
+        return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(
             http.cookiejar.DefaultCookiePolicy(secure_protocols=("http", "https")))))  # as browsers treat 127.0.0.1
+
+    def signed_in(self, url):
+        opener = self.opener()
         try:
             opener.open(url, timeout=10).read()
         except urllib.error.HTTPError as error:
@@ -108,7 +113,15 @@ class Starter(Case):
         self.assertFalse(self.signed_in(first), "a link works once")
         process.stdin.write("open\n")
         process.stdin.flush()
-        self.assertTrue(self.signed_in(self.link(process)))
+        second = self.link(process)
+        opener = self.opener()
+        opener.open(second, timeout=10).read()
+        view = {"phase": "available", "version": "1.1.0", "notes": "long " * 20_000}
+        process.stdin.write(f"update {json.dumps(view)}\n")
+        process.stdin.flush()
+        read = lambda path: json.load(opener.open(second.split("/app/")[0] + path, timeout=10))
+        until(lambda: read("/api/app/update") == view)
+        self.assertIn("1.1.0 is available", read("/api/status")["notice"])
 
         self.assertEqual(relay["env"]["BEAMOS_BROWSER_FILTER"], "1")
         self.assertEqual(relay["env"]["BEAMOS_TCP_VIDEO_ONLY"], "1")
@@ -195,6 +208,23 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
         with mock.patch.object(starter, "NODE", str(self.node)):
             asyncio.run(scenario())
         self.assertIsNone(browser.notice)
+
+    def test_the_window_hears_of_a_cast_before_it_is_asked_to_install(self):
+        updates, tv = starter.Updates(), None
+        updates.casting = lambda: tv
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            updates.ask("check")
+            tv = "Den"
+            updates.ask("install")
+            updates.set_auto(False)
+        self.assertEqual([json.loads(line) for line in said.getvalue().splitlines()], [
+            {"event": "update-check"}, {"event": "casting", "tv": "Den"}, {"event": "update-install"}, {"event": "update-auto", "on": False}])
+
+    def test_an_update_must_carry_its_version_in_the_signature(self):
+        updater = json.loads((HERE / "app" / "tauri.conf.json").read_text())["plugins"]["updater"]
+        self.assertIs(updater["requireSignedVersion"], True)
+        self.assertNotIn("dangerousInsecureTransportProtocol", updater)
 
     def test_stays_awake_only_during_a_cast(self):
         executable(self.dir / "caffeinate", FAKE_NODE.replace("sys.stdin.read()", "import time; time.sleep(60)"))

@@ -931,8 +931,36 @@ input.pin-input {
   font: 400 var(--t-meta) var(--font);
 }
 
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.check input,
+#updates-progress {
+  accent-color: var(--accent);
+}
+
+#updates-progress {
+  width: 100%;
+}
+
+#updates p {
+  margin: 0;
+}
+
+.update-notes {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  max-height: 12rem;
+  overflow-y: auto;
+}
+
 .app-notice {
   margin: 0;
+  background: var(--accent-soft);
+  color: var(--text);
 }
 
 .note-warning {

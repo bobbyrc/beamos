@@ -1187,6 +1187,17 @@ named `beamos`, because WebKit drops a `__Host-` cookie on `http://127.0.0.1`; i
 until the app quits. `/api/login` and `/api/password` do not exist, `GET /api/session` also has `"app": true`, and the page
 hides the password form, the Password section and `Sign out`.
 
+With `create_app(app_update=…)` the app also has these, and the page shows Updates in Settings. On a server they are `404`.
+
+| Route | Needs | Answer |
+|---|---|---|
+| `GET /api/app/update` | session | `200` with what the app last said: `{"installed", "auto", "lastCheck", "phase", "percent", "error", "version", "notes"}`, or `{}` before that. `version`, `notes` and `error` are plain text, written elsewhere: the page never treats them as HTML |
+| `POST /api/app/update/check`, `POST /api/app/update/install` `{}` | session+CSRF | `202`; `400 bad_request` for any field |
+| `PUT /api/app/update/auto` `{"on": bool}` | session+CSRF | `202`; `400 bad_request` |
+
+They only pass a wish on. The app decides which version, from where, and installs nothing before a click in its own dialog,
+because a plugin's code in the page can send the same requests.
+
 Mutating requests (`POST`, `DELETE`) must carry `Origin` equal to `BEAMOS_WEB_ORIGIN` (else `403
 csrf_failed`); authenticated ones also need `X-CSRF-Token` equal to the session's token. The order is
 session (`401 unauthorized`), Origin, then CSRF token, and only then the route's own checks (for
