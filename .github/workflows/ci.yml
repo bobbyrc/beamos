@@ -62,6 +62,8 @@ jobs:
         working-directory: web
       - run: python -m unittest discover -s tests -t .
         working-directory: web
+      - run: python -m unittest test_starter
+        working-directory: desktop
 
   build:
     name: Build ${{ matrix.arch }} images
