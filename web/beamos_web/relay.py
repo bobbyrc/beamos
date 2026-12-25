@@ -28,7 +28,8 @@ def _bad_response() -> RelayError:
     return RelayError("relay_bad_response")
 
 
-def _validate(body: Any) -> dict:
+def _validate(body: Any, playlist_url: bool = True) -> dict:
+    """playlist_url: a ready stream must name its LAN playlist. The one for a browser has none."""
     if not isinstance(body, dict):
         raise _bad_response()
     state = body.get("state")
@@ -41,12 +42,16 @@ def _validate(body: Any) -> dict:
         raise _bad_response()
     if state != "idle" and not (isinstance(stream_id, str) and stream_id):
         raise _bad_response()
-    if state == "ready":
+    if state == "ready" and playlist_url:
         if not isinstance(playlist, str):
             raise _bad_response()
     elif playlist is not None:
         raise _bad_response()
     return body
+
+
+def _device_body(body: Any) -> dict:
+    return _validate(body, playlist_url=False)
 
 
 _PLUGIN_SOURCES = ("built-in", "installed")
@@ -106,7 +111,7 @@ class RelayClient:
             allow_redirects=False, **kwargs
         )
 
-    async def start(self, url: str | dict[str, str]) -> dict:
+    async def start(self, url: str | dict[str, str], device: bool = False) -> dict:
         if isinstance(url, dict):
             choice_id = url.get("choiceId")
             if set(url) != {"choiceId"} or not isinstance(choice_id, str) or len(choice_id) != 32 or any(c not in "0123456789abcdef" for c in choice_id):
@@ -118,15 +123,29 @@ class RelayClient:
             body = None
         if body is None:
             raise RelayError("relay_rejected")
+        if device:
+            return await self._call("POST", "/streams/device", {202}, _START_ERRORS, check=_device_body, json=body)
         return await self._call("POST", "/streams", {202}, _START_ERRORS, json=body)
 
     async def current(self) -> dict:
         return await self._call("GET", "/streams/current", {200}, _CURRENT_ERRORS)
 
-    async def stop(self, stream_id: str) -> dict:
-        return await self._call(
-            "DELETE", "/streams/current", {200}, _STOP_ERRORS, params={"streamId": stream_id}
-        )
+    async def device(self) -> dict | None:
+        """The stream for a browser; None when the relay is older than this route."""
+        try:
+            return await self._call("GET", "/streams/device", {200}, _CURRENT_ERRORS, check=_device_body)
+        except RelayError as failure:
+            if failure.status == 404:
+                return None
+            raise
+
+    def device_media(self, stream_id: str, name: str) -> Any:
+        """Its playlist or a segment, as an aiohttp context manager. The caller limits the time."""
+        return self.request("GET", f"/streams/device/{stream_id}/{name}", timeout=aiohttp.ClientTimeout(total=None))
+
+    async def stop(self, stream_id: str, device: bool = False) -> dict:
+        path, check = ("/streams/device", _device_body) if device else ("/streams/current", _validate)
+        return await self._call("DELETE", path, {200}, _STOP_ERRORS, check=check, params={"streamId": stream_id})
 
     async def get_clients(self) -> list[str] | None:
         return await self._call("GET", "/clients", {200}, dict(_AUTH), check=_clients_body)

@@ -37,12 +37,17 @@ async def serve_unix(app: web.Application, path: str) -> web.AppRunner:
     return runner
 
 
+FIXTURES = Path(__file__).parents[2] / "fixtures" / "tvplayer"  # 1 s MPEG-TS segments
+
+
 def _new_stream_id() -> str:
     return "s-" + secrets.token_hex(6)
 
 
 class SyntheticRelay:
-    """Implements the service contract. Controls: ready_after, fail_with, start_status,
+    """Implements the service contract. The stream for a browser: device_supported (False: a relay without its
+    routes), device_state, device_id, device_error, device_screen, device_sources (the bodies of its POSTs), device_media (the names
+    asked for). It becomes ready at the first poll and plays FIXTURES, one a second. Controls: ready_after, fail_with, start_status,
     replace_after, fail_polls (GET polls answered 500), next_response ((status, text) for the next call),
     clients / clients_status / clients_puts (GET and PUT /clients: the allowed-devices list),
     buffer / buffer_status / buffer_puts (the same for /buffer; status 404 is a relay without the route),
@@ -83,6 +88,14 @@ class SyntheticRelay:
         self.reloads = 0
         self.builtin_plugins: list[str] = []
         self._loaded: list[dict] | None = None  # the loaded set; changes only at a reload
+        self.device_supported = True
+        self.device_state = "idle"
+        self.device_id: str | None = None
+        self.device_error: str | None = None
+        self.device_screen: str | None = None
+        self.device_sources: list[dict] = []
+        self.device_media: list[str] = []
+        self._device_edge = 0
         self.stream_id: str | None = None
         self._state = "idle"
         self._error: str | None = None
@@ -106,6 +119,8 @@ class SyntheticRelay:
         app.router.add_post("/streams", self._post)
         app.router.add_get("/streams/current", self._get)
         app.router.add_delete("/streams/current", self._delete)
+        app.router.add_route("*", "/streams/device", self._device)
+        app.router.add_get("/streams/device/{id}/{name}", self._device_file)
         app.router.add_get("/clients", self._get_clients)
         app.router.add_put("/clients", self._put_clients)
         app.router.add_get("/buffer", self._buffer)
@@ -113,6 +128,52 @@ class SyntheticRelay:
         app.router.add_get("/plugins", self._plugins)
         app.router.add_post("/plugins/reload", self._reload)
         return app
+
+    async def _device(self, request: web.Request) -> web.Response:
+        if (denied := self._gate(request)) is not None:
+            return denied
+        if not self.device_supported:
+            return web.json_response({"error": "not_found"}, status=404)
+        status = 200
+        live = self.device_state in ("starting", "ready", "recovering")
+        if request.method == "POST":
+            if live:
+                return web.json_response({"error": "busy"}, status=409)
+            self.device_sources.append(await request.json())
+            self.device_id, self.device_state, self.device_error = secrets.token_hex(12), "starting", None
+            self._device_edge = int(time.monotonic()) - 6
+            status = 202
+        elif request.method == "DELETE":
+            if live and request.query.get("streamId") != self.device_id:
+                return web.json_response({"error": "stream_changed"}, status=409)
+            self.device_id, self.device_state, self.device_error = None, "idle", None
+        elif self.device_state == "starting":
+            self.device_state = "ready"
+        body = {"state": self.device_state, "error": self.device_error}
+        if self.device_id is not None:
+            body["streamId"] = self.device_id
+        if self.device_screen is not None:
+            body["screen"] = self.device_screen
+        return web.json_response(body, status=status)
+
+    async def _device_file(self, request: web.Request) -> web.Response:
+        if (denied := self._gate(request)) is not None:
+            return denied
+        name = request.match_info["name"]
+        self.device_media.append(name)
+        if request.match_info["id"] != self.device_id or self.device_state in ("idle", "failed"):
+            return web.json_response({"error": "not_found"}, status=404)
+        if name != "live.m3u8":
+            seq = int(name.removesuffix(".ts"))
+            return web.Response(body=(FIXTURES / f"{seq % 20:02d}.ts").read_bytes(), content_type="video/mp2t")
+        last = int(time.monotonic()) - self._device_edge
+        first = max(0, last - 60)
+        lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:1", f"#EXT-X-MEDIA-SEQUENCE:{first}",
+                 f"#EXT-X-DISCONTINUITY-SEQUENCE:{max(0, (first - 1) // 20)}"]
+        for seq in range(first, last):
+            lines += ["#EXT-X-DISCONTINUITY"] if seq and seq % 20 == 0 else []
+            lines += ["#EXTINF:1.000,", f"{seq}.ts"]
+        return web.Response(text="\n".join([*lines, ""]), content_type="application/vnd.apple.mpegurl")
 
     def _scan(self) -> list[dict]:
         entries = [{"name": name, "source": "built-in", "loaded": True, "error": None}
@@ -139,7 +200,7 @@ class SyntheticRelay:
     async def _reload(self, request: web.Request) -> web.Response:
         if (denied := self._gate(request)) is not None:
             return denied
-        if self._state not in ("idle", "failed"):
+        if self._state not in ("idle", "failed") or self.device_state not in ("idle", "failed"):
             return web.json_response({"error": "busy"}, status=409)
         self.reloads += 1
         self._loaded = self._scan()

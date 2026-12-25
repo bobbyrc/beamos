@@ -68,6 +68,10 @@ JSON. Home Assistant keeps using TCP, and so does the Apple TV, which fetches th
 - `GET /streams/current` → `200` status body.
 - `DELETE /streams/current?streamId=<id>` → `200` status body; `409` when the current stream has a
   different id. Idempotent when nothing is running.
+- `POST`, `GET` and `DELETE` on `/streams/device`: the same for the second stream, the one a browser plays, but its status body
+  never has `playlistUrl` or `earlyPlaylistUrl`. `404` from a relay older than this. Its media is
+  `GET /streams/device/<streamId>/live.m3u8` and `/<n>.ts`, on the socket too and with the same header; `404` when that stream is
+  not running. The relay ends it 45 seconds after the last media request.
 - Status body: `{"state": "idle"|"starting"|"ready"|"recovering"|"failed", "error": null|string,
   "streamId": string (every non-idle state, stable through recovery), "playlistUrl": string (only
   when ready), "earlyPlaylistUrl": string (only when starting: the same playlist, which shows the starting screen),
@@ -277,16 +281,18 @@ STATES = {"idle", "starting", "ready", "recovering", "failed"}
 class RelayClient:
     def __init__(self, api_url: str, token: str, session: aiohttp.ClientSession, timeout: float = 5.0)
     def request(self, method: str, path: str, **kwargs) -> AsyncContextManager   # one authenticated call, no redirects, 5 s timeout; plugins use it as api.relay
-    async def start(self, url: str) -> dict     # POST /streams; 202 → body; 409 → relay_busy;
-                                                # 400/422 → relay_rejected; 401/403 → relay_auth
+    async def start(self, url: str, device: bool = False) -> dict   # POST /streams; 202 → body; 409 → relay_busy;
+                                                # 400/422 → relay_rejected; 401/403 → relay_auth. device: POST /streams/device
     async def current(self) -> dict             # GET /streams/current; 200 → body
+    async def device(self) -> dict | None       # GET /streams/device; None on 404, a relay without the route
+    def device_media(self, stream_id: str, name: str) -> AsyncContextManager   # GET /streams/device/<id>/<name>, 60 s in total
     async def get_clients(self) -> list[str] | None     # GET /clients; 200 {"clients": null | [str]}; 401/403 → relay_auth;
                                                         # other statuses or a bad body → relay_bad_response
     async def put_clients(self, clients: list[str] | None) -> None   # PUT /clients {"clients": ...}; 200 required, same errors
     async def get_buffer(self) -> dict          # GET /buffer; the relay's limits, size and bit rate, validated
     async def put_buffer(self, megabytes: int | None) -> dict   # PUT /buffer; the same body; 400 → relay_rejected
-    async def stop(self, stream_id: str) -> dict  # DELETE /streams/current?streamId=<quoted>; 200 → body;
-                                                # 409 → stream_changed
+    async def stop(self, stream_id: str, device: bool = False) -> dict  # DELETE /streams/current?streamId=<quoted>; 200 → body;
+                                                # 409 → stream_changed. device: DELETE /streams/device
     async def plugins(self) -> list[dict]        # GET /plugins; each {"name", "source": "built-in"|"installed", "loaded", "error"}
     async def reload_plugins(self) -> list[dict] # POST /plugins/reload, 30 s; 409 → relay_busy
 ```
@@ -295,10 +301,23 @@ Other relay statuses map as above: 401/403 → `relay_auth`, other non-listed st
 3xx) → `relay_bad_response`, connection errors and timeouts → `relay_unreachable`.
 
 Every returned body is validated: `state` in `STATES`, `error` null or string, `streamId` a non-empty
-string when state is not idle, `playlistUrl` a string only when ready. Otherwise `relay_bad_response`. `player` passes through
+string when state is not idle, `playlistUrl` a string only when ready (never for the stream for a browser). Otherwise `relay_bad_response`. `player` passes through
 unchecked here; `firetv.py` validates it.
 Connection errors and timeouts raise `relay_unreachable`. Nothing logs the source URL or
 `playlistUrl`.
+
+### `device.py`
+
+The stream that plays in a browser, next to a TV cast and independent of it. `DeviceStream(relay, clock)` keeps only which item the
+running stream plays; the relay holds the stream itself.
+
+- `view()`: what `/api/status` sends as `device`, read from the relay at most once a second.
+- `playing()`: a fresh reading, for the plugin routes.
+- `start(item, replace)`: starts it. A running stream of the same item is joined. Another one is stopped and replaced only if
+  `replace` is its id; else `DeviceBusy`. `DeviceUnsupported` when the relay has no such route. Starts and stops run one at a time.
+- `stop(stream_id)`: ends that stream only.
+
+After a restart of this program the item is unknown, so nothing is joined until the next start.
 
 ### `plugins.py`
 
@@ -1186,7 +1205,7 @@ authenticated routes; login has no session and checks Origin only).
 | `POST /api/login` `{"password"}` | Origin | `204` + cookie (new session id); `401 bad_password`; `429 rate_limited` with `Retry-After`. Check, verify and count run under one lock, so parallel guesses cannot pass the limit |
 | `POST /api/logout` | session+CSRF | `204`, cookie cleared, session dropped |
 | `POST /api/password` `{"current","new"}` | session+CSRF | `204`; `401 bad_password` (counts toward the login limit); `429 rate_limited` with `Retry-After`; `400 weak_password` when `new` is not 12 to 1024 characters (checked before `current`, so it is not counted); `400 bad_request` when the body is not an object, `current` is not a string of at most 1024 characters, or `new` is not a string; `503 state_unavailable` when `canSave` is false or the save fails. On success every other session is signed out; this one stays |
-| `GET /api/status` | session | `200 {"cast": snapshot, "relay": {"reachable", "state", "streamId", "error"}}` |
+| `GET /api/status` | session | `200 {"cast": snapshot, "relay": {"reachable", "state", "streamId", "error"}, "device": null \| {"state", "streamId", "error", "screen"}}`. `device` is the stream for a browser: `null` when the relay is older than it, and `state` is null when the relay does not answer. `screen` is `starting` or `reconnecting` while the relay shows that clip, else null |
 | `GET /api/tvs` | session | `200 {"tvs": [{"id","name","host","kind","needsPairing"}]}`: the saved list, without credentials or `companion_port`; `needsPairing` is true for an Apple TV or a Roku without AirPlay credentials, and for a Fire TV whose key is missing or was refused |
 | `POST /api/tvs` `{"kind":"chromecast","host","name"?}` | session+CSRF | `201 {"tvs": [...]}`. Adds a Chromecast. The server connects to `host` and reads the device's name, which is used when `name` is absent or blank. `name` is trimmed and at most 40 characters. `400 invalid_tv` (bad address, a loopback, link-local, multicast, `0.0.0.0` or `255.255.255.255` address (refused before connecting), bad or duplicate name, address already saved, `kind` not `chromecast`, or any other key); `409 tv_limit`; `502 tv_unreachable` (any failure: nothing answers Google Cast within 10 s, or the name read fails within 4 s more; the whole call waits at most 16 s); `503 state_unavailable`. The allowed devices list is pushed to the relay at once |
 | `POST /api/pairing` `{"name","host"}`, `{"kind":"firetv","name","host"}` or `{"id"}` | session+CSRF | `201 {"pairing": {"id", "expiresIn": 120, "protocol"}}`; `expiresIn` is 90 and `protocol` is `adb` for a Fire TV. `protocol` is `companion` or `airplay`: `airplay` for `{"id"}` when the saved Apple TV has Companion credentials but no AirPlay ones, otherwise `companion` (always `companion` for `{"name","host"}`). `{"name","host"}` adds a new Apple TV (id derived from the name); `{"kind":"firetv",...}` adds a Fire TV, approved on the TV rather than by PIN; `{"kind":"roku","name","host"}` adds a Roku with one AirPlay PIN, answering `201 {"pairing": {"id", "expiresIn": 120, "protocol": "roku"}}`; `{"id"}` pairs a saved TV again (a saved Fire TV again uses `adb`, keeps its id and address, and its approval updates that same entry). A new add whose address is already saved, or a special address (loopback, link-local, multicast, `0.0.0.0`, broadcast), is `400 invalid_tv`. A Chromecast id is refused. `400 invalid_tv` (bad name, not an IPv4 address, host already used, unknown id, a Chromecast id, or both or neither form); `409 tv_limit` (new TV, 8 saved); `409 pairing_in_progress`; `502 tv_unreachable`; `503 pairing_key_unavailable` (a Fire TV add, when the server cannot read or save its ADB key); `503 state_unavailable` |
@@ -1207,6 +1226,9 @@ authenticated routes; login has no session and checks Origin only).
 | `DELETE /api/links/{id}` | session+CSRF | `200` with both lists; `404 link_not_found`; `503 state_unavailable` |
 | `DELETE /api/links/recent` | session+CSRF | `200` with both lists; removes every recent link; `503 state_unavailable` |
 | `POST /api/stop` `{"streamId": string or null}` | session+CSRF | see below |
+| `POST /api/device` `{"url"}` or `{"choiceId"}`, with `"replace"` and `"remember"` optional | session+CSRF | `202 {"device": ...}` as in the status; plays it in a browser. The checks of `url`, `choiceId` and `remember` are those of `/api/cast`. If that item plays already, its stream is returned. `409 device_busy` when another one plays, unless `replace` is its stream id; `400 bad_request` for a malformed id; `503 device_unavailable` with a relay older than this; `502` with the relay's code |
+| `POST /api/device/stop` `{"streamId"}` | session+CSRF | `200 {"device": ...}`; `409 stream_changed`; `400 bad_request` |
+| `GET /api/device/{streamId}/live.m3u8` and `/{n}.ts` | session | the relay's playlist or segment, copied as it arrives; the content type is set here. `404 stream_not_found` when that stream has ended or that segment is no longer kept. If the relay breaks off, one file takes more than 60 s (a viewer that stops reading) or the server shuts down, the connection is cut, so a part is never taken for the whole |
 | `POST /api/cast/move` `{"tv"}` | session+CSRF | `202 {"cast": snapshot}`; the move runs in the background (see Move under `cast.py`). `400 unknown_tv`; `409 same_tv`; `409 not_playing`. The relay is checked first, so a cast whose stream has changed reads as not playing |
 | `GET /api/plugins` | session | `200 {"canInstall", "plugins": [{"name","title","description","source","repo","commit","installedAt","private","loaded","error"}], "github": {"available","signedIn","login","chooseReposUrl"}}`. `source` is `built-in` or `installed`; `repo`, `commit` and `installedAt` are null for built-in plugins. `canInstall` is false without `BEAMOS_PLUGIN_STORE`. The relay's list is read here; when it does not answer, the `error` text says so |
 | `POST /api/plugins/check` `{"repo"}` | session+CSRF | `200 {"checkId","name","title","description","repo","commit","replaces"}`; `replaces` is null or `{"commit"}`. `400 bad_link`; `404 repo_not_found` (the answer says to sign in or choose the repository when it is private); `422` with `no_manifest`, `bad_manifest`, `bad_archive`, `not_a_plugin`, `too_large` or `empty_repo`; `409 name_taken`; `409 github_signed_out` (GitHub no longer accepts the saved sign-in); `409 plugins_busy`; `502`, `503` or `504` with the GitHub codes `github_unauthorized`, `github_unreachable`, `github_error`, `github_rate_limited` or `github_timeout`; `503 store_unavailable` or `plugins_unavailable` |
@@ -1226,6 +1248,7 @@ Plugin routes are under `/api/`. The session is always checked, and `Origin` and
 relay is reachable with a different or no `streamId`, the job becomes `ended`. The relay `error`
 string is the fixed text for a known relay error code (table below) or null; raw service text is
 never sent. `playlistUrl` and `player` are never sent.
+The relay's stream for a browser is read in the same way, at the same time.
 
 | Relay error code | Text shown |
 |---|---|
@@ -1367,7 +1390,8 @@ The memory for the video the relay keeps (see `docs/relay.md`, Playlist). `GET /
   positive whole number, gets `400 invalid_buffer`, and nothing is saved or sent. A failed save gets `503 state_unavailable`, and
   nothing is sent. With no answer from the relay the size is saved and `applied` is `false`.
 - The relay forgets the size when it restarts, so it is sent again before every hand-off, after the allowed devices list. A
-  failure there is logged (`buffer apply failed code=… status=…`) and never stops the cast. Pushes go one at a time.
+  failure there is logged (`buffer apply failed code=… status=…`) and never stops the cast. It is also sent before the stream for a
+  browser starts, which uses the smaller of 128 MB and this size, on top of the TV's. Pushes go one at a time.
 
 ## Screen
 
@@ -1394,6 +1418,10 @@ logs or responses (`playlistUrl` never in `/api/status`).
 Stream links (`tests/test_links.py`, and `saved and recent links` in `tests/page.test.cjs`): order, repeats and limits, damaged file,
 failed write, no state directory, the checks on every route, a refused cast not remembered, no address in the log, markup shown as
 text, and nothing left on the page after sign-out.
+
+The stream for a browser (`tests/test_device.py`): the checks on each route, playing next to a TV cast, joining, replacing and two
+starts at once, the pass-through (unchanged, as it arrives, cut off when the relay breaks), an older and an unreachable relay, and
+plugin changes refused meanwhile.
 
 Settings: state directory (seeding, files win, invalid file named without its contents,
 atomic 0600 save, failed save changes nothing, unset means `canSave` false and 503); password change

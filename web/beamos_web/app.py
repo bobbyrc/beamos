@@ -21,6 +21,7 @@ from beamos_web.apikeys import project_for
 from beamos_web.auth import LoginLimiter, OneTimeKeys, Session, SessionStore, hash_password, verify_password
 from beamos_web.cast import ACTIVE, MESSAGES, STREAM_ERRORS, CastBusy, CastConflict, CastManager, CastNotFound
 from beamos_web.config import MAX_NETWORKS, Config, ConfigError, TvConfig, network_of, parse_networks
+from beamos_web.device import DeviceBusy, DeviceStream, DeviceUnsupported
 from beamos_web.discovery import Prober
 from beamos_web.finder import Finder, NoNetworks
 from beamos_web.github_login import GitHubLogin
@@ -46,6 +47,8 @@ SECURITY_HEADERS = {
     "Cross-Origin-Opener-Policy": "same-origin",
     "Content-Security-Policy": CSP,
 }
+DEVICE_STREAM_ID = re.compile(r"[0-9a-f]{24}")
+DEVICE_MEDIA_SECONDS = 60.0  # for one file, a slow viewer included
 STREAM_CHANGED = "The stream changed. Check the status and try again."
 STATIC_TYPES = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
                 ".png": "image/png", ".webp": "image/webp", ".woff2": "font/woff2"}
@@ -89,6 +92,8 @@ STORE = web.AppKey("store", SessionStore)
 LIMITER = web.AppKey("limiter", LoginLimiter)
 RELAY = web.AppKey("relay", RelayClient)
 CAST = web.AppKey("cast", CastManager)
+DEVICE = web.AppKey("device", DeviceStream)
+VIEWERS = web.AppKey("viewers", set)  # the connections that a file for a browser is being copied to
 RELAY_STATUS = web.AppKey("relay_status", "RelayStatus")
 HTTP = web.AppKey("http", aiohttp.ClientSession)
 LOGIN_LOCK = web.AppKey("login_lock", asyncio.Lock)
@@ -293,8 +298,8 @@ async def logout(request: web.Request) -> web.Response:
 async def status(request: web.Request) -> web.Response:
     require_session(request)
     cast = request.app[CAST]
-    relay = await _fresh_relay(request)
-    return web.json_response({"cast": cast.snapshot(), "relay": relay})
+    relay, device = await asyncio.gather(_fresh_relay(request), request.app[DEVICE].view())
+    return web.json_response({"cast": cast.snapshot(), "relay": relay, "device": device})
 
 
 async def _fresh_relay(request: web.Request) -> dict[str, Any]:
@@ -310,11 +315,8 @@ async def _fresh_relay(request: web.Request) -> dict[str, Any]:
     return relay
 
 
-async def cast_start(request: web.Request) -> web.Response:
-    session = require_session(request)
-    check_origin(request)
-    check_csrf(request, session)
-    body = await read_json(request)
+def _source(body: dict[str, Any]) -> str | dict[str, str]:
+    """What a body asks to play: its url, or its choiceId as the relay client takes it."""
     has_url = "url" in body
     has_choice = "choiceId" in body
     url = body.get("url")
@@ -324,6 +326,20 @@ async def cast_start(request: web.Request) -> web.Response:
         raise _Refused(err(400, "invalid_url", "Enter a full http or https link."))
     if has_url and not valid_url(url):
         raise _Refused(err(400, "invalid_url", "Enter a full http or https link."))
+    return choice if has_choice else url
+
+
+def _remember(request: web.Request, body: dict[str, Any]) -> None:
+    if "url" in body and body.get("remember") is True:  # only the page's own link form and lists send it
+        request.app[STATE].remember_link(body["url"])
+
+
+async def cast_start(request: web.Request) -> web.Response:
+    session = require_session(request)
+    check_origin(request)
+    check_csrf(request, session)
+    body = await read_json(request)
+    source = _source(body)
     tv_id = body.get("tv")
     if not isinstance(tv_id, str) or tv_id not in {tv.id for tv in request.app[STATE].tvs}:
         raise _Refused(err(400, "unknown_tv", "Choose a TV from the list."))
@@ -331,15 +347,91 @@ async def cast_start(request: web.Request) -> web.Response:
     cast = request.app[CAST]
     await _fresh_relay(request)  # a playing project cast that already ended must not block this cast
     try:
-        snapshot = cast.start(tv_id, choice if has_choice else url)
+        snapshot = cast.start(tv_id, source)
     except CastBusy:
         return err(409, "cast_in_progress", "A cast is already in progress.")
     except KeyError:  # the TV was deleted while _fresh_relay was awaiting
         return err(400, "unknown_tv", "Choose a TV from the list.")
-    if has_url and body.get("remember") is True:  # only the page's own link form and lists send it
-        request.app[STATE].remember_link(url)
+    _remember(request, body)
     request.app[RELAY_STATUS].invalidate()
     return web.json_response({"cast": snapshot}, status=202)
+
+
+def _stream_id(value: Any) -> str:
+    if not isinstance(value, str) or not DEVICE_STREAM_ID.fullmatch(value):
+        raise _Refused(err(400, "bad_request", "Send the id of the stream."))
+    return value
+
+
+async def device_start(request: web.Request) -> web.Response:
+    session = require_session(request)
+    check_origin(request)
+    check_csrf(request, session)
+    body = await read_json(request)
+    source = _source(body)
+    replace = None if body.get("replace") is None else _stream_id(body["replace"])
+    await _apply_buffer(request.app)  # a restarted relay forgets it
+    try:
+        view = await request.app[DEVICE].start(source, replace)
+    except DeviceUnsupported:
+        return err(503, "device_unavailable", "The streaming service is an older version that can't do this. Update it.")
+    except DeviceBusy:
+        return err(409, "device_busy", "Something else is already playing in a browser.")
+    except RelayError as failure:
+        if failure.code == "stream_changed":
+            return err(409, "device_busy", "Something else is already playing in a browser.")
+        return _relay_failed(failure)
+    _remember(request, body)
+    log.info("device stream started")
+    return web.json_response({"device": view}, status=202)
+
+
+async def device_stop(request: web.Request) -> web.Response:
+    session = require_session(request)
+    check_origin(request)
+    check_csrf(request, session)
+    stream_id = _stream_id((await read_json(request)).get("streamId"))
+    try:
+        view = await request.app[DEVICE].stop(stream_id)
+    except RelayError as failure:
+        if failure.code == "stream_changed":
+            return err(409, "stream_changed", STREAM_CHANGED)
+        return _relay_failed(failure)
+    log.info("device stream stopped")
+    return web.json_response({"device": view})
+
+
+async def device_media(request: web.Request) -> web.StreamResponse:
+    """Copies the relay's playlist or segment to the signed-in browser, chunk by chunk."""
+    require_session(request)
+    name = request.match_info["name"]
+    out = web.StreamResponse()
+    # Set here, not taken from the relay, which opens pages nobody vouches for.
+    out.content_type = "video/mp2t" if name.endswith(".ts") else "application/vnd.apple.mpegurl"
+    viewer, viewers = request.transport, request.app[VIEWERS]
+    viewers.add(viewer)
+    try:
+        # A viewer that stops reading blocks the write, which the client's own timeout does not see.
+        async with (asyncio.timeout(DEVICE_MEDIA_SECONDS),
+                    request.app[RELAY].device_media(request.match_info["stream_id"], name) as media):
+            if media.status == 404:
+                return err(404, "stream_not_found", "That stream has ended, or no longer has this part.")
+            if media.status != 200:
+                return _relay_failed(RelayError("relay_bad_response"))
+            out.content_length = media.content_length
+            _add_headers(request, out.headers)  # the middleware comes too late for a reply that is already on its way
+            await out.prepare(request)
+            async for chunk in media.content.iter_any():
+                await out.write(chunk)
+            await out.write_eof()
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+        if not out.prepared:
+            return _relay_failed(RelayError("relay_unreachable"))
+        if viewer is not None:
+            viewer.abort()  # the rest never comes, or the viewer has left. close() would wait for one that does not read
+    finally:
+        viewers.discard(viewer)
+    return out
 
 
 async def links_get(request: web.Request) -> web.Response:
@@ -946,7 +1038,8 @@ async def _casting(request: web.Request) -> bool:
     request.app[RELAY_STATUS].invalidate()
     relay = await _fresh_relay(request)
     phase = request.app[CAST].snapshot()["phase"]
-    return phase in ACTIVE or phase == "playing" or relay["state"] not in (None, "idle", "failed")
+    return (phase in ACTIVE or phase == "playing" or relay["state"] not in (None, "idle", "failed")
+            or await request.app[DEVICE].playing())
 
 
 async def plugins_get(request: web.Request) -> web.Response:
@@ -1204,10 +1297,17 @@ def create_app(
         if hasattr(tv, "use_relay"):  # a TV whose player page reports to the relay is read from here
             tv.use_relay(relay.current)
         app[RELAY_STATUS] = RelayStatus(relay, clock)
+        app[DEVICE] = DeviceStream(relay, clock)
+        app[VIEWERS] = set()
         # An app has no password to sign in with again, so its sessions last until it quits.
         app[STORE] = SessionStore(clock=clock) if app_keys is None else SessionStore(ttl=math.inf, clock=clock)
         app[LIMITER] = LoginLimiter(clock=clock)
         await app[PLUGIN_ADMIN].start()
+
+    async def on_shutdown(app: web.Application) -> None:
+        for viewer in list(app[VIEWERS]):  # else one that does not read holds up the cleanup
+            if viewer is not None:
+                viewer.abort()
 
     async def on_cleanup(app: web.Application) -> None:
         await app[PLUGIN_ADMIN].close()
@@ -1223,6 +1323,7 @@ def create_app(
             await app[HTTP].close()
 
     app.on_startup.append(on_startup)
+    app.on_shutdown.append(on_shutdown)
     app.on_cleanup.append(on_cleanup)
 
     app.router.add_get("/", index)
@@ -1272,6 +1373,9 @@ def create_app(
     app.router.add_post("/api/cast", cast_start)
     app.router.add_post("/api/cast/move", cast_move)
     app.router.add_post("/api/stop", stop)
+    app.router.add_post("/api/device", device_start)
+    app.router.add_post("/api/device/stop", device_stop)
+    app.router.add_get(r"/api/device/{stream_id:[0-9a-f]{24}}/{name:live\.m3u8|[0-9]{1,12}\.ts}", device_media, allow_head=False)
     app.router.add_get("/api/v1/tvs", api_tvs)
     app.router.add_post("/api/v1/casts", api_start)
     app.router.add_get("/api/v1/casts/{castId}", api_get)
