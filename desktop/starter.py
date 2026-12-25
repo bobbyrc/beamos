@@ -79,12 +79,14 @@ def lan_blocked() -> bool:
 
 def free_port(host: str) -> int:
     """Another program can still take it before the relay does; the relay then ends and is started again."""
-    try:
-        listener = socket.create_server((host, RELAY_PORT))
-    except OSError:
-        listener = socket.create_server((host, 0))
-    with listener:
-        return listener.getsockname()[1]
+    with socket.socket() as s:  # only bound: listening would make the Windows firewall ask about Python as well
+        if not WINDOWS:  # there it would share a port that is in use
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, RELAY_PORT))
+        except OSError:
+            s.bind((host, 0))
+        return s.getsockname()[1]
 
 
 class Relay:
