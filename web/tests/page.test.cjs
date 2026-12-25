@@ -1448,3 +1448,30 @@ describe('this device', () => {
     }
   });
 });
+
+describe('adding a TV', () => {
+  test('a search that macOS holds back says what to allow, and goes on by itself', async () => {
+    const { page, context } = await open({ hash: '#/settings', before: async page => {
+      const json = body => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+      await page.route('**/api/session', route => route.fulfill(json({ authenticated: true, csrfToken: 'x', tvs: [], canSave: true, app: true })));
+      await page.route('**/api/tvs', route => route.fulfill(json({ tvs: [] })));
+      let reads = 0;
+      await page.route('**/api/discovery', route => {
+        const view = { networks: [{ network: '192.168.1.0/24', saved: true }], tvs: [], partial: false };
+        return route.fulfill(json(++reads < 3 ? { ...view, state: 'searching', blocked: true } : { ...view, state: 'done' }));
+      });
+    } });
+    try {
+      await page.locator('#add-tv').click();
+      const says = text => page.waitForFunction(t => document.getElementById('find-status').textContent.includes(t), text);
+      await says('Choose Allow');
+      assert.match(await page.locator('#find-status').textContent(), /System Settings . Privacy & Security . Local Network/);
+      assert.equal(await page.locator('#find-spinner').isVisible(), true);
+      assert.equal(await page.locator('#find-tips').isVisible(), false);
+      await says('No TVs found');
+      assert.equal(await page.locator('#find-tips').isVisible(), true);
+    } finally {
+      await context.close();
+    }
+  });
+});

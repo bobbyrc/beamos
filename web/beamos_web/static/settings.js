@@ -783,6 +783,11 @@
   });
 
   function findText(view) {
+    // Only the Mac app says this. It cannot tell a question that is still open from a no.
+    if (view.blocked) {
+      return "macOS asks whether Beamos may find devices on your local network. Choose Allow, and the search starts by itself. "
+        + "No question on the screen? Turn on Beamos in System Settings \u203a Privacy & Security \u203a Local Network.";
+    }
     if (view.state === "searching") return "Looking for TVs on your network. This can take 20 seconds.";
     var n = view.tvs.filter(function (t) { return !t.saved; }).length;
     var text = n === 1 ? "Found 1 TV you can add."
@@ -800,7 +805,7 @@
     els.findSpinner.hidden = !searching;
     var text = view.state === "idle" ? "" : findText(view);
     if (els.findStatus.textContent !== text) els.findStatus.textContent = text;
-    els.findTips.hidden = view.state !== "done";
+    els.findTips.hidden = view.state !== "done" || !!view.blocked;
     els.findAgain.disabled = searching;
     els.findNetworkOpen.disabled = searching;
     els.findNetworkSubmit.disabled = searching;

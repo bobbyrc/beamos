@@ -31,6 +31,30 @@ echo "ok: the page answers"
 browser() { ls "$HOME/Library/Application Support/io.github.bobbyrc.beamos/browser/"chromium_headless_shell-*/INSTALLATION_COMPLETE; }
 wait_for "the hidden browser is downloaded" browser
 
+# A click in the page, as a person or VoiceOver does it.
+press() {
+  osascript - "$1" <<'AS'
+on run {wanted}
+  tell application "System Events" to tell process "beamos-app"
+    repeat with thing in (get entire contents of window 1)
+      try
+        if role of thing is in {"AXLink", "AXButton"} and (title of thing is wanted or description of thing is wanted) then
+          perform action "AXPress" of thing
+          return
+        end if
+      end try
+    end repeat
+  end tell
+  error "no " & wanted
+end run
+AS
+}
+opened() { [ "$(osascript -e 'tell application "Safari" to get URL of tabs of windows' | grep -o 'github\.com/login' | wc -l | tr -d ' ')" = 1 ]; }
+wait_for "the page shows its tabs" press Plugins
+wait_for "the GitHub sign-in starts" press "Sign in to GitHub"
+wait_for "a link to another site can be clicked" press "Open GitHub"
+wait_for "it opens once in the browser" opened
+
 osascript -e 'tell application "System Events" to keystroke "w" using command down'
 sleep 2
 open "$app"

@@ -1278,6 +1278,7 @@ def create_app(
     app_keys: OneTimeKeys | None = None,
     app_notice: Callable[[], str | None] = lambda: None,
     app_update: Any = None,
+    lan_blocked: Callable[[], bool] | None = None,
 ) -> web.Application:
     state = SavedState(config.state_dir, config.password_hash, config.tvs, allow_no_tvs=config.allow_no_tvs)  # ConfigError propagates to serve()
     app = web.Application(client_max_size=16 * 1024, middlewares=[security_headers, plugin_routes])
@@ -1318,6 +1319,7 @@ def create_app(
         app[FINDER] = Finder(
             state, prober, in_use=lambda tv_id: app[CAST].tv_in_use(tv_id) or app[PAIRINGS].tv_id == tv_id,
             saved=lambda: app[CAST].replace_tvs(state.tvs), push=lambda: _apply_clients(app),
+            blocked=lan_blocked,
         )
         app[CAST] = CastManager(
             relay, tv, state.tvs, ready_timeout=ready_timeout, poll_interval=poll_interval, clock=clock,

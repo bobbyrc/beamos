@@ -24,7 +24,7 @@ class NoNetworks(Exception):
 class Finder:
     def __init__(self, state: SavedState, prober: Prober, *, in_use: Callable[[str], bool], saved: Callable[[], None],
                  push: Callable[[], Awaitable[Any]], clock=time.monotonic, search_timeout=20.0, cast_timeout=12.0,
-                 keep=120.0, again_after=60.0) -> None:
+                 keep=120.0, again_after=60.0, blocked: Callable[[], bool] | None = None, blocked_timeout=600.0) -> None:
         self._state = state
         self._prober = prober
         self._in_use = in_use
@@ -35,6 +35,9 @@ class Finder:
         self._cast_timeout = cast_timeout
         self._keep = keep
         self._again_after = again_after
+        self._blocked = blocked
+        self._blocked_timeout = blocked_timeout
+        self._waiting = False  # the computer does not let the search out yet
         self._lock = asyncio.Lock()  # one sweep at a time
         self._task: asyncio.Task | None = None
         self._learning: dict[str, asyncio.Task] = {}
@@ -56,13 +59,13 @@ class Finder:
         if self._closed or (self._task is not None and not self._task.done()):
             return
         self._found = []
-        self._partial = False
+        self._partial = self._waiting = False
         self._state_name = "searching"
         self._task = asyncio.create_task(self._run(networks))
 
     def view(self) -> dict:
         if self._state_name == "done" and self._clock() - self._done_at > self._keep:
-            self._state_name, self._found, self._partial = "idle", [], False
+            self._state_name, self._found, self._partial, self._waiting = "idle", [], False, False
         saved_nets = {network_of(tv.host) for tv in self._state.tvs}
         return {
             "state": self._state_name,
@@ -70,6 +73,7 @@ class Finder:
             "networks": [{"network": net, "saved": net not in saved_nets} for net in self.networks()],
             "tvs": [{"host": f.host, "kind": f.kind, "name": f.name, "possible": f.possible,
                      "saved": self._saved_name(f)} for f in self._found if f.listed],
+            **({"blocked": True} if self._waiting else {}),
         }
 
     async def confirm(self, tv: TvConfig) -> bool:
@@ -136,6 +140,12 @@ class Finder:
 
     async def _run(self, networks: list[str]) -> None:
         try:
+            if self._blocked is not None:
+                async with asyncio.timeout(self._blocked_timeout):
+                    while self._blocked():
+                        self._waiting = True
+                        await asyncio.sleep(1)
+                self._waiting = False
             async with asyncio.timeout(self._search_timeout):  # waiting for the lock counts too
                 async with self._lock:
                     await self._prober.sweep(networks, self._found.append,
