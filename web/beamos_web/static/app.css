@@ -865,11 +865,18 @@ input.pin-input {
   }
 
   .watch-tab {
-    border-bottom: 0;
-    border-left: 3px solid transparent;
+    padding-left: calc(var(--s3) + 2px); /* with the border as wide as the selected tab's bar, so the text never moves */
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-control);
+    background: var(--surface);
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  .watch-tab[aria-current="page"] {
+    padding-left: var(--s3);
+    border-color: transparent;
+    border-left: 3px solid var(--accent);
   }
 
   .link-form {
