@@ -20,6 +20,7 @@ wait_for() { # what, command...
 signed_in() { [ "$(grep -c 'app window signed in' "$log")" = "$1" ]; }
 gone() { ! pgrep -f "$app/Contents"; }
 
+rm -f "$log" # of a run before this one
 codesign --verify --strict "$app"
 open "$app"
 wait_for "the window signs in" signed_in 1
