@@ -1,12 +1,13 @@
 // Updates. The page may only ask for a check, for an install and for the switch; this file decides everything else.
 // An install starts only from a click in the app's own dialog, because a plugin's code in the page can send what the page can.
 use crate::Starter;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSWindow, NSWindowOcclusionState};
 use serde_json::{Value, json};
 use std::{
     fs,
     path::PathBuf,
-    sync::{Mutex, mpsc},
+    sync::Mutex,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -43,7 +44,7 @@ fn enabled(app: &AppHandle) -> bool {
 }
 
 pub fn start(app: &AppHandle) -> tauri::Result<()> {
-    let file = app.path().app_data_dir()?.join("updates.json");
+    let file = app.path().app_local_data_dir()?.join("updates.json");
     let saved: Value = fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
     change(app, |state| {
         state.file = file;
@@ -251,10 +252,17 @@ fn download_and_install(app: &AppHandle, update: &Update) -> tauri_plugin_update
     update.install(archive)
 }
 
+/// The app's window, if the person is in it. Windows does not tell whether another window covers it.
+#[cfg(windows)]
+fn visible_window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window("main").filter(|window| window.is_focused().unwrap_or(false))
+}
+
 /// The app's window, if at least a part of it can be seen: not closed, minimised, covered, or behind an app in full screen.
+#[cfg(target_os = "macos")]
 fn visible_window(app: &AppHandle) -> Option<WebviewWindow> {
     let window = app.get_webview_window("main")?;
-    let (answer, result) = mpsc::channel();
+    let (answer, result) = std::sync::mpsc::channel();
     let asked = window.clone();
     app.run_on_main_thread(move || {
         // Safety: the main thread owns the window, and `asked` keeps it alive.

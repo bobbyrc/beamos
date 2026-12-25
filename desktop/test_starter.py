@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 from aiohttp import ClientError, ClientSession, web
+from aiohttp.client_proto import ResponseHandler
 
 import starter
 
@@ -298,9 +299,12 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
             pipe = windows.OwnPipe()
             await web.NamedPipeSite(runner, pipe.renew()).start()
             async with ClientSession(connector=pipe, headers={"Authorization": "secret"}) as session:
-                with mock.patch.object(windows, "is_ours", return_value=False), self.assertRaises(ClientError):
-                    await session.get("http://relay/")
-                self.assertEqual(got, [])
+                for answer in ({"return_value": False}, {"side_effect": OSError("Windows does not say")}):
+                    with (mock.patch.object(windows, "is_ours", **answer), self.assertRaises((ClientError, OSError)),
+                          mock.patch.object(ResponseHandler, "close", autospec=True, side_effect=ResponseHandler.close) as hang_up):
+                        await session.get("http://relay/")
+                    hang_up.assert_called()
+                    self.assertEqual(got, [])
                 async with session.get("http://relay/") as reply:
                     self.assertEqual(await reply.text(), "ok")
             await runner.cleanup()

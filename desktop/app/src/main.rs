@@ -1,5 +1,6 @@
 // The Beamos window and its menu bar icon. starter.py does the work; this shows its page and tells it to stop.
 // The page gets no Tauri commands: none is registered, and there is no capability file.
+#![cfg_attr(windows, windows_subsystem = "windows")] // no console window
 mod update;
 
 use std::{
@@ -12,8 +13,12 @@ use std::{
     },
     thread,
 };
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(target_os = "macos")]
+use tauri::ActivationPolicy;
 use tauri::{
-    ActivationPolicy, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder,
     image::Image,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
@@ -49,13 +54,21 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&logs)?;
     let log = logs.join("beamos.log");
     let _ = fs::rename(&log, logs.join("beamos.old.log"));
-    let mut child = Command::new(core.join("python/bin/python3.12"))
+    let (python, node, packages) = if cfg!(windows) {
+        ("python/python.exe", "node.exe", "python/Lib/site-packages")
+    } else {
+        ("python/bin/python3.12", "node", "python/lib/python3.12/site-packages")
+    };
+    let mut command = Command::new(core.join(python));
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW, which the starter's own programs inherit
+    let mut child = command
         .args(["-I", "-B"]) // only the packages in the app, and never write into it: that would break its signature
         .arg(core.join("desktop/starter.py"))
-        .arg(app.path().app_data_dir()?)
-        .env("BEAMOS_NODE", core.join("node"))
-        // The file of macOS, which Python would use, lacks some roots that common sites need.
-        .env("SSL_CERT_FILE", core.join("python/lib/python3.12/site-packages/certifi/cacert.pem"))
+        .arg(app.path().app_local_data_dir()?)
+        .env("BEAMOS_NODE", core.join(node))
+        // The system's own list, which Python would use, lacks some roots that common sites need.
+        .env("SSL_CERT_FILE", core.join(packages).join("certifi/cacert.pem"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(File::create(log)?)
@@ -98,8 +111,8 @@ fn show(app: &AppHandle, url: Url) {
         .on_navigation(move |to| {
             let ours = to.origin() == origin;
             // WebKit asks here first for a link to a new window as well, and after a no it never asks on_new_window.
-            if !ours && to.scheme() == "https" {
-                let _ = Command::new("/usr/bin/open").arg(to.as_str()).status();
+            if !ours {
+                open_in_browser(to);
             }
             ours
         })
@@ -109,10 +122,25 @@ fn show(app: &AppHandle, url: Url) {
                 let _ = window.eval(TO_UPDATES);
             }
         })
-        .on_new_window(|_, _| NewWindowResponse::Deny);
+        .on_new_window(|to, _| {
+            if cfg!(windows) {
+                open_in_browser(&to); // WebView2 asks only here for a link to a new window
+            }
+            NewWindowResponse::Deny
+        });
     if window.build().is_err() {
         eprintln!("cannot open the window"); // without the error, which could hold the address
     }
+}
+
+fn open_in_browser(url: &Url) {
+    if url.scheme() != "https" {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("/usr/bin/open").arg(url.as_str()).status();
+    #[cfg(windows)] // not through cmd, which would read a & in the address as its own
+    let _ = Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url.as_str()]).status();
 }
 
 fn stopped(app: &AppHandle) {
@@ -124,7 +152,7 @@ fn stopped(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    let window = WebviewWindowBuilder::new(app, "stopped", WebviewUrl::default())
+    let window = WebviewWindowBuilder::new(app, "stopped", WebviewUrl::App(if cfg!(windows) { "windows.html" } else { "index.html" }.into()))
         .title("Beamos")
         .inner_size(600.0, 400.0);
     if let Err(error) = window.build() {
@@ -155,12 +183,17 @@ fn open_updates(app: &AppHandle) {
 
 // With the window closed, only the menu bar icon is left.
 fn dock(app: &AppHandle, shown: bool) {
-    let policy = if shown { ActivationPolicy::Regular } else { ActivationPolicy::Accessory };
-    let _ = app.set_activation_policy(policy);
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(if shown { ActivationPolicy::Regular } else { ActivationPolicy::Accessory });
+    #[cfg(windows)] // the taskbar follows the window by itself
+    let _ = (app, shown);
 }
 
 fn main() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)] // macOS does this by itself, and tells us with Reopen
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| open(app)));
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Starter::default())
@@ -199,6 +232,7 @@ fn main() {
             api.prevent_exit();
             dock(app, false);
         }
+        #[cfg(target_os = "macos")]
         RunEvent::Reopen { has_visible_windows: false, .. } => open(app),
         RunEvent::Exit => {
             let starter = app.state::<Starter>();
