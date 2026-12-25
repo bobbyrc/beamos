@@ -113,6 +113,12 @@ body {
   outline: none;
 }
 
+/* Text that a script focuses, to say where the page went. WebKit counts that as :focus-visible even after a click. */
+:is(h1, h2, h3)[tabindex="-1"]:focus-visible,
+#github-signed-in:focus-visible {
+  outline: none;
+}
+
 .sprite {
   position: absolute;
   width: 0;

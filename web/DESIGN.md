@@ -567,7 +567,8 @@ the field: `Wrong password.`, `Too many attempts. Try again in 5 min.`
 ## Accessibility
 
 - Everything works with the keyboard in the visual order. Focus is a 2 px accent outline with a
-  2 px gap, shown for keyboard focus only (`:focus-visible`). Sticky headers leave room
+  2 px gap, shown for keyboard focus only (`:focus-visible`). A heading or line of text that a script
+  focuses has no outline: it is not a control, and the next Tab shows where the focus is. Sticky headers leave room
   (`scroll-padding-top`) so a focused row is never hidden under one.
 - Every control has a visible label or a precise accessible name.
 - Live regions: the status card (polite), settings result lines, and the Chromecast `Connecting…` line.
