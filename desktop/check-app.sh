@@ -15,6 +15,7 @@ wait_for() { # what, command...
     sleep 1
   done
   echo "FAIL: $what" >&2
+  "$@" >&2 || true # once more, to see why
   return 1
 }
 signed_in() { [ "$(grep -c 'app window signed in' "$log")" = "$1" ]; }
@@ -31,7 +32,45 @@ echo "ok: the page answers"
 browser() { ls "$HOME/Library/Application Support/io.github.bobbyrc.beamos/browser/"chromium_headless_shell-*/INSTALLATION_COMPLETE; }
 wait_for "the hidden browser is downloaded" browser
 
-osascript -e 'tell application "System Events" to keystroke "w" using command down'
+# A click in the page, as VoiceOver does it. A failure lists what the page has.
+press() {
+  osascript - "$1" <<'AS'
+on run {wanted}
+  set seen to ""
+  tell application "System Events" to tell (first process whose bundle identifier is "io.github.bobbyrc.beamos")
+    repeat with thing in (get entire contents of window 1)
+      try
+        if role of thing is in {"AXLink", "AXButton"} then
+          set texts to {title of thing, description of thing}
+          try
+            set end of texts to value of static text 1 of thing
+          end try
+          if wanted is in texts then
+            perform action "AXPress" of thing
+            return
+          end if
+          repeat with one in texts
+            set seen to seen & one & ", "
+          end repeat
+        end if
+      end try
+    end repeat
+  end tell
+  error "no " & wanted & " among: " & seen
+end run
+AS
+}
+# CI may not ask Safari what it shows, so count the runs of `open`, with which the app opens the link, in the system's log.
+opened() { [ "$(/usr/bin/log show --start "$since" --style compact --predicate 'process == "open"' | grep -oE ' open\[[0-9]+' | sort -u | wc -l)" -eq 1 ]; }
+wait_for "the page shows its tabs" press Plugins
+wait_for "the GitHub sign-in starts" press "Sign in to GitHub"
+since=$(date '+%F %T')
+wait_for "a link to another site can be clicked" press "Open GitHub"
+wait_for "it opens in the browser" opened
+sleep 2
+wait_for "and only once" opened
+
+press "close button" # the browser is in front now, so not Command-W
 sleep 2
 open "$app"
 wait_for "a closed window comes back signed in" signed_in 2

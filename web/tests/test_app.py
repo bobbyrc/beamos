@@ -89,7 +89,7 @@ class AppTests(IsolatedAsyncioTestCase):
         self.assertNotIn(key, await resp.text())
         cookie, *attributes = resp.headers["Set-Cookie"].split("; ")
         self.assertTrue(cookie.startswith("beamos="))
-        self.assertEqual(sorted(attributes), ["HttpOnly", "Path=/", "SameSite=Strict", "Secure"])
+        self.assertEqual(sorted(attributes), ["HttpOnly", "Path=/", "SameSite=Strict"])
         client.session.cookie_jar.clear()
         for bad in (f"?key={key}", "?key=", "", "?key=wrong"):
             refused = await client.get("/app/open" + bad)

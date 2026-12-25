@@ -11,6 +11,8 @@ never hold such an address: do not put it in one, nor in the arguments of a prog
 Environment: BEAMOS_NODE (default `node`)."""
 
 import asyncio
+import errno
+import ipaddress
 import json
 import logging
 import os
@@ -54,6 +56,20 @@ def lan_address() -> str:
             return LOOPBACK
         host = s.getsockname()[0]
     return host if network_of(host) else LOOPBACK
+
+
+def lan_blocked() -> bool:
+    """macOS refuses the whole local network until its user allows it, and the first try makes it ask.
+    One address proves nothing: an allowed program can get the same error for one that nobody uses."""
+    host = lan_address()
+    if host == LOOPBACK:
+        return False
+    for other in ipaddress.ip_network(network_of(host)).hosts():
+        with socket.socket() as s:
+            s.setblocking(False)
+            if str(other) != host and s.connect_ex((str(other), 9)) != errno.EHOSTUNREACH:
+                return False
+    return True
 
 
 def free_port(host: str) -> int:
@@ -228,7 +244,8 @@ async def main(state: Path, run: Path) -> None:
     browser, updates = Browser(state / "browser"), Updates()
     controller = RoutingController(**controllers(config.state_dir))
     app = create_app(config, controller, prober=Prober(serial=controller.serial),
-                     plugins_dir=ROOT / "web" / "plugins", plugin_store=state / "plugins", app_keys=keys, app_notice=lambda: browser.notice or updates.notice, app_update=updates)
+                     plugins_dir=ROOT / "web" / "plugins", plugin_store=state / "plugins", app_keys=keys, app_notice=lambda: browser.notice or updates.notice, app_update=updates,
+                     lan_blocked=lan_blocked if sys.platform == "darwin" else None)
     relay = Relay(lan_address(), {
         "BEAMOS_TOKEN": token, "BEAMOS_API_SOCKET": api, "BEAMOS_PLUGIN_STORE": str(state / "plugins"),
         "PLAYWRIGHT_BROWSERS_PATH": str(state / "browser"),
