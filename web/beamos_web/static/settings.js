@@ -54,6 +54,7 @@
     step2: $("pair-step2"),
     step2Title: $("pair-step2-title"),
     step2Count: $("pair-step2-count"),
+    accepted: $("pair-accepted"),
     pinLabel: $("pair-pin-label"),
     pin: $("pair-pin"),
     pinError: $("pair-pin-error"),
@@ -109,7 +110,7 @@
 
   var seq = 0;
   var tvs = [];
-  var pairing = null; // {id, tvName, tvId, deadline (ms), repair, expired, protocol, second}
+  var pairing = null; // {id, tvName, tvId, deadline (ms), repair, expired, protocol, pins, second}
   var pinOptions = null; // the options of the kind the shared PIN panel is adding
   var pinKinds = []; // every kind's PIN options, so openPin shows only the chosen kind's note
   var panels = []; // {kind, panel} for each registered device, in its order
@@ -241,7 +242,7 @@
       el: els.panel,
       open: function (found) { openPin(options, found); },
       resume: function () {
-        pairing.steps = options.steps;
+        pairing.pins = options.pins;
         goStep2();
       },
       clear: function () {
@@ -516,18 +517,22 @@
     showOnly(els.panel);
     els.step1.hidden = true;
     els.step2.hidden = false;
-    els.step2Count.hidden = pairing.repair;
     var airplay = pairing.protocol === "airplay";
-    els.step2Title.textContent = airplay ? "Enter the AirPlay PIN" : "Enter the PIN";
-    if (!airplay) {
-      els.pinLabel.textContent = "Enter the 4-digit PIN shown on " + pairing.tvName + ".";
-      els.step2Count.textContent = "Step 2 of " + pairing.steps;
+    var first = pairing.pins === 2 && !airplay;
+    els.accepted.hidden = !pairing.second;
+    els.step2Count.hidden = pairing.second || first ? false : pairing.repair || airplay;
+    if (first) {
+      els.step2Title.textContent = "Enter the first PIN";
+      els.step2Count.textContent = "PIN 1 of 2";
+      els.pinLabel.textContent = "Enter the 4-digit PIN shown on " + pairing.tvName + ". A second one follows.";
     } else if (pairing.second) {
-      els.pinLabel.textContent = pairing.tvName + " now shows a second PIN, for AirPlay. Enter it here.";
-      els.step2Count.textContent = "Step 3 of 3";
+      els.step2Title.textContent = "Enter the second PIN";
+      els.step2Count.textContent = "PIN 2 of 2";
+      els.pinLabel.textContent = pairing.tvName + " now shows another PIN, for AirPlay. Enter it to finish.";
     } else {
-      els.pinLabel.textContent = "Enter the 4-digit AirPlay PIN shown on " + pairing.tvName + ".";
-      els.step2Count.textContent = "Step 3 of 3";
+      els.step2Title.textContent = airplay ? "Enter the AirPlay PIN" : "Enter the PIN";
+      els.step2Count.textContent = "Step 2 of 2";
+      els.pinLabel.textContent = "Enter the 4-digit " + (airplay ? "AirPlay " : "") + "PIN shown on " + pairing.tvName + ".";
     }
     els.pin.value = "";
     BW.setError(els.pinError, els.pin, "");
@@ -626,7 +631,7 @@
   function openPin(options, found) {
     pinOptions = options;
     els.step1Title.textContent = options.title;
-    els.step1Count.textContent = "Step 1 of " + options.steps;
+    els.step1Count.hidden = options.pins === 2; // its PINs are counted instead
     els.hostHelp.textContent = options.hostHelp;
     pinKinds.forEach(function (o) {
       if (o.note) o.note.hidden = o !== options;
@@ -783,6 +788,11 @@
   });
 
   function findText(view) {
+    // Only the Mac app says this. It cannot tell a question that is still open from a no.
+    if (view.blocked) {
+      return "macOS asks whether Beamos may find devices on your local network. Choose Allow, and the search starts by itself. "
+        + "No question on the screen? Turn on Beamos in System Settings \u203a Privacy & Security \u203a Local Network.";
+    }
     if (view.state === "searching") return "Looking for TVs on your network. This can take 20 seconds.";
     var n = view.tvs.filter(function (t) { return !t.saved; }).length;
     var text = n === 1 ? "Found 1 TV you can add."
@@ -800,7 +810,7 @@
     els.findSpinner.hidden = !searching;
     var text = view.state === "idle" ? "" : findText(view);
     if (els.findStatus.textContent !== text) els.findStatus.textContent = text;
-    els.findTips.hidden = view.state !== "done";
+    els.findTips.hidden = view.state !== "done" || !!view.blocked;
     els.findAgain.disabled = searching;
     els.findNetworkOpen.disabled = searching;
     els.findNetworkSubmit.disabled = searching;
@@ -1020,7 +1030,7 @@
           repair: false,
           expired: false,
           protocol: pr.protocol || "companion",
-          steps: options.steps // not pinOptions: a late answer can arrive after another kind was chosen
+          pins: options.pins // not pinOptions: a late answer can arrive after another kind was chosen
         };
         goStep2();
         return;

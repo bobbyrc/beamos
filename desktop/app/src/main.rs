@@ -95,19 +95,21 @@ fn show(app: &AppHandle, url: Url) {
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("Beamos")
         .inner_size(1100.0, 800.0)
-        .on_navigation(move |to| to.origin() == origin)
+        .on_navigation(move |to| {
+            let ours = to.origin() == origin;
+            // WebKit asks here first for a link to a new window as well, and after a no it never asks on_new_window.
+            if !ours && to.scheme() == "https" {
+                let _ = Command::new("/usr/bin/open").arg(to.as_str()).status();
+            }
+            ours
+        })
         .on_page_load(|window, load| {
             let there = load.event() == PageLoadEvent::Finished && load.url().path() == "/";
             if there && window.state::<Starter>().to_updates.swap(false, Ordering::Relaxed) {
                 let _ = window.eval(TO_UPDATES);
             }
         })
-        .on_new_window(|url, _| {
-            if url.scheme() == "https" {
-                let _ = Command::new("/usr/bin/open").arg(url.as_str()).status();
-            }
-            NewWindowResponse::Deny
-        });
+        .on_new_window(|_, _| NewWindowResponse::Deny);
     if window.build().is_err() {
         eprintln!("cannot open the window"); // without the error, which could hold the address
     }
