@@ -21,6 +21,7 @@ wait_for() { # what, command...
 signed_in() { [ "$(grep -c 'app window signed in' "$log")" = "$1" ]; }
 gone() { ! pgrep -f "$app/Contents"; }
 
+rm -f "$log" # of a run before this one
 codesign --verify --strict "$app"
 # A plugin that is only a name, for its link to another site: no build should wait for GitHub's sign-in.
 plugins="$HOME/Library/Application Support/io.github.bobbyrc.beamos/plugins"
