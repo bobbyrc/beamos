@@ -20,6 +20,7 @@
   <script src="/static/devices/firetv.js" defer></script>
   <script src="/static/settings.js" defer></script>
   <script src="/static/plugins.js" defer></script>
+  <script src="/static/player.js" defer></script>
 </head>
 <body>
   <svg class="sprite" aria-hidden="true" focusable="false">
@@ -73,6 +74,32 @@
     <symbol id="i-chevron" viewBox="0 0 20 20">
       <path d="M8 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     </symbol>
+    <symbol id="i-device" viewBox="0 0 20 20">
+      <rect x="4" y="4" width="12" height="8.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <path d="M2 16h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-pause" viewBox="0 0 20 20">
+      <path d="M7 5v10M13 5v10" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-back" viewBox="0 0 20 20">
+      <path d="M6.5 2.5L3.5 5.5l3 3M3.5 5.5H11a5.5 5.5 0 1 1-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M8.3 9.5v4M10.6 10.5v2a1 1 0 0 0 2 0v-2a1 1 0 0 0-2 0z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-sound" viewBox="0 0 20 20">
+      <path d="M3 8v4h2.5L9.5 15.5v-11L5.5 8z" fill="currentColor"/>
+      <path d="M12.5 7.5a3.5 3.5 0 0 1 0 5M14.8 5a7 7 0 0 1 0 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-muted" viewBox="0 0 20 20">
+      <path d="M3 8v4h2.5L9.5 15.5v-11L5.5 8z" fill="currentColor"/>
+      <path d="M12.5 8l4.5 4.5M17 8l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-pip" viewBox="0 0 20 20">
+      <rect x="2.5" y="4" width="15" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <rect x="10" y="9.5" width="5.5" height="4.5" rx="0.5" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-full" viewBox="0 0 20 20">
+      <path d="M3.5 7.5v-4h4M12.5 3.5h4v4M16.5 12.5v4h-4M7.5 16.5h-4v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
     <symbol id="i-check" viewBox="0 0 20 20">
       <path d="M5 10.5l3.5 3.5L15 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
     </symbol>
@@ -109,6 +136,40 @@
 
     <main id="watch-view" class="watch">
       <h1 class="visually-hidden">Watch</h1>
+      <section id="player" class="card player" aria-labelledby="player-title" hidden>
+        <div class="player-head">
+          <h2 id="player-title" class="section-title" tabindex="-1"></h2>
+          <button id="player-stop" class="btn btn-secondary btn-small" type="button"></button>
+        </div>
+        <div id="player-frame" class="player-frame">
+          <div class="player-picture">
+            <video id="player-video" playsinline tabindex="0" aria-label="Video"></video>
+            <div id="player-cover" class="player-cover">
+              <p id="player-cover-title" class="player-cover-title"></p>
+              <p id="player-cover-detail"></p>
+              <button id="player-retry" class="btn btn-primary" type="button"><span>Play again</span><span class="spinner" aria-hidden="true" hidden></span></button>
+            </div>
+            <button id="player-sound" class="btn btn-primary player-sound" type="button" hidden>Turn on sound</button>
+          </div>
+          <div id="player-bar" class="player-bar" role="group" aria-label="Player controls">
+            <input id="player-position" class="player-range" type="range" min="0" max="1" step="1" value="1" aria-label="Position">
+            <button id="player-play" class="player-button" type="button"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use href="#i-playing"></use></svg></button>
+            <button id="player-back" class="player-button" type="button" aria-label="Back 10 seconds" title="Back 10 seconds"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use href="#i-back"></use></svg></button>
+            <button id="player-live" class="player-button player-live" type="button">Live</button>
+            <span id="player-behind" class="player-behind num" aria-hidden="true"></span>
+            <button id="player-mute" class="player-button" type="button" aria-label="Mute" title="Mute"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use href="#i-sound"></use></svg></button>
+            <input id="player-volume" class="player-range" type="range" min="0" max="100" value="100" aria-label="Volume">
+            <button id="player-pip" class="player-button" type="button" aria-label="Picture in picture" title="Picture in picture"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use href="#i-pip"></use></svg></button>
+            <button id="player-full" class="player-button" type="button" aria-label="Full screen" title="Full screen"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><use href="#i-full"></use></svg></button>
+          </div>
+        </div>
+        <p id="player-text" class="help" role="status" aria-live="polite"></p>
+        <div id="player-actions" class="button-row">
+          <button id="player-yes" class="btn btn-secondary" type="button"></button>
+          <button id="player-no" class="btn btn-secondary" type="button"></button>
+        </div>
+        <p id="player-error" class="field-error" role="alert" hidden></p>
+      </section>
       <div class="watch-side">
         <section id="status" class="card status" aria-labelledby="status-title">
           <div role="status" aria-live="polite" class="status-live">
@@ -421,7 +482,7 @@
 
       <section class="card settings-section" aria-labelledby="buffer-title">
         <h2 id="buffer-title" class="section-title">Video buffer</h2>
-        <p class="help clients-intro">How far back you can pause or rewind. A longer buffer uses more of the server's memory. A Fire TV goes back to live after a longer pause, whatever the size.</p>
+        <p class="help clients-intro">How far back you can pause or rewind. A longer buffer uses more of the server's memory. A Fire TV goes back to live after a longer pause, whatever the size. What you watch on this device has its own buffer on top of that: the same size, but at most 128 MB.</p>
         <p id="buffer-off" class="help" hidden></p>
         <p id="buffer-load-error" class="field-error" hidden></p>
         <form id="buffer-form" class="stack" novalidate hidden>

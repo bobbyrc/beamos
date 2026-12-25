@@ -27,7 +27,7 @@ ORIGIN = "http://127.0.0.1:8080"
 PASSWORD = "correct horse battery"
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-    "img-src 'self'; font-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; "
+    "img-src 'self'; media-src blob:; font-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; "
     "frame-ancestors 'none'"
 )
 TVS = (

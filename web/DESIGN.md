@@ -71,11 +71,12 @@ of tabs under its heading. The right one shows the selected tab only: the stream
 
 **Watch, phone (under 1024 px), with a source:** one column, in this order:
 
-1. Cast status card.
-2. `Cast to` target control (only when there are two or more TVs), which opens the device picker.
-3. The heading `Choose what to cast`, with the tabs as one row directly under it. The heading stays put
+1. The player, while something plays on this device (see The player). On a laptop it is above the tab's content.
+2. Cast status card.
+3. `Cast to` target control (only when there is more than one thing to choose), which opens the device picker.
+4. The heading `Choose what to cast`, with the tabs as one row directly under it. The heading stays put
    while the row scrolls.
-4. The selected tab.
+5. The selected tab.
 
 The row never wraps. When the tabs do not fit, it scrolls sideways inside itself and keeps the selected
 tab in view; the page itself never scrolls sideways.
@@ -228,8 +229,15 @@ the TV when it appears. Errors live in the card until something replaces them.
 **Target control.** Under the status card, a label `Cast to` and one wide button showing the
 chosen TV: its kind icon, its name, its kind in words underneath (`Apple TV`, `Roku`, `Chromecast`, `Fire TV`),
 and `Change` in accent text on the right. It opens the device picker. Its accessible name is
-`Cast to Living Room, Apple TV. Change device`. With one TV it is hidden: there is nothing to
-choose, and every Cast button already names the TV.
+`Cast to Living Room, Apple TV. Change device`. When there is only one thing to choose it is hidden:
+every Cast button already names it.
+
+**This device** is the first entry, above the TVs, with a laptop icon and `Plays in this browser`. It is
+not a TV: it is never in the TV list, `Change device` does not offer it, and it stays free while a TV plays, so
+the two can play different things. With it chosen, the link form's button says `Play on this device`. It is the
+target by itself only when there is no TV; Watch then says `Ready`, and how to add one. An older streaming
+service cannot play it, and the entry is then absent. *Why first and not A to Z:* it is the one entry that is
+always there and is not a name somebody gave.
 
 **Device picker.** One modal dialog (`<dialog>` opened with `showModal()`), used for every TV
 choice: the target before casting, from the target control or from an item a source shows, and moving a
@@ -270,6 +278,32 @@ of four rows that pushed the list below the fold, and it had no room for the kin
 every platform. *Why the accent is not used for the target control:* the accent stays reserved
 for the one primary button; `Change` in accent text is the only hint that the control opens
 something.
+
+## The player
+
+What plays on this device has its own card, `On this device`, first on a phone and above the tab's content on a laptop.
+It is there only when there is something to show.
+
+- **Controls** under the picture: position, Play/Pause, back 10 seconds, `Live` (a full dot at the live end, a ring and how far
+  behind otherwise), mute, volume, picture in picture where the browser has it, full screen. In full screen they go
+  away after 3 seconds without a touch. *Why under the picture and not over it:* nothing covers the video, and they never have
+  to be found first.
+- **Keys**, when the focus is in the player: Space plays and pauses, Left and Right move 10 seconds, Up and Down change the
+  volume, M mutes, F is full screen.
+- **Sound.** If the browser refuses to start with sound, it plays muted with one large button, `Turn on sound`.
+- **Over.** The picture gives way to the reason: `The stream was stopped`, `The stream stopped` with the error, or `Stopped while
+  this device was away`, with `Play again`.
+- **Connection.** When nothing has loaded for 3 seconds the line under the controls says `Reconnecting…`, also when the server itself cannot be
+  reached. The picture goes on with what it has.
+- **Another browser plays something.** There is one such stream for the whole server. The card says `Playing on another device`, with
+  `Watch here` and `Stop`. Starting something else asks first: `Something else is playing on another device`, with `Play this
+  instead` and `Keep it`. *Why ask:* it ends what somebody else may be watching.
+- **Leaving Watch** pauses it, unless it is in picture in picture. The server ends it 45 seconds after the last browser stops asking for
+  video; a paused page keeps asking.
+- **A browser that cannot play it** gets a sentence that names the oldest iPhone version that can (iOS 17.1), and nothing is started.
+- After `Play again`, `Watch here` or `Play this instead` the focus is on Play/Pause. After `Stop watching` it is on the status title.
+
+While both play, the status card is about the TV, and its button says `Stop on <TV>`.
 
 ## Stream link
 
@@ -404,7 +438,8 @@ Chromecast, `…add it again…`; a Roku and a Fire TV get the Apple TV wording)
 sits where the person tapped and names the TV. The server refuses to remove a TV that is in use
 (`Stop the cast on Office first.`) or the last TV; with one TV, the row shows `The only TV can't
 be removed.` instead of the button. Where an empty list is allowed (`BEAMOS_ALLOW_NO_TVS`), the last TV has the
-button too, and Watch then says `Add your TV` and where to do it; `Cast` answers `Add a TV in Settings first.`
+button too. This device is then the target. Only with a streaming service too old for that does Watch say `Add your TV` and
+where to do it, and `Cast` answer `Add a TV in Settings first.`
 
 **Fire TV** is a two-step panel, `Add Fire TV`, in the style of the Apple TV panel. Its icon is the Amazon logo, and its kind is always written out beside it. The TV needs a setting turned on before it can be added, so step 1 explains that setting before it asks for any field:
 
@@ -465,7 +500,8 @@ number field:* any value between two doubles makes no difference a person would 
   minutes at the quality of the current stream.`, or `… for HD video at 6 Mbit/s, as nothing is playing to measure.` Automatic
   adds `Uses up to 256 MB.` At 30 minutes: `Beamos never keeps more than that.` Under 90 seconds: `An Apple TV can't pause with so
   little.`, because it refuses to.
-- The introduction says what the size is for, and that a Fire TV goes back to live after a longer pause.
+- The introduction says what the size is for, that a Fire TV goes back to live after a longer pause, and that this device has a
+  buffer of its own on top: the same size, at most 128 MB.
 - Saved, saved but not told, and a failed read work as in Who can play streams. A saved size that this server no longer allows
   shows `This server no longer allows 1 GB. Choose another size.` An older streaming service, or no place to save, shows one
   sentence instead of the form.

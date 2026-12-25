@@ -10,6 +10,7 @@ Beamos is a self-hosted relay and web page that play a live web stream on the TV
 ## What it does
 
 - You paste a page or `.m3u8` link and choose a TV. A plugin can also add a source to choose from.
+- You can also watch on the phone or computer you are using, in the browser, while a TV plays something else.
 - You can move a running cast to another TV, or stop it.
 - It watches playback and reconnects after a stall or a lost connection.
 - It finds the TVs on your network.
@@ -32,7 +33,7 @@ The Apple TV and Fire TV are partly checked on real devices. For the Roku, some 
 
 ## How it fits together
 
-The browser talks to the web controller (Python, port 18764). The web controller checks the TV and asks the relay (Node.js, port 18763) to start the stream. When the stream is ready, the web controller starts it on the TV, and the TV fetches the playlist from the relay directly. The browser never sees the playlist link.
+The browser talks to the web controller (Python, port 18764). The web controller checks the TV and asks the relay (Node.js, port 18763) to start the stream. When the stream is ready, the web controller starts it on the TV, and the TV fetches the playlist from the relay directly. The browser never sees the playlist link. For a stream you watch in the browser, the web controller passes the video on from the relay.
 
 ```text
 browser -> web controller (Python, port 18764) -> relay (Node.js, port 18763)
@@ -158,4 +159,4 @@ node --test web/tests/page.test.cjs
 
 ## Licence
 
-Beamos is under the MIT licence ([LICENSE](LICENSE)). Third-party files in the repository keep their own licences. Montserrat and Inter are under the SIL Open Font License 1.1 ([montserrat-OFL.txt](web/beamos_web/static/montserrat-OFL.txt), [inter-OFL.txt](web/beamos_web/static/inter-OFL.txt)). [deploy/compose/seccomp.json](deploy/compose/seccomp.json), based on Docker's default profile, is under Apache-2.0 ([seccomp.LICENSE](deploy/compose/seccomp.LICENSE)). The Apple, Google, Roku and Amazon logos on the web page are paths from [Simple Icons](https://simpleicons.org), under CC0 1.0. The logos are trademarks of their owners. Beamos uses them only to name the kind of TV, and their owners do not endorse it. The images also contain third-party software under its own licences.
+Beamos is under the MIT licence ([LICENSE](LICENSE)). Third-party files in the repository keep their own licences. Montserrat and Inter are under the SIL Open Font License 1.1 ([montserrat-OFL.txt](web/beamos_web/static/montserrat-OFL.txt), [inter-OFL.txt](web/beamos_web/static/inter-OFL.txt)). [deploy/compose/seccomp.json](deploy/compose/seccomp.json), based on Docker's default profile, is under Apache-2.0 ([seccomp.LICENSE](deploy/compose/seccomp.LICENSE)). [hls.js](https://github.com/video-dev/hls.js), which plays video in the browser, is under Apache-2.0 ([hls.light-LICENSE.txt](web/beamos_web/static/hls.light-LICENSE.txt)). The Apple, Google, Roku and Amazon logos on the web page are paths from [Simple Icons](https://simpleicons.org), under CC0 1.0. The logos are trademarks of their owners. Beamos uses them only to name the kind of TV, and their owners do not endorse it. The images also contain third-party software under its own licences.

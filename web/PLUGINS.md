@@ -156,9 +156,9 @@ Other members of `BW` that a plugin may use, from `app.js`:
 | `BW.errorMessage(res, fallback)`, `BW.errorCode(res)` | The error message or code of a response. |
 | `BW.setError(node, input, message)` | Shows or clears an error next to a field or control. An empty message hides it. |
 | `BW.unauthorized()` | Shows the sign-in view. Call it when a request answers `401`. |
-| `BW.startCast(body, ui)` | Starts a cast. `body` is `{ choiceId }` or `{ url }`. `ui` is `{ button, error }`. It returns `false` when a cast is already starting. |
-| `BW.castActive()` | True while a cast is active. |
-| `BW.selectedTv()`, `BW.tvs` | The TV chosen for the next cast, and the saved TVs. |
+| `BW.startCast(body, ui)` | Starts a cast. `body` is `{ choiceId }` or `{ url }`. `ui` is `{ button, error }`. It goes to what is chosen in `Cast to`, a TV or this browser. It returns `false` when a cast is already starting. |
+| `BW.castActive()` | True while the chosen target is taken. Always false for this browser, also while a TV plays. |
+| `BW.selectedTv()`, `BW.tvs` | What is chosen for the next cast, and the saved TVs. The chosen one can also be this browser: `{id: "@device", name: "This device", kind: "browser"}`, which is never in `BW.tvs`. |
 | `BW.openPicker("target", opener)` | Opens the TV picker for the next cast from `opener`. Use `"move"` only for moving a cast. |
 | `BW.formatAge(seconds)` | A short text for an age, such as "just now", "5 min" or "2 h 3 min". |
 | `BW.reducedMotion()` | True when the person asks for reduced motion. |
@@ -170,8 +170,8 @@ Document events, dispatched on `document`:
 - `bw:signedin`: the session started.
 - `bw:signedout`: the session ended. Everything a plugin shows must be cleared here.
 - `bw:view`: `detail.view` is `"watch"`, `"settings"` or `"plugins"`. For `"watch"`, `detail.tab` is the selected tab: a source's id, or `"link"`. It also fires, with `"watch"`, each time the tab changes.
-- `bw:tvs`: the saved TV list changed.
-- `bw:cast`: `detail.active` is true or false.
+- `bw:tvs`: the saved TV list or the chosen target changed.
+- `bw:cast`: `detail.active` is what `BW.castActive()` returns. It also fires when the chosen target changes.
 
 The sprite symbols and CSS tokens in `index.html` and `app.css` may be used.
 

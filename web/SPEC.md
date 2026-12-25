@@ -1173,7 +1173,7 @@ All responses: `Cache-Control: no-store` (a plugin route may set its own),
 `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin`,
 `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self';
-img-src 'self'; font-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`, and
+img-src 'self'; media-src blob:; font-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`, and
 `Strict-Transport-Security: max-age=31536000` when the origin is https. No aiohttp access log.
 Request bodies over 16 KiB are rejected. Errors are `{"error": {"code", "message"}}`.
 
@@ -1418,6 +1418,10 @@ logs or responses (`playlistUrl` never in `/api/status`).
 Stream links (`tests/test_links.py`, and `saved and recent links` in `tests/page.test.cjs`): order, repeats and limits, damaged file,
 failed write, no state directory, the checks on every route, a refused cast not remembered, no address in the log, markup shown as
 text, and nothing left on the page after sign-out.
+
+The player (`this device` in `tests/page.test.cjs`, with the real hls.js and the relay's test segments): the entry in `Cast to` with a new and an
+older relay and without a TV, playing beside a TV, what a plugin sees, keys, stop, failed and stopped streams, taking over from another
+device, sign-out also during a start, an unsupported browser, small screens, and that `static/hls.light.min.js` is the file in `node_modules`.
 
 The stream for a browser (`tests/test_device.py`): the checks on each route, playing next to a TV cast, joining, replacing and two
 starts at once, the pass-through (unchanged, as it arrives, cut off when the relay breaks), an older and an unreachable relay, and
