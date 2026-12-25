@@ -25,7 +25,7 @@ VERIFY_NO_CPU_LIMIT=${VERIFY_NO_CPU_LIMIT:-}
 case "$RUN_ID" in ""|*[!A-Za-z0-9_-]*) echo "RUN_ID must match [A-Za-z0-9_-]+" >&2; exit 2 ;; esac
 
 SEC=(--init --read-only --tmpfs=/tmp:rw,nosuid,nodev,size=256m --shm-size=256m
-     --cap-drop=all --cap-add=NET_ADMIN --cap-add=SETUID --cap-add=SETGID --cap-add=SETPCAP --cap-add=SYS_CHROOT --cap-add=CHOWN
+     --cap-drop=all --cap-add=NET_ADMIN --cap-add=SETUID --cap-add=SETGID --cap-add=SETPCAP --cap-add=SYS_CHROOT --cap-add=CHOWN --cap-add=KILL
      --security-opt=no-new-privileges --memory=3g --memory-swap=3g --cpus=2 --pids-limit=512)
 SEC_FULL=("${SEC[@]}")   # unit-flags checks the full list, including --cpus=2
 if [ "$VERIFY_NO_CPU_LIMIT" = 1 ]; then
@@ -96,7 +96,7 @@ for bad in --privileged --network=host --net=host --pid=host --userns=host secco
   if grep -qF -- "$bad" <<<"$unit"; then fail unit-flags "forbidden in beamos.service: $bad"; missing=1; fi
 done
 for cap in $(grep -o -- '--cap-add=[^[:space:]]*' <<<"$unit" | sed 's/^--cap-add=//' || true); do
-  case $cap in NET_ADMIN|SETUID|SETGID|SETPCAP|SYS_CHROOT|CHOWN) ;; *) fail unit-flags "forbidden capability in beamos.service: $cap"; missing=1 ;; esac
+  case $cap in NET_ADMIN|SETUID|SETGID|SETPCAP|SYS_CHROOT|CHOWN|KILL) ;; *) fail unit-flags "forbidden capability in beamos.service: $cap"; missing=1 ;; esac
 done
 if [ "$missing" = 0 ]; then pass unit-flags; fi
 

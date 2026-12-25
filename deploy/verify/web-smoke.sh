@@ -450,6 +450,11 @@ for c in "$RUN_ID-relay" "$WEB_NAME"; do
 done
 if [ "$leak" = no ]; then pass no-secret-leaks; else fail no-secret-leaks "a synthetic secret value appears in inspect or logs (not printed)"; fi
 
+# relay-stops-on-sigterm: the signal must reach node through the init process, while the web container is connected.
+# 137 means podman had to kill it. The unit runs with --rm, so the exit code comes from a wait begun before the stop.
+code=$({ pm wait "$RUN_ID-relay" & sleep 2; pm stop -t 10 "$RUN_ID-relay" >/dev/null 2>&1 || true; wait; } 2>&1 | head -1)
+if [ "$code" = 0 ]; then pass relay-stops-on-sigterm; else fail relay-stops-on-sigterm "want exit 0, got: $code"; fi
+
 FINISHED=1
 echo "SUMMARY: $FAILS failed"
 if [ "$FAILS" -gt 0 ]; then exit 1; fi

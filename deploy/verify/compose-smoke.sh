@@ -261,7 +261,7 @@ if [ "$ENGINE" = docker ]; then
   relay_drop=$(norm_caps "$(ins "$R" '{{range .HostConfig.CapDrop}}{{.}} {{end}}')")
   relay_add=$(norm_caps "$(ins "$R" '{{range .HostConfig.CapAdd}}{{.}} {{end}}')")
   check relay-capdrop ALL "$relay_drop"
-  check relay-capadd "$(norm_caps 'NET_ADMIN SETUID SETGID SETPCAP SYS_CHROOT CHOWN')" "$relay_add"
+  check relay-capadd "$(norm_caps 'NET_ADMIN SETUID SETGID SETPCAP SYS_CHROOT CHOWN KILL')" "$relay_add"
 else
   skip relay-capdrop-capadd-inspect "podman expands the capability lists; step 6 checks the live capabilities"
 fi
