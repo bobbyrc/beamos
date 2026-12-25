@@ -49,11 +49,13 @@ function readConfig(env) {
   if (socketPath !== undefined && (!nodePath.isAbsolute(socketPath) || Buffer.byteLength(socketPath) > 100)) {
     throw new Error('BEAMOS_API_SOCKET must be an absolute path of at most 100 bytes');
   }
+  const port = env.BEAMOS_PORT;
+  if (port !== undefined && !(/^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535)) throw new Error('BEAMOS_PORT must be a port number');
   const pluginsDir = env.BEAMOS_PLUGINS_DIR;
   if (pluginsDir !== undefined && !nodePath.isAbsolute(pluginsDir)) throw new Error('BEAMOS_PLUGINS_DIR must be an absolute path');
   const pluginStore = env.BEAMOS_PLUGIN_STORE;
   if (pluginStore !== undefined && !nodePath.isAbsolute(pluginStore)) throw new Error('BEAMOS_PLUGIN_STORE must be an absolute path');
-  return { host, baseUrl: raw, token, publicHttps: env.BEAMOS_PUBLIC_HTTPS === '1', ...(env.BEAMOS_HLS_LOG === '1' && { hlsLog: true }), ...(socketPath !== undefined && { socketPath }), ...(pluginsDir !== undefined && { pluginsDir }), ...(pluginStore !== undefined && { pluginStore }) };
+  return { host, baseUrl: raw, token, publicHttps: env.BEAMOS_PUBLIC_HTTPS === '1', ...(env.BEAMOS_HLS_LOG === '1' && { hlsLog: true }), ...(port !== undefined && { port: Number(port) }), ...(socketPath !== undefined && { socketPath }), ...(pluginsDir !== undefined && { pluginsDir }), ...(pluginStore !== undefined && { pluginStore }) };
 }
 
 // Fails closed: the directory must be ours and private, and only a stale socket we own is removed,

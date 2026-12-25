@@ -1717,6 +1717,13 @@ test('close() closes plugin instances, and a plugin close that throws does not s
   assert.deepEqual(closed, ['a', 'b']);
 });
 
+test('readConfig takes the port from BEAMOS_PORT and refuses anything that is not one', () => {
+  const env = { BEAMOS_HOST: '127.0.0.1', BEAMOS_BASE_URL: 'http://127.0.0.1:18763', BEAMOS_TOKEN: TOKEN };
+  assert.equal('port' in readConfig(env), false);
+  assert.equal(readConfig({ ...env, BEAMOS_PORT: '20000' }).port, 20000);
+  for (const bad of ['', '0', '65536', '1e3', ' 80', '-1', 'x']) assert.throws(() => readConfig({ ...env, BEAMOS_PORT: bad }), /BEAMOS_PORT must be a port number/);
+});
+
 test('readConfig refuses a relative or empty BEAMOS_PLUGINS_DIR and returns an absolute one as pluginsDir', () => {
   const good = { BEAMOS_HOST: '192.168.1.20', BEAMOS_BASE_URL: 'http://192.168.1.20:18763', BEAMOS_TOKEN: TOKEN };
   assert.throws(() => readConfig({ ...good, BEAMOS_PLUGINS_DIR: 'plugins' }), /BEAMOS_PLUGINS_DIR must be an absolute path/);
