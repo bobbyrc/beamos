@@ -1559,4 +1559,139 @@ describe('adding a TV', () => {
       await context.close();
     }
   });
+
+  const HOST = '192.168.1.40';
+  const SAVED = [{ id: 's', name: 'Bedroom', kind: 'appletv', host: '192.168.1.9' }];
+  const KINDS = [
+    { kind: 'appletv', panel: 'pair-panel', start: 'pair-start', name: 'pair-name', host: 'pair-host', submit: 'pair-show-pin', error: 'pair-error1' },
+    { kind: 'roku', panel: 'pair-panel', start: 'roku-start', name: 'pair-name', host: 'pair-host', submit: 'pair-show-pin', error: 'pair-error1' },
+    { kind: 'chromecast', panel: 'cc-panel', start: 'cc-start', name: 'cc-name', host: 'cc-host', submit: 'cc-submit', error: 'cc-error' },
+    { kind: 'firetv', panel: 'fire-panel', start: 'fire-start', name: 'fire-name', host: 'fire-host', submit: 'fire-connect', error: 'fire-error1' },
+  ];
+  const fail = (status, code, message) => ({ status, body: { error: { code, message } } });
+  const SILENT = fail(502, 'tv_unreachable', "Can't reach a TV at that address. Check that it is on.");
+
+  // results: what the search finds; a function gives one list per read. server.answer: the reply to every add; server.sent: their bodies.
+  async function withFind(results, fn) {
+    const server = { answer: SILENT, sent: [], hold: null };
+    const { page, context } = await open({ hash: '#/settings', before: async page => {
+      const reply = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      const add = async route => {
+        server.sent.push(route.request().postDataJSON());
+        await server.hold;
+        return reply(route, server.answer.status, server.answer.body);
+      };
+      let reads = 0;
+      await page.route('**/api/session', route => reply(route, 200, { authenticated: true, csrfToken: 'x', tvs: SAVED, canSave: true }));
+      await page.route('**/api/tvs', route => route.request().method() === 'POST' ? add(route) : reply(route, 200, { tvs: SAVED }));
+      await page.route('**/api/pairing', add);
+      await page.route('**/api/pairing/*/approval', route => reply(route, 202, { pairing: { state: 'waiting' } }));
+      await page.route('**/api/discovery', route => {
+        const now = typeof results === 'function' ? results(++reads) : { tvs: results };
+        return reply(route, 200, { networks: [{ network: '192.168.1.0/24', saved: true }], partial: false, state: 'done', ...now });
+      });
+    } });
+    try { await fn(page, server); } finally { await context.close(); }
+  }
+  const one = kind => [{ kind, name: 'Lounge', host: HOST, saved: null, possible: false }];
+  const pick = async page => { await page.locator('#add-tv').click(); await page.locator('.find-option').first().click(); };
+  const byHand = async (page, k) => {
+    await page.locator('#add-tv').click();
+    await page.locator('#find-manual').click();
+    await page.locator('#' + k.start).click();
+  };
+  const focus = page => page.evaluate(() => document.activeElement.id);
+  const text = (page, id) => page.locator('#' + id).textContent();
+
+  for (const k of KINDS) {
+    test(`${k.kind} from the search: no address on the page, and every error under the buttons`, () => withFind(one(k.kind), async (page, server) => {
+      await pick(page);
+      const refused = async (answer, expected) => {
+        server.answer = answer;
+        await page.locator('#' + k.submit).click();
+        await page.waitForFunction(([id, t]) => document.getElementById(id).textContent === t, [k.error, expected]);
+        assert.equal(await page.locator('#' + k.error).isVisible(), true);
+        assert.equal(await focus(page), k.submit);
+        assert.equal(await text(page, k.host + '-error'), '');
+        assert.equal((await page.locator('#' + k.panel).innerText()).includes(HOST), false);
+      };
+      assert.equal(await page.locator(`label[for="${k.host}"]`).isVisible(), false);
+      assert.equal(await page.locator('#' + k.host).isVisible(), false);
+      assert.equal(await page.locator(`#${k.host}-help`).isVisible(), false);
+      assert.equal(await page.locator('#pair-roku-note').isVisible(), k.kind === 'roku');
+      assert.equal(await focus(page), k.submit);
+      await refused(SILENT, k.kind === 'firetv'
+        ? "The TV didn't answer. Check that it is on and that ADB Debugging is turned on, then search again."
+        : "The TV didn't answer. Check that it is on, then search again.");
+      assert.equal(server.sent[0].host, HOST);
+      const invalid = fail(400, 'invalid_tv', 'Check the TV name and address.');
+      await refused(invalid, "Beamos couldn't add this TV. Check its name, or search again.");
+      await page.locator('#' + k.host).evaluate(node => { node.value = '192.168.1.9'; });
+      await refused(invalid, 'This TV is already saved as Bedroom.');
+      await page.locator('#' + k.host).evaluate(node => { node.value = 'fe80::1'; });
+      await page.locator('#' + k.submit).click();
+      assert.equal(await text(page, k.error), "Beamos can't use this TV's address. Search again.");
+      assert.equal(await focus(page), k.submit);
+
+      await page.keyboard.press('Escape');
+      await byHand(page, k);
+      assert.equal(await page.locator('#' + k.host).isVisible(), true);
+      assert.equal(await page.locator('#' + k.host).inputValue(), '');
+      assert.equal(await page.locator('#' + k.name).inputValue(), '');
+      assert.equal(await text(page, k.error), '');
+    }));
+
+    test(`${k.kind} by hand: the address field, and its error beside it`, () => withFind([], async (page, server) => {
+      await byHand(page, k);
+      await page.locator('#' + k.name).fill('Lounge');
+      await page.locator('#' + k.host).fill('lounge');
+      await page.locator('#' + k.submit).click();
+      assert.match(await text(page, k.host + '-error'), /^Enter an IPv4 address like/);
+      assert.equal(await focus(page), k.host);
+      await page.locator('#' + k.host).fill(HOST);
+      await page.locator('#' + k.submit).click();
+      // An Apple TV has no text of its own: the server's goes under the buttons, as before.
+      const where = k.kind === 'appletv' ? k.error : k.host + '-error';
+      await page.waitForFunction(id => document.getElementById(id).textContent, where);
+      assert.equal((await text(page, where)).includes(k.kind === 'appletv' ? 'at that address' : HOST), true);
+      server.answer = fail(400, 'invalid_tv', 'Check the TV name and address.');
+      await page.locator('#' + k.host).fill('192.168.1.9');
+      await page.locator('#' + k.submit).click();
+      await page.waitForFunction(id => document.getElementById(id).textContent === '192.168.1.9 is already saved as Bedroom.', k.host + '-error');
+      assert.equal(await focus(page), k.host);
+    }));
+  }
+
+  test('a Chromecast from the search is connected to by its name', () => withFind(one('chromecast'), async (page, server) => {
+    let release;
+    server.hold = new Promise(resolve => { release = resolve; });
+    await pick(page);
+    await page.locator('#cc-submit').click();
+    assert.match(await text(page, 'cc-progress'), /^Connecting to Lounge… /);
+    release();
+    await page.waitForFunction(() => document.getElementById('cc-error').textContent);
+  }));
+
+  test('a result shows its address only while another one looks the same', () => {
+    const tv = (kind, name, last, more) => ({ kind, name, host: '192.168.1.' + last, saved: null, possible: false, ...more });
+    const first = [tv('firetv', 'Fire TV', 40, { possible: true }), tv('appletv', 'Lounge', 20), tv('roku', 'Lounge', 21)];
+    return withFind(reads => reads < 2 ? { state: 'searching', tvs: first }
+      : { tvs: [...first, tv('firetv', 'Fire TV', 41, { possible: true })] }, async page => {
+      const lines = () => page.locator('#find-list .help').allTextContents();
+      await page.locator('#add-tv').click();
+      await page.locator('.find-option').first().waitFor();
+      assert.deepEqual(await lines(), ['Possible Fire TV', 'Apple TV', 'Roku']);
+      await page.waitForFunction(() => document.querySelectorAll('#find-list li').length === 4);
+      assert.deepEqual(await lines(), ['Possible Fire TV · 192.168.1.40', 'Apple TV', 'Roku', 'Possible Fire TV · 192.168.1.41']);
+    });
+  });
+
+  test('approving on a Fire TV does not claim that the question shows, and says what to do without one', () => withFind(one('firetv'), async (page, server) => {
+    server.answer = { status: 201, body: { pairing: { id: 'p1', expiresIn: 90, protocol: 'adb' } } };
+    await pick(page);
+    await page.locator('#fire-connect').click();
+    await page.locator('#fire-step2').waitFor();
+    assert.equal(await text(page, 'fire-ask'), 'Lounge should now ask “Allow USB debugging?”.');
+    assert.equal(await page.getByText('No question on the TV? Turn ADB Debugging off and on again in Settings › My Fire TV › Developer Options, then start again.').isVisible(), true);
+  }));
 });

@@ -204,7 +204,7 @@ Pair Living Room and Alex’s Office separately, each with its own `--id`, `--na
 
 ## Finding TVs
 
-Add TV in Settings searches the home network before it asks for an address. The page lists what it finds. Choose a TV to add it: the existing panel for its kind opens with the name and address filled in, and the panel's main button is focused.
+Add TV in Settings searches the home network before it asks for an address. The page lists what it finds. Choose a TV to add it: the existing panel for its kind opens with the name filled in, and the panel's main button is focused. The page shows no address for such a TV, unless two results have the same name and kind.
 
 - **Networks.** The search covers the /24 network of each saved TV (254 addresses each), and the networks you add in Settings. At most 4 networks are searched in all, counting the TVs' networks. Only private IPv4 networks are searched: 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16. Add a network by giving any address on it, such as 192.168.1.20, and remove one you added with Remove. The network of a saved TV is always searched and cannot be removed.
 - **When.** Only when someone opens Add TV or chooses Search again, and when a cast or a move finds that its TV does not answer or that another device has its address. Nothing searches on a timer. A search runs for at most 20 seconds, and a search started while one is running joins it. A cast that has to look for its TV goes first: it ends a page search early, and the page says that some TVs may be missing.
@@ -252,14 +252,16 @@ A Fire TV needs no PIN. Beamos talks to it over ADB, the Android Debug Bridge, a
 
 1. On the Fire TV, turn on ADB Debugging. Open Settings, My Fire TV, About, and press Select on the device name about 7 times, until it says you are a developer. Go back, open Developer Options and turn on ADB Debugging.
 2. In Settings, choose Add TV. If the search lists the Fire TV, choose it: its ADB port already answers, so the ADB steps are hidden, and you continue with step 3. Otherwise choose Enter an address instead, then Fire TV, and enter a name and the TV's IPv4 address, which is shown under Settings, My Fire TV, About, Network. Beamos connects to port 5555 and asks the TV to approve it.
-3. The TV shows "Allow USB debugging?". Tick Always allow from this computer and choose Allow. Beamos waits up to 90 seconds and shows a countdown. When the TV accepts, it is saved with the name you gave it.
+3. The TV asks "Allow USB debugging?". Tick Always allow from this computer and choose Allow. Beamos waits up to 90 seconds and shows a countdown. When the TV accepts, it is saved with the name you gave it.
+
+If the TV shows no question, turn ADB Debugging off and on again in Settings, My Fire TV, Developer Options, then start again. Android shows one such question at a time, and an earlier one that never got an answer can hold back the next. Beamos cannot see whether the TV shows the question.
 
 Without the Always allow tick, the TV remembers the approval only for that one connection, so Beamos does not save the TV and asks you to start again. Pair again runs the same two steps for a saved Fire TV. It keeps that TV's id and address, and the approval updates that same entry. A new add is refused with `400 invalid_tv` when its address is already saved, or when its name or address is not valid (a loopback, link-local, multicast or broadcast address is refused too). The key that Beamos uses is described under [Security model](#security-model).
 
 Errors, with the server's message:
 
-- `502 tv_unreachable`, on the address: "No Fire TV answered at that address. Check that it is on and that ADB Debugging is turned on."
-- `409 pairing_not_approved`: "Nobody chose Allow on the TV in time. Start again." The 90 seconds ran out.
+- `502 tv_unreachable`: "No Fire TV answered at that address. Check that it is on and that ADB Debugging is turned on." The page has its own text: on the address field when you typed the address, and under the buttons, without the address, when you chose a search result.
+- `409 pairing_not_approved`: "Nobody chose Allow on the TV in time. Start again. If the TV showed no question, first turn ADB Debugging off and on again in Settings › My Fire TV › Developer Options." The 90 seconds ran out.
 - `409 pairing_refused`: "The TV refused the connection. Start again and choose Allow." The TV closed the connection after the prompt.
 - `409 pairing_not_remembered`: "The TV allowed Beamos only once. Start again and tick Always allow from this computer."
 - `503 pairing_key_unavailable`: "Beamos couldn't read or save its pairing key. The problem is on the Beamos server, not the TV. Check its state directory, then try again." Nothing is saved and the TV is not contacted. The log says `adb key unavailable reason=<no_state_dir|unreadable|unwritable>`.
@@ -566,7 +568,7 @@ Scenarios (`--scenario`, default `success`):
 - `elsewhere`: a stream started outside the app is already on the relay, so the cast fails with "Another stream is already running. Stop it first."
 - `move_fails`: the stream is ready after 3 polls, and Alex’s Office reports busy. Moving a cast there fails, and the cast stays on Living Room.
 - `pair_unreachable`: no TV answers at the address you enter, so pairing fails with "Can't reach a TV at that address. Check that it is on." (For a Fire TV the same case gets the Fire TV message.)
-- `fire_timeout`: nobody chooses Allow on Den, so the approval runs out with "Nobody chose Allow on the TV in time. Start again."
+- `fire_timeout`: nobody chooses Allow on Den, so the approval runs out with "Nobody chose Allow on the TV in time…"
 - `fire_waiting`: Den never approves, so the page keeps waiting on its countdown until the server gives its final answer.
 - `fire_refused`: Den refuses the connection, with "The TV refused the connection. Start again and choose Allow."
 - `fire_once`: Den allows Beamos only once, with "The TV allowed Beamos only once. Start again and tick Always allow from this computer."
@@ -686,7 +688,7 @@ Earlier runs on a real Fire TV Stick 4K passed pairing, casts from the home scre
 1. **Pair, approve with Always allow.** Add the Fire TV in Settings and tick Always allow on the TV's prompt. Expect "Paired <name>." and the TV in the list as a Fire TV. Log: `tv paired tv=<id> protocol=adb`. No key or address in the log.
 2. **Pair, allow once.** Remove that TV, then add it again and choose Allow without ticking Always allow. Expect "The TV allowed Beamos only once…" and nothing saved.
 3. **Pair, ignore the prompt.** Add the TV and leave the prompt alone. Expect the countdown to run out at 90 seconds with "Nobody chose Allow on the TV in time…", and nothing saved.
-4. **Pair with ADB off.** Turn ADB Debugging off, then add the TV. Expect "No Fire TV answered at that address…" on the address field.
+4. **Pair with ADB off.** Turn ADB Debugging off, then add the TV by its address. Expect "No Fire TV answered at <address>…" on the address field.
 5. **Cast from asleep.** Put the TV to sleep, then cast to it. Expect the screen to wake, the player to open, and the picture to play. Log: `tv=<id> state=… power=off`, then `tv=<id> sound=on` and `cast tv=<id> phase=playing`.
 6. **Cast from Home.** With the TV on its home screen, cast. Expect the same result as step 5, without the wake.
 7. **Sound and full screen arrive alone, also after sleep.** In steps 5 and 6, press nothing on the remote. Expect sound and full screen within a few seconds in both, and the picture not to pause afterwards. Log: `tv=<id> sound=on`. The page note "Press Play/Pause on the remote for sound and full screen." should not stay on screen.
@@ -738,7 +740,7 @@ Run these after deploying, with the TVs on, and watch the log in a second termin
 
 1. **Search lists the TVs.** Choose Add TV with the TVs on the network. Expect the Apple TV, the Chromecast and the Fire TV (with ADB Debugging on) listed within 20 seconds, and no other kind of device listed.
 2. **Saved TVs show Added.** Expect each saved TV in the results to show "Added", not "Add".
-3. **Add one of each kind from a result.** Expect each to open its own panel with the name and address filled in, and to finish as it does when typed by hand.
+3. **Add one of each kind from a result.** Expect each to open its own panel with the name filled in and no address field, and to finish as it does when typed by hand.
 4. **A TV that is off is not listed.** Turn one off, search, and expect it not to be listed.
 5. **Add and remove a network.** Add a network by an address on it, expect the search to start, then remove it and expect the list to shrink.
 6. **Cast once to each saved TV.** Then run `jq 'keys' tv-ids.json` and expect one key per saved TV.

@@ -886,7 +886,8 @@ class FireTvPairingTests(IsolatedAsyncioTestCase):
 
     async def test_each_refusal_is_reported_then_the_pairing_is_gone(self):
         for code, message in (
-            ("pairing_not_approved", "Nobody chose Allow on the TV in time. Start again."),
+            ("pairing_not_approved", "Nobody chose Allow on the TV in time. Start again. If the TV showed no question, "
+             "first turn ADB Debugging off and on again in Settings › My Fire TV › Developer Options."),
             ("pairing_refused", "The TV refused the connection. Start again and choose Allow."),
             ("pairing_not_remembered", "The TV allowed Beamos only once. Start again and tick Always allow from this computer."),
         ):

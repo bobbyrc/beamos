@@ -1335,7 +1335,7 @@ Error messages for the settings routes (exact copy; where one code has two messa
 | `tv_unreachable` | pairing (Fire TV) | No Fire TV answered at that address. Check that it is on and that ADB Debugging is turned on. |
 | `tv_unreachable` | pairing (Roku) | No Roku answered at that address. Check that it is on. |
 | `pairing_key_unavailable` | pairing (Fire TV) | Beamos couldn't read or save its pairing key. The problem is on the Beamos server, not the TV. Check its state directory, then try again. |
-| `pairing_not_approved` | approval | Nobody chose Allow on the TV in time. Start again. |
+| `pairing_not_approved` | approval | Nobody chose Allow on the TV in time. Start again. If the TV showed no question, first turn ADB Debugging off and on again in Settings › My Fire TV › Developer Options. |
 | `pairing_refused` | approval | The TV refused the connection. Start again and choose Allow. |
 | `pairing_not_remembered` | approval | The TV allowed Beamos only once. Start again and tick Always allow from this computer. |
 | `pairing_not_found` | approval | This pairing has expired. Start again. |
