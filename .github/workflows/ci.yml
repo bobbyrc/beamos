@@ -65,6 +65,26 @@ jobs:
       - run: python -m unittest test_starter
         working-directory: desktop
 
+  windows-tests:
+    name: Windows tests (${{ matrix.part }})
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['a-c', '!a-c'] # the first letter of the test files; the halves run side by side
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: pip install --require-hashes -r requirements.txt
+        working-directory: web
+      - run: python -m unittest discover -s tests -t . -p "test_[${{ matrix.part }}]*.py"
+        working-directory: web
+
   build:
     name: Build ${{ matrix.arch }} images
     runs-on: ${{ matrix.runner }}
