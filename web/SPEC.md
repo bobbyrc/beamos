@@ -1086,7 +1086,7 @@ class NoNetworks(Exception)
 class Finder:
     def __init__(self, state: SavedState, prober: Prober, *, in_use: Callable[[str], bool], saved: Callable[[], None],
                  push: Callable[[], Awaitable[Any]], clock=time.monotonic, search_timeout=20.0, cast_timeout=12.0,
-                 keep=120.0, again_after=60.0)
+                 keep=120.0, again_after=60.0, blocked: Callable[[], bool] | None = None, blocked_timeout=600.0)
     def networks(self) -> list[str]        # the /24 of each saved TV in list order, then state.networks; unique; at most MAX_NETWORKS
     def start(self) -> None                # NoNetworks when networks() is empty; joins a running search, else starts one
     def view(self) -> dict                 # the GET /api/discovery shape
@@ -1099,6 +1099,9 @@ class Finder:
 - The page search holds one lock and runs under `search_timeout` (20 s), counting the wait for the lock. A partial search (timeout or error) only learns ids and never
   moves a TV, because a duplicate id may be in the part not seen. A finished search is kept for `keep` (120 s) and then reads as `idle`;
   there is no timer.
+- `blocked` is only given by the Mac app (`create_app(lan_blocked=…)`): whether macOS keeps the program off the local network. A page search first asks it once a
+  second until it says no, for at most `blocked_timeout`, and only then starts its sweep and its `search_timeout`. Meanwhile, and after that time has run out, `view` also has
+  `"blocked": true`; otherwise it has no such key.
 - `locate` runs at most once per TV per `again_after` (60 s) and records its start before searching. A cast has priority: if a page
   search is still searching, `locate` cancels it, and that search ends as a partial one (ids only, no moves). A search already done is
   never cancelled. Then `locate` sweeps only the TV's own kind, under the same lock, for at most `cast_timeout` (12 s). A cancel (Stop)
@@ -1183,8 +1186,8 @@ ends with the browser; the server expires it after 12 h anyway).
 **Desktop app.** `create_app(app_keys=OneTimeKeys())` is for an app that opens its own window; no environment variable turns
 it on, so a server never has it. The app makes a key, valid once and for 60 seconds, and opens
 `GET /app/open?key=<key>`, which starts a session and goes to `/`; a used, old or wrong key gets `403`. The cookie is then
-named `beamos`, because WebKit drops a `__Host-` cookie on `http://127.0.0.1`; its attributes stay the same. Sessions last
-until the app quits. `/api/login` and `/api/password` do not exist, `GET /api/session` also has `"app": true`, and the page
+named `beamos` and has no `Secure`, because WebKit drops a `__Host-` cookie on `http://127.0.0.1`, and on macOS 15 every
+`Secure` one; its other attributes stay the same. Sessions last until the app quits. `/api/login` and `/api/password` do not exist, `GET /api/session` also has `"app": true`, and the page
 hides the password form, the Password section and `Sign out`.
 
 With `create_app(app_update=…)` the app also has these, and the page shows Updates in Settings. On a server they are `404`.

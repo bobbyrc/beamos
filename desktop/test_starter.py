@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import errno
 import http.cookiejar
 import io
 import json
@@ -233,6 +234,22 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
         updater = json.loads((HERE / "app" / "tauri.conf.json").read_text())["plugins"]["updater"]
         self.assertIs(updater["requireSignedVersion"], True)
         self.assertNotIn("dangerousInsecureTransportProtocol", updater)
+
+    def test_the_local_network_is_blocked_only_when_every_address_says_so(self):
+        def blocked(answer, host="192.168.1.5"):
+            tried = []
+            with mock.patch.object(starter, "lan_address", return_value=host), mock.patch.object(starter.socket, "socket") as made:
+                connect = made.return_value.__enter__.return_value.connect_ex
+                connect.side_effect = lambda to: tried.append(to[0]) or answer(to[0])
+                return starter.lan_blocked(), tried
+
+        no_route = errno.EHOSTUNREACH
+        said, tried = blocked(lambda host: no_route)
+        self.assertEqual((said, len(tried)), (True, 253))
+        self.assertNotIn("192.168.1.5", tried)  # its own address always answers
+        # An allowed program gets the same error for an address that nobody uses.
+        self.assertEqual(blocked(lambda host: errno.EINPROGRESS if host == "192.168.1.2" else no_route), (False, ["192.168.1.1", "192.168.1.2"]))
+        self.assertEqual(blocked(lambda host: no_route, host=starter.LOOPBACK), (False, []))
 
     def test_stays_awake_only_during_a_cast(self):
         executable(self.dir / "caffeinate", FAKE_NODE.replace("sys.stdin.read()", "import time; time.sleep(60)"))
