@@ -223,6 +223,20 @@ test('the app has no password form, password section or Sign out', async () => {
   }
 });
 
+test('a change of view with the keyboard focuses the heading without a ring, and the next control has one', () => withPage({}, async page => {
+  const focused = () => page.evaluate(() => [document.activeElement.tagName, getComputedStyle(document.activeElement).outlineStyle]);
+  for (const view of ['plugins', 'settings', 'watch']) {
+    await page.focus('#nav-' + view);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.activeElement.tagName === 'H1');
+    assert.deepEqual(await focused(), ['H1', 'none'], view);
+    await page.keyboard.press('Tab');
+    const [tag, ring] = await focused();
+    assert.notEqual(tag, 'H1', view);
+    assert.equal(ring, 'solid', view);
+  }
+}));
+
 test('the steps of a starting cast only move forward', () => withPage({}, async page => {
   let phase, state = 'starting', screen = null;
   await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
