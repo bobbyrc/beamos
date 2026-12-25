@@ -300,7 +300,7 @@
         again.disabled = adding || beingPaired; // the pairing panel would hide an add still in flight
         actions.appendChild(again);
       }
-      if (tvs.length > 1) {
+      if (tvs.length > 1 || BW.allowNoTvs) {
         actions.appendChild(actionButton("Remove", "btn-secondary btn-small btn-danger-text", "remove",
           function () { openConfirm(tv.id); }, "Remove " + tv.name));
       } else {

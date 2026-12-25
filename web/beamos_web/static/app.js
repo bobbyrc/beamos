@@ -754,6 +754,9 @@
       icon = "stopped";
       title = "Stopped";
       detail = "The cast was stopped.";
+    } else if (BW.allowNoTvs && !BW.tvs.length) {
+      title = "Add your TV";
+      detail = "Open Settings and choose Add TV. Then paste a stream link here.";
     } else {
       title = "Ready";
       detail = readyText();
@@ -938,7 +941,7 @@
       return false;
     }
     var tv = BW.selectedTv();
-    BW.setError(ui.error, null, "");
+    BW.setError(ui.error, null, tv ? "" : "Add a TV in Settings first.");
     if (!tv) {
       return false;
     }
@@ -1452,6 +1455,7 @@
         generation += 1;
         csrf = res.data.csrfToken;
         BW.canSave = res.data.canSave === true;
+        BW.allowNoTvs = res.data.allowNoTvs === true;
         BW.setTvs(res.data.tvs || []);
         showApp();
         route(false);

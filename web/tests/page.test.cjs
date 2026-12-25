@@ -115,6 +115,24 @@ test('a status reply that says nothing new rewrites no text and no class', () =>
   assert.deepEqual(await page.evaluate(() => window.changes), []);
 }));
 
+test('no TVs: Watch says to add one, and Cast says so too', async () => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.route('http://beamos.test/**', serve(null, []));
+    await page.route('http://beamos.test/api/session', route => route.fulfill({ status: 200, contentType: 'application/json',
+      body: JSON.stringify({ authenticated: true, csrfToken: 'x', tvs: [], canSave: true, allowNoTvs: true }) }));
+    await page.goto('http://beamos.test/');
+    await page.waitForFunction(() => document.getElementById('status-title')?.textContent === 'Add your TV');
+    assert.match(await detail(page), /Settings/);
+    await page.fill('#url', 'https://example.com/show');
+    await page.click('#link-cast');
+    assert.equal(await page.locator('#link-error').textContent(), 'Add a TV in Settings first.');
+  } finally {
+    await context.close();
+  }
+});
+
 test('the steps of a starting cast only move forward', () => withPage({}, async page => {
   let phase, state = 'starting', screen = null;
   await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({

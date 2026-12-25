@@ -64,6 +64,7 @@ When the allowed devices list is off, what protects video is the random 64-hex l
 | `BEAMOS_WEB_ORIGIN` | yes | Public origin the browser uses, for example `https://beamos.example.com` |
 | `BEAMOS_WEB_PASSWORD_HASH` | yes | Output of `hash-password`. Set inside the container from `/run/secrets/beamos-web-password-hash`, never passed to Podman |
 | `BEAMOS_TVS_FILE` | no, default `/run/secrets/beamos-tvs` | JSON file listing the allowed TVs (file secret `beamos-tvs`) |
+| `BEAMOS_ALLOW_NO_TVS` | no | Only the value `1` lets the TV list be empty: Beamos starts with `[]` in the TVs file, and the last TV can be removed. The page then asks for a TV to be added. Meant for an app whose user has not added a TV yet. |
 | `BEAMOS_WEB_HOST` | no, default `0.0.0.0` | Bind address inside the container |
 | `BEAMOS_WEB_PORT` | no, default `18764` | Bind port |
 | `BEAMOS_PLUGINS_DIR` | no, absolute path | Directory of plugins, default `/app/plugins` in the image. A missing directory means no plugins. See [PLUGINS.md](PLUGINS.md). |

@@ -164,10 +164,11 @@ class StateUnavailable(Exception):
 
 
 class SavedState:
-    def __init__(self, directory: str | None, password_hash: str, tvs: tuple[TvConfig, ...]):
+    def __init__(self, directory: str | None, password_hash: str, tvs: tuple[TvConfig, ...], *, allow_no_tvs: bool = False):
         self._dir = None if directory is None else Path(directory)
         self._password_hash = password_hash
         self._tvs = tuple(tvs)
+        self.allow_no_tvs = allow_no_tvs
         self._clients: tuple[bool, tuple[str, ...]] = (False, ())
         self._cast: tuple[str, str] | None = None
         self._networks: tuple[str, ...] = ()
@@ -190,7 +191,7 @@ class SavedState:
         if not tvs_path.exists():
             self._seed(tvs_path, tvs_to_json(self._tvs))
         try:
-            self._tvs = parse_tvs(self._read(TVS_FILE))
+            self._tvs = parse_tvs(self._read(TVS_FILE), allow_none=allow_no_tvs)
         except ConfigError as exc:
             raise ConfigError(f"tvs.json in BEAMOS_WEB_STATE_DIR: {exc}") from None
 
@@ -301,7 +302,7 @@ class SavedState:
         """Writes tvs.json, then keeps only the device ids still counting at each new host."""
         path = self._require_dir() / TVS_FILE
         text = tvs_to_json(tvs)
-        parse_tvs(text)  # same rules as startup; raises ConfigError before anything is written
+        parse_tvs(text, allow_none=self.allow_no_tvs)  # same rules as startup; raises ConfigError before anything is written
         write_private(path, text)
         new = {tv.id: tv for tv in tvs}
         ids = {}
