@@ -376,17 +376,18 @@ A result is a row with the kind icon, the name (semibold), and the kind and addr
 
 **Apple TV** and **Roku** share one guided panel. The steps below are the Apple TV's; the Roku's follow the Fire TV section:
 
-1. **Step 1 of 3. Where is it?** Fields `Name` (`Living Room`, 1–40 characters) and `IP address` (help: `On
+1. **Where is it?** Without a count, because the PINs are counted instead. Under the title: `Your Apple TV shows two PINs, one after
+   the other. Enter both to finish.` Fields `Name` (`Living Room`, 1–40 characters) and `IP address` (help: `On
    the Apple TV: Settings › Network.`). Button `Show PIN on TV`. Errors from the server appear
    on the form: bad name or address, address already listed, 8 TVs already, TV unreachable,
    another pairing in progress.
-2. **Step 2 of 3. Enter the PIN.** `Enter the 4-digit PIN shown on Living Room.` One field (`inputmode=numeric`,
+2. **Enter the first PIN. PIN 1 of 2.** `Enter the 4-digit PIN shown on Living Room. A second one follows.` One field (`inputmode=numeric`,
    `autocomplete=one-time-code`, 4 characters), a countdown `Expires in 1:54` with a bar that
    shrinks over the 120 seconds, `Pair` (primary) and `Cancel`. A wrong-format PIN keeps the
    panel open with `Enter the 4 digits shown on the TV.`. If the TV refuses the PIN, the panel
    goes back to step 1 with `Living Room refused the PIN. Start again to get a new one.`. If it
    expires, the panel says `The PIN expired.` with `Start again`.
-3. **Step 3 of 3. Enter the AirPlay PIN.** `Enter the 4-digit AirPlay PIN shown on Living Room.` The fields,
+3. **Enter the second PIN. PIN 2 of 2.** `First PIN accepted.` in the success colour, then `Living Room now shows another PIN, for AirPlay. Enter it to finish.` The fields,
    countdown, buttons and errors are those of step 2. The panel moves on from step 2 without closing. This is
    the last step for an Apple TV.
 
@@ -431,8 +432,8 @@ a full panel with large fields is calmer on a phone than a dialog, and Back stil
 *Why a visible countdown:* the TV's PIN screen times out after two minutes and the server's
 pairing with it; seeing the time left explains a later "expired" before it happens.
 
-`Pair again` runs step 2 directly for that TV (same countdown). When only the AirPlay PIN is missing, it runs
-step 3 directly. For a Roku, `Pair again` opens its PIN step directly, without the step count. For a Fire TV, `Pair again` opens the approval step directly, without the step count. `Remove` turns the row into an
+`Pair again` runs steps 2 and 3 for that TV (same countdown). When only the AirPlay PIN is missing, there is one PIN
+and no count: `Enter the AirPlay PIN`, `Enter the 4-digit AirPlay PIN shown on Living Room.` For a Roku, `Pair again` opens its PIN step directly, without the step count. For a Fire TV, `Pair again` opens the approval step directly, without the step count. `Remove` turns the row into an
 inline confirmation, `Remove Office? You will need to pair it again to cast to it.` (for a
 Chromecast, `…add it again…`; a Roku and a Fire TV get the Apple TV wording) with `Remove` (danger) and `Keep`. No dialog: the confirmation
 sits where the person tapped and names the TV. The server refuses to remove a TV that is in use

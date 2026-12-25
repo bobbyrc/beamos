@@ -12,7 +12,6 @@
     setup: function (ui) {
       var panel = ui.pinPanel({
         title: "Add Roku",
-        steps: 2,
         hostHelp: "On the Roku: Settings \u203a Network \u203a About.",
         note: ui.$("pair-roku-note"),
         body: function (name, host) { return { kind: "roku", name: name, host: host }; },
