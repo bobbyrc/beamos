@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, CHROME_ARGS, countReply, watchVideo } = require('./relay-browser.cjs');
+const { allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo } = require('./relay-browser.cjs');
 
 // hasBrowser() runs at load time inside test options, so this must be defined before the first test.
 const CHROME_DIR = '/opt/google/chrome';
@@ -179,6 +179,18 @@ test('browserChannel accepts only chrome and fails closed on anything else', asy
   const { chromium, state } = fakeChromium();
   await assert.rejects(withChannel('msedge', () => launchGuarded({ chromium, resolve: fakeResolve })), { code: 'browser_unavailable' });
   assert.equal(state.launchOpts, null);
+});
+
+test('BEAMOS_BROWSER_FILTER: unset changes nothing, 1 adds the proxy, anything else fails closed', async () => {
+  const args = async opts => { const f = fakeChromium(); await launchGuarded({ chromium: f.chromium, ...opts }); return f.state.launchOpts.args; };
+  assert.equal(browserFilter({}), undefined);
+  assert.equal(browserFilter({ BEAMOS_BROWSER_FILTER: '' }), undefined);
+  assert.throws(() => browserFilter({ BEAMOS_BROWSER_FILTER: 'true' }), { code: 'browser_unavailable' });
+  assert.deepEqual(await args(), CHROME_ARGS);
+  const port = await browserFilter({ BEAMOS_BROWSER_FILTER: '1' })();
+  assert.deepEqual(await args({ filter: async () => port }), [...CHROME_ARGS, `--proxy-server=http://127.0.0.1:${port}`, '--proxy-bypass-list=<-loopback>']);
+  await assert.rejects(args({ filter: async () => { throw new Error('no port'); } }), { code: 'browser_unavailable' });
+  await assert.rejects(launchGuarded({ firefox: { launch: () => assert.fail('launched') }, filter: async () => port }), { code: 'browser_unavailable' });
 });
 
 test('browser environment excludes secrets and keeps required variables', async () => {

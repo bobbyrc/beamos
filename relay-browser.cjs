@@ -1,4 +1,5 @@
 const { checkUrl, resolvesPublic } = require('./relay-net.cjs');
+const { filterPort } = require('./relay-filter.cjs');
 
 const CHROME_ARGS = ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-background-networking', '--disable-component-update', '--disable-domain-reliability', '--no-pings', '--disable-dev-shm-usage', '--js-flags=--max-old-space-size=512', '--autoplay-policy=no-user-gesture-required'];
 // Playwright passes process.env to Chromium by default; an allowlist keeps BEAMOS_TOKEN and other secrets out of the browser.
@@ -14,6 +15,15 @@ function browserChannel(env = process.env) {
   if (channel === undefined || channel === '') return undefined;
   if (channel !== 'chrome') throw coded('browser_unavailable');
   return channel;
+}
+
+// BEAMOS_BROWSER_FILTER=1 sends every connection of the browser through relay-filter.cjs, for a relay that runs without the container's egress firewall.
+// Any other value fails closed.
+function browserFilter(env = process.env) {
+  const value = env.BEAMOS_BROWSER_FILTER;
+  if (value === undefined || value === '') return undefined;
+  if (value !== '1') throw coded('browser_unavailable');
+  return filterPort;
 }
 
 function coded(code) {
@@ -60,7 +70,7 @@ async function allowRequest(url, { mainNavigation = false, navigateHosts, resolv
   }
 }
 
-async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resolvesPublic, signal, diag }) {
+async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resolvesPublic, signal, diag, filter = browserFilter() }) {
   const pendingLookups = new Map();
   const resolvePending = hostname => {
     let pending = pendingLookups.get(hostname);
@@ -73,9 +83,12 @@ async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resol
   let browser;
   try {
     const channel = browserChannel();
+    if (filter && firefox) throw new Error('the filter is only set up for Chromium');
+    // <-loopback> also sends loopback and link-local addresses to the filter, which Chromium would otherwise reach directly.
+    const args = filter ? [...CHROME_ARGS, `--proxy-server=http://127.0.0.1:${await filter()}`, '--proxy-bypass-list=<-loopback>'] : CHROME_ARGS;
     browser = firefox
       ? await firefox.launch({ headless: true, env: browserEnv(), firefoxUserPrefs: { 'media.peerconnection.enabled': false } })
-      : await chromium.launch({ headless: true, chromiumSandbox: true, args: CHROME_ARGS, env: browserEnv(), ...(channel && { channel }) });
+      : await chromium.launch({ headless: true, chromiumSandbox: true, args, env: browserEnv(), ...(channel && { channel }) });
   } catch {
     throw coded('browser_unavailable');
   }
@@ -87,7 +100,7 @@ async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resol
   try {
     const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
     let page;
-    // Playwright does not call route handlers for redirect hops and Chrome re-resolves DNS, so this guard is best-effort and the container egress firewall is the real boundary.
+    // Playwright does not call route handlers for redirect hops and Chrome re-resolves DNS, so this guard is best-effort and the container egress firewall, or the filter, is the real boundary.
     await context.route('**/*', async route => {
       const req = route.request();
       let mainNavigation = false;
@@ -369,4 +382,4 @@ async function discoverHls(opts) {
   return (await discoverCandidates(opts))[0] ?? null;
 }
 
-module.exports = { allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, CHROME_ARGS, countReply, watchVideo };
+module.exports = { allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo };
