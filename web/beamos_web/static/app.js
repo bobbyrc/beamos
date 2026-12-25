@@ -775,7 +775,7 @@
     setIcon(icon);
     setAttrIfChanged(el.status, "data-kind", icon);
     setTextIfChanged(el.statusTitle, title);
-    el.statusSeconds.textContent = seconds;
+    setTextIfChanged(el.statusSeconds, seconds);
     setTextIfChanged(el.statusDetail, detail);
     setHiddenIfChanged(el.statusDetail, !detail);
     setTextIfChanged(el.stepPlayer, "Play");
@@ -806,9 +806,9 @@
       text = "Service offline";
       tone = "danger";
     }
-    el.statusHealth.textContent = text;
-    el.statusHealth.hidden = !text;
-    el.statusHealth.className = "health tone-" + tone;
+    setTextIfChanged(el.statusHealth, text); // each write makes the browser redraw, even an unchanged one
+    setHiddenIfChanged(el.statusHealth, !text);
+    setAttrIfChanged(el.statusHealth, "class", "health tone-" + tone);
   }
 
   // The "last update" line ticks every 2 s only while polls are failing.
