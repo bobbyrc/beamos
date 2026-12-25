@@ -27,8 +27,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "web"))
+WINDOWS = sys.platform == "win32"
 
-from aiohttp import web
+from aiohttp import ClientSession, web
+
+if WINDOWS:
+    sys.path.insert(0, str(ROOT / "desktop"))  # the app runs Python with -I, which leaves it out
+    import windows
 
 from beamos_web import auth
 from beamos_web.app import CAST, DEVICE, FINDER, STATE, create_app
@@ -42,7 +47,7 @@ RELAY_PORT = 18763  # the usual one, when nothing else on this computer has it
 LOOPBACK = "127.0.0.1"
 CAFFEINATE = "/usr/bin/caffeinate"
 NODE = os.environ.get("BEAMOS_NODE", "node")
-KEPT_ENV = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}  # all that the relay gets of the user's environment
+KEPT_ENV = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "SYSTEMROOT", "TEMP", "USERPROFILE", "LOCALAPPDATA") if k in os.environ}  # all that the relay gets of the user's environment
 log = logging.getLogger("beamos_desktop")
 
 
@@ -85,8 +90,9 @@ def free_port(host: str) -> int:
 class Relay:
     """Keeps one relay running, at this computer's current address."""
 
-    def __init__(self, host: str, env: dict[str, str]) -> None:
+    def __init__(self, host: str, env: dict[str, str], pipe: "windows.OwnPipe | None" = None) -> None:
         self.host = host
+        self._pipe = pipe
         self._env = {**KEPT_ENV, **env}
         self._process: asyncio.subprocess.Process | None = None
 
@@ -97,10 +103,11 @@ class Relay:
                 began = time.monotonic()
                 try:
                     port = free_port(self.host)
+                    api = {} if self._pipe is None else {"BEAMOS_API_SOCKET": self._pipe.renew()}
                     self._process = await asyncio.create_subprocess_exec(
                         NODE, "-r", str(ROOT / "desktop" / "parent.cjs"), str(ROOT / "service.cjs"),
                         stdin=asyncio.subprocess.PIPE, stdout=sys.stderr, cwd=ROOT,
-                        env={**self._env, "BEAMOS_HOST": self.host, "BEAMOS_PORT": str(port), "BEAMOS_BASE_URL": f"http://{self.host}:{port}"})
+                        env={**self._env, **api, "BEAMOS_HOST": self.host, "BEAMOS_PORT": str(port), "BEAMOS_BASE_URL": f"http://{self.host}:{port}"})
                     log.warning("relay ended code=%s", await self._process.wait())
                 except OSError as exc:
                     log.error("relay did not start: %s", exc.strerror)
@@ -232,7 +239,8 @@ async def main(state: Path, run: Path) -> None:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     tvs = run / "tvs.json"  # the first TVs of a server come from a file; an app starts with none
     tvs.write_text("[]")
-    api, token = str(run / "api.sock"), secrets.token_hex(32)
+    pipe = windows.OwnPipe() if WINDOWS else None
+    api, token = pipe.path if pipe else str(run / "api.sock"), secrets.token_hex(32)
     listener = socket.create_server((LOOPBACK, 0))
     origin = f"http://{LOOPBACK}:{listener.getsockname()[1]}"
     config = load_config({
@@ -243,13 +251,14 @@ async def main(state: Path, run: Path) -> None:
     keys = auth.OneTimeKeys()
     browser, updates = Browser(state / "browser"), Updates()
     controller = RoutingController(**controllers(config.state_dir))
-    app = create_app(config, controller, prober=Prober(serial=controller.serial),
+    session = ClientSession(connector=pipe) if pipe else None
+    app = create_app(config, controller, relay_session=session, prober=Prober(serial=controller.serial),
                      plugins_dir=ROOT / "web" / "plugins", plugin_store=state / "plugins", app_keys=keys, app_notice=lambda: browser.notice or updates.notice, app_update=updates,
                      lan_blocked=lan_blocked if sys.platform == "darwin" else None)
     relay = Relay(lan_address(), {
         "BEAMOS_TOKEN": token, "BEAMOS_API_SOCKET": api, "BEAMOS_PLUGIN_STORE": str(state / "plugins"),
         "PLAYWRIGHT_BROWSERS_PATH": str(state / "browser"),
-        "BEAMOS_BROWSER_FILTER": "1", "BEAMOS_PUBLIC_HTTPS": "1", "BEAMOS_TCP_VIDEO_ONLY": "1"})
+        "BEAMOS_BROWSER_FILTER": "1", "BEAMOS_PUBLIC_HTTPS": "1", "BEAMOS_TCP_VIDEO_ONLY": "1"}, pipe)
     stop = asyncio.Event()
 
     def say_open() -> None:
@@ -257,7 +266,10 @@ async def main(state: Path, run: Path) -> None:
 
     async def listen_to_window() -> None:
         reader = asyncio.StreamReader(limit=1 << 20)  # release notes come in one line
-        await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+        if WINDOWS:
+            windows.feed_stdin(reader)
+        else:
+            await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
         while line := await reader.readline():
             if line.strip() == b"open":
                 say_open()
@@ -276,8 +288,9 @@ async def main(state: Path, run: Path) -> None:
 
     updates.playing = playing
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+    if not WINDOWS:  # there the end of stdin is the only way to ask us to stop
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            asyncio.get_running_loop().add_signal_handler(sig, stop.set)
     async with asyncio.TaskGroup() as group:  # one job that fails ends them all, so the window sees us end instead of waiting
         jobs = [group.create_task(relay.run()), group.create_task(browser.run())]
         runner = web.AppRunner(app, access_log=None)  # an access log would hold the sign-in address
@@ -288,10 +301,14 @@ async def main(state: Path, run: Path) -> None:
             jobs += [group.create_task(job) for job in (listen_to_window(), follow_address(app, relay), updates.run())]
             if sys.platform == "darwin":
                 jobs.append(group.create_task(stay_awake(casting)))
+            elif WINDOWS:
+                jobs.append(group.create_task(windows.stay_awake(casting)))
             say_open()
             await stop.wait()
         finally:
             await runner.cleanup()  # before the relay ends, or a cast that plays would be recorded as failed and not resumed
+            if session:
+                await session.close()
         for job in jobs:
             job.cancel()
 
@@ -302,6 +319,8 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     for name in ("pyatv", "pychromecast", "aiohttp.access"):
         logging.getLogger(name).setLevel(logging.WARNING)
+    if WINDOWS:
+        windows.end_children_with_us()
     # Not in the state folder: a socket path may have at most 100 bytes.
     with tempfile.TemporaryDirectory(prefix="beamos-") as run:
         asyncio.run(main(Path(sys.argv[1]).resolve(), Path(run)))
