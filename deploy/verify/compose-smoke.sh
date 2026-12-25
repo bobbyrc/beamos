@@ -426,6 +426,12 @@ else
   esac
 fi
 
+# Step 13: the relay ends by itself on the stop signal. 137 means the engine had to kill it after 10 seconds.
+label=$("$ENGINE" exec "$R" cat /proc/1/attr/current 2>/dev/null | tr -d '\0' || true)
+"$ENGINE" stop -t 10 "$R" >/dev/null 2>&1 || true
+code=$(ins "$R" '{{.State.ExitCode}}')
+if [ "$code" = 0 ]; then pass relay-stops-on-sigterm; else fail relay-stops-on-sigterm "want exit 0, got: $code; AppArmor label: ${label:-none}"; fi
+
 FINISHED=1
 echo "SUMMARY: $FAILS failed"
 if [ "$FAILS" -gt 0 ]; then exit 1; fi

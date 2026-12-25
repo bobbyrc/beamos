@@ -154,10 +154,26 @@ jobs:
         with:
           name: images-${{ matrix.arch }}
           path: images/
-      - run: |
+      # Rootless, as the units run. It comes first, because sudo podman leaves a root-owned /run/user/<uid>/crun behind.
+      # Only here can the relay's stop be checked: see relay-stops-on-sigterm in web-smoke.sh.
+      - name: Web smoke with rootless Podman
+        shell: bash # with pipefail
+        env:
+          PODMAN: podman
+          RELAY_NETWORK: ''
+          WEB_NETWORK: ''
+          VERIFY_NO_CPU_LIMIT: 1
+        run: |
+          podman load -i images/beamos.tar
+          podman load -i images/beamos-web.tar
+          bash deploy/verify/web-smoke.sh | tee "$RUNNER_TEMP/rootless.log"
+          grep -qx 'PASS relay-stops-on-sigterm' "$RUNNER_TEMP/rootless.log"
+      - if: ${{ !cancelled() }}
+        run: |
           sudo podman load -i images/beamos.tar
           sudo podman load -i images/beamos-web.tar
-      - run: bash deploy/verify/verify.sh
+      - if: ${{ !cancelled() }}
+        run: bash deploy/verify/verify.sh
       # The three steps below run even if an earlier one failed, so every report appears.
       # They share secret names, so they stay sequential.
       - if: ${{ !cancelled() }}
