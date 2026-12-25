@@ -238,11 +238,12 @@ describe('rows', () => {
 });
 
 describe('adding a plugin', () => {
-  test('check, review, wrong password, install, reload, result shown once', () => {
+  test('check, review, install with one press, reload, result shown once', () => {
+    const bodies = [];
     const state = fakeState({
       plugins: [SAMPLE],
       installAnswer: body => {
-        if (body.password !== 'right') return { status: 401, body: { error: { code: 'bad_password', message: 'Wrong password.' } } };
+        bodies.push(body);
         state.plugins = [SAMPLE, HELLO];
         return { status: 200, body: listBody(state) };
       },
@@ -252,18 +253,12 @@ describe('adding a plugin', () => {
       assert.equal(await text(page, 'plugin-add-title'), 'Install Hello?');
       assert.equal(await activeName(page), 'plugin-add-title');
       assert.equal(await page.locator('#plugin-review-commit').textContent(), 'a'.repeat(40));
-      await page.click('#plugin-install');
-      assert.equal(await text(page, 'plugin-password-error'), 'Enter your Beamos password.');
-      await page.fill('#plugin-password', 'wrong');
-      await page.click('#plugin-install');
-      await page.waitForFunction(() => !document.getElementById('plugin-password-error').hidden);
-      assert.equal(await text(page, 'plugin-password-error'), 'Wrong password.');
-      assert.equal(await activeName(page), 'plugin-password');
-      assert.equal(await page.inputValue('#plugin-password'), 'wrong');
-      await page.fill('#plugin-password', 'right');
+      assert.equal(await page.locator('#plugins-view input[type="password"], #plugins-view [autocomplete="username"]').count(), 0);
+      await page.keyboard.press('Enter'); // focus is on the heading, so this installs nothing
       await Promise.all([page.waitForNavigation(), page.click('#plugin-install')]);
       await page.waitForFunction(() => document.getElementById('plugins-result').textContent !== '');
       assert.equal(await text(page, 'plugins-result'), 'Installed Hello.');
+      assert.deepEqual(bodies, [{ checkId: 'c1' }]);
       assert.equal(await activeName(page), 'page-title');
       assert.equal(await rowFor(page, 'hello').count(), 1);
       await page.reload();
@@ -282,20 +277,41 @@ describe('adding a plugin', () => {
     });
     return withPlugins(state, {}, async page => {
       await reviewHello(page);
-      await page.fill('#plugin-password', 'right');
       await Promise.all([page.waitForNavigation(), page.click('#plugin-install')]);
       await page.waitForFunction(() => document.getElementById('plugins-result').textContent !== '');
       assert.equal(await text(page, 'plugins-result'), "Installed Hello, but it isn't working. See below.");
     });
   });
 
-  test('cancel keeps the link and puts focus on it', () => withPlugins(fakeState({ plugins: [SAMPLE] }), {}, async page => {
-    await reviewHello(page);
-    await page.click('#plugin-cancel');
-    assert.equal(await visible(page, 'plugin-form'), true);
-    assert.equal(await page.inputValue('#plugin-link'), 'https://github.com/octo/hello');
-    assert.equal(await activeName(page), 'plugin-link');
-  }));
+  test('pressing Install twice installs once', () => {
+    const state = fakeState({
+      plugins: [SAMPLE],
+      installDelay: 300,
+      installAnswer: () => {
+        state.plugins = [SAMPLE, HELLO];
+        return { status: 200, body: listBody(state) };
+      },
+    });
+    return withPlugins(state, {}, async page => {
+      await reviewHello(page);
+      await Promise.all([page.waitForNavigation(), page.dblclick('#plugin-install')]);
+      await page.waitForFunction(() => document.getElementById('plugins-result').textContent !== '');
+      assert.equal(await text(page, 'plugins-result'), 'Installed Hello.');
+      assert.equal(state.seen.filter(x => x === 'POST /api/plugins/install').length, 1);
+    });
+  });
+
+  test('cancel installs nothing, keeps the link and puts focus on it', () => {
+    const state = fakeState({ plugins: [SAMPLE] });
+    return withPlugins(state, {}, async page => {
+      await reviewHello(page);
+      await page.click('#plugin-cancel');
+      assert.equal(state.seen.includes('POST /api/plugins/install'), false);
+      assert.equal(await visible(page, 'plugin-form'), true);
+      assert.equal(await page.inputValue('#plugin-link'), 'https://github.com/octo/hello');
+      assert.equal(await activeName(page), 'plugin-link');
+    });
+  });
 
   test('a bad link shows at the field; a missing repository offers sign-in when signed out', () => {
     const state = fakeState({
@@ -367,6 +383,25 @@ describe('updating and removing', () => {
     });
   });
 
+  test('an update installs from the review with one press', () => {
+    const newer = { ...HELLO, commit: 'c'.repeat(40) };
+    const state = fakeState({
+      updateAnswer: () => ({ status: 200, body: { ...CHECK, commit: newer.commit, replaces: { commit: HELLO.commit } } }),
+      installAnswer: () => {
+        state.plugins = [SAMPLE, newer, BROKEN];
+        return { status: 200, body: listBody(state) };
+      },
+    });
+    return withPlugins(state, {}, async page => {
+      await rowFor(page, 'hello').locator('[data-action="update"]').click();
+      await page.waitForFunction(() => !document.getElementById('plugin-review').hidden);
+      assert.equal(await activeName(page), 'plugin-add-title');
+      await Promise.all([page.waitForNavigation(), page.click('#plugin-install')]);
+      await page.waitForFunction(() => document.getElementById('plugins-result').textContent !== '');
+      assert.equal(await text(page, 'plugins-result'), 'Updated Hello.');
+    });
+  });
+
   test('remove asks inline and Escape keeps the plugin', () => withPlugins(fakeState(), {}, async page => {
     await rowFor(page, 'hello').locator('[data-action="remove"]').click();
     assert.equal(await rowFor(page, 'hello').locator('.tv-confirm').isVisible(), true);
@@ -423,14 +458,13 @@ describe('GitHub', () => {
 });
 
 describe('sign-out and layout', () => {
-  test('signing out clears the link, password and code', () => withPlugins(fakeState({ githubAnswers: ['pending'] }), {}, async page => {
+  test('signing out clears the link, review and code', () => withPlugins(fakeState({ githubAnswers: ['pending'] }), {}, async page => {
     await reviewHello(page);
-    await page.fill('#plugin-password', 'secret-words');
     await page.click('#github-sign-in');
     await page.waitForFunction(() => !document.getElementById('github-pending').hidden);
     await page.evaluate(() => BW.unauthorized());
     assert.equal(await page.inputValue('#plugin-link'), '');
-    assert.equal(await page.inputValue('#plugin-password'), '');
+    assert.equal(await page.evaluate(() => document.getElementById('plugin-review').hidden), true);
     assert.equal(await text(page, 'github-code'), '');
     assert.equal(await page.locator('#plugin-list li').count(), 0);
   }));
@@ -475,12 +509,11 @@ describe('sign-out and layout', () => {
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => !document.getElementById('plugin-review').hidden);
       assert.equal(await activeName(page), 'plugin-add-title');
-      // The review's repository and commit links come before the password.
-      for (let i = 0; i < 5 && await page.evaluate(() => document.activeElement.id) !== 'plugin-password'; i++) {
+      // The review's repository and commit links come before Install.
+      for (let i = 0; i < 5 && await page.evaluate(() => document.activeElement.id) !== 'plugin-install'; i++) {
         await page.keyboard.press('Tab');
       }
-      assert.equal(await activeName(page), 'plugin-password');
-      await page.keyboard.type('right');
+      assert.equal(await activeName(page), 'plugin-install');
       await Promise.all([page.waitForNavigation(), page.keyboard.press('Enter')]);
       await page.waitForFunction(() => document.getElementById('plugins-result').textContent !== '');
       assert.equal(await text(page, 'plugins-result'), 'Installed Hello.');
@@ -562,7 +595,6 @@ describe('review fixes', () => {
     });
     return withPlugins(state, {}, async page => {
       await reviewHello(page);
-      await page.fill('#plugin-password', 'right');
       await page.click('#plugin-install');
       await page.waitForFunction(() => !document.getElementById('plugin-form-error').hidden);
       assert.equal(await text(page, 'plugin-form-error'), 'Could not install.');
@@ -581,7 +613,6 @@ describe('review fixes', () => {
     return withPlugins(state, {}, async page => {
       await rowFor(page, 'hello').locator('[data-action="update"]').click();
       await page.waitForFunction(() => !document.getElementById('plugin-review').hidden);
-      await page.fill('#plugin-password', 'right');
       await page.click('#plugin-install');
       await page.waitForFunction(() => document.querySelector('#plugin-list [data-name="hello"] .tv-error')?.textContent === 'Could not install.');
       assert.equal(await visible(page, 'plugin-form-error'), false);
@@ -619,18 +650,19 @@ describe('focus, busy controls and GitHub errors', () => {
     });
   });
 
-  test('Cancel is off while an install runs and on again after a wrong password', () => {
+  test('Cancel is off while an install runs and on again when something is playing', () => {
     const state = fakeState({
       plugins: [SAMPLE],
       installDelay: 800,
-      installAnswer: () => ({ status: 401, body: { error: { code: 'bad_password', message: 'Wrong password.' } } }),
+      installAnswer: () => ({ status: 409, body: { error: { code: 'casting', message: 'Something is playing.' } } }),
     });
     return withPlugins(state, {}, async page => {
       await reviewHello(page);
-      await page.fill('#plugin-password', 'wrong');
       await page.click('#plugin-install');
       assert.equal(await page.locator('#plugin-cancel').isDisabled(), true);
-      await page.waitForFunction(() => !document.getElementById('plugin-password-error').hidden);
+      await page.waitForFunction(() => !document.getElementById('plugin-review-error').hidden);
+      assert.equal(await text(page, 'plugin-review-error'), 'Something is playing.');
+      assert.equal(await visible(page, 'plugin-review'), true);
       assert.equal(await page.locator('#plugin-cancel').isDisabled(), false);
     });
   });

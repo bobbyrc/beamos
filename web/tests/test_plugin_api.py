@@ -131,8 +131,8 @@ class PluginApiTests(IsolatedAsyncioTestCase):
         self.assertEqual(resp.status, 200, await resp.text())
         return await resp.json()
 
-    async def install(self, check: dict, password: str = PASSWORD) -> aiohttp.ClientResponse:
-        return await self.client.post("/api/plugins/install", json={"checkId": check["checkId"], "password": password},
+    async def install(self, check: dict, **extra: str) -> aiohttp.ClientResponse:
+        return await self.client.post("/api/plugins/install", json={"checkId": check["checkId"], **extra},
                                       headers=self.auth())
 
     async def install_hello(self) -> dict:
@@ -256,21 +256,37 @@ class PluginApiTests(IsolatedAsyncioTestCase):
         resp = await self.client.get("/api/plugins", headers=cookie_only)
         self.assertEqual(resp.status, 200)
 
-    async def test_wrong_password_keeps_check_and_then_the_limit_applies(self) -> None:
+    async def test_a_password_from_an_older_page_is_ignored(self) -> None:
         await self.start()
-        check = await self.check()
-        await self.error_of(await self.install(check, "wrong password"), 401, "bad_password")
-        await self.error_of(await self.install(check, "wrong password"), 401, "bad_password")
-        resp = await self.install(check)  # the same check still works after wrong passwords
+        resp = await self.install(await self.check(), password="wrong password")
         self.assertEqual(resp.status, 200, await resp.text())
 
+    async def test_a_missing_or_unknown_check_id_is_refused_and_keeps_the_real_one(self) -> None:
         await self.start()
         check = await self.check()
-        for _ in range(5):
-            await self.error_of(await self.install(check, "wrong password"), 401, "bad_password")
-        await self.error_of(await self.install(check), 429, "rate_limited")
-        resp = await self.client.post("/api/login", json={"password": PASSWORD}, headers={"Origin": ORIGIN})
-        self.assertEqual(resp.status, 429)
+        for body in ({}, {"checkId": None}, {"checkId": 1}, {"checkId": [check["checkId"]]}):
+            resp = await self.client.post("/api/plugins/install", json=body, headers=self.auth())
+            await self.error_of(resp, 400, "bad_request")
+        await self.error_of(await self.install({"checkId": "unknown"}), 410, "check_expired")
+        self.assertEqual(await self.listing(), {})
+        self.assertEqual((await self.install(check)).status, 200)
+
+    async def test_a_refused_install_with_a_real_check_installs_nothing(self) -> None:
+        await self.start()
+        check = await self.check()
+        cookie, origin, csrf = {"Cookie": self.cookie}, {"Origin": ORIGIN}, {"X-CSRF-Token": self.csrf}
+        for headers, status in (({**origin, **csrf}, 401), ({**cookie, **origin}, 403),
+                                ({**cookie, **csrf, "Origin": "http://evil.example"}, 403)):
+            resp = await self.client.post("/api/plugins/install", json={"checkId": check["checkId"]}, headers=headers)
+            self.assertEqual(resp.status, status, headers)
+        self.assertEqual(await self.listing(), {})
+
+    async def test_installing_the_same_check_twice_installs_once(self) -> None:
+        await self.start()
+        check = await self.check()
+        first, second = await asyncio.gather(self.install(check), self.install(check))
+        self.assertEqual([first.status, second.status].count(200), 1)
+        self.assertEqual(self.relay.reloads, 1)
 
     async def test_casting_refuses_install_and_changes_nothing(self) -> None:
         await self.start()

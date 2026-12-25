@@ -38,7 +38,7 @@ A Chromecast is found at its saved IPv4 address, and searched for only when that
 - Login attempts are rate limited. The page sends a Content-Security-Policy header.
 - The browser never receives the playlist URL, the service token or the TV credentials.
 - Logs carry only codes and TV ids, never URLs, tokens, passwords or cookies.
-- Plugins are the operator's own code. They run with the controller's rights, are not sandboxed, and can read every secret it holds. See [PLUGINS.md](PLUGINS.md). A plugin installed from the Plugins tab is the same kind of code, so the tab shows the exact commit and asks for the password first (see [Plugins tab](#plugins-tab)).
+- Plugins are the operator's own code. They run with the controller's rights, are not sandboxed, and can read every secret it holds. See [PLUGINS.md](PLUGINS.md). A plugin installed from the Plugins tab is the same kind of code, so the tab shows the exact commit and asks you to confirm first (see [Plugins tab](#plugins-tab)). Anyone who is signed in can install code on the server: the password is not asked for again, so do not leave a signed-in browser open to others.
 - The GitHub sign-in for private plugins keeps its tokens only in `github.json` in the state directory, mode 0600. They never go to the plugin store, the browser or the log (see [Private plugins](#private-plugins-signing-in-to-github)).
 
 Video is protected by two layers on the relay. The first is the relay's firewall: `BEAMOS_ALLOWED_CLIENTS` in the relay's env file, or, when it is unset, any private IPv4 address (see `deploy/README.md`). The second is the allowed devices list in Settings (see [Allowed devices](#allowed-devices)): when it is on, the relay answers video requests only from the saved TVs and the addresses you list. This layer is set on the relay process itself, and the web server pushes it there.
@@ -355,11 +355,11 @@ The setting is read with `GET /api/settings/clients` and changed with `PUT /api/
 The Plugins tab (`#/plugins`) adds plugins from a GitHub link. Built-in plugins (from `BEAMOS_PLUGINS_DIR`) and installed ones are listed together.
 
 - **Add.** Paste a link such as `https://github.com/owner/repository`, or add `/tree/<ref>` for a branch or tag. Beamos downloads that commit and reads the plugin's description. Then a review shows the name, the description, the repository and the full commit id.
-- **Install.** Read the review, enter the Beamos password and choose Install. The plugin is saved, the streaming service reloads its plugins, and the plugin starts. There is no restart and no new sign-in.
+- **Install.** Read the review and choose Install. The password is not asked for: being signed in is enough. The plugin is saved, the streaming service reloads its plugins, and the plugin starts. There is no restart and no new sign-in.
 - **Update.** Check for update on an installed plugin. Beamos fetches the commit the link points to and shows it in the same review, next to the old commit. Only the reviewed commit is installed.
 - **Remove.** Confirm, and the plugin's routes, files and page additions go away at once.
 
-A plugin is code with full access to Beamos, including the saved TVs and every secret. Install only code you trust. See [PLUGINS.md](PLUGINS.md) for what a plugin must contain.
+A plugin is code with full access to Beamos, including the saved TVs and every secret. Anyone who is signed in can install one, so do not leave a signed-in browser open to others. Install only code you trust. See [PLUGINS.md](PLUGINS.md) for what a plugin must contain.
 
 Install, update and remove are refused while something plays: "Something is playing. Stop it first, then try again."
 
