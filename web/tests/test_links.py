@@ -2,7 +2,6 @@
 
 import json
 import os
-import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,7 +13,7 @@ from beamos_web.state import LINKS_FILE, LinkRefused, SavedState, StateUnavailab
 from beamos_web.tv import TvState
 from tests import test_app as ta
 from tests import test_browser_settings as tb
-from tests.fakes import FakeTv
+from tests.fakes import FakeTv, is_private
 
 HASH = hash_password("correct horse battery")
 SECRET = "tok-51c7e7"
@@ -59,7 +58,7 @@ class LinkStateTests(unittest.TestCase):
 
     def test_file_is_private(self):
         self.state.remember_link(URL)
-        self.assertEqual(stat.S_IMODE(os.stat(self.file).st_mode), 0o600)
+        self.assertTrue(is_private(self.file))
 
     def test_a_saved_address_is_never_in_recent(self):
         self.state.remember_link(url(1))

@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import os
 import secrets
-import stat
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, mock
 
@@ -18,7 +16,7 @@ from beamos_web.tv import TvState
 from tests import fakes
 from tests import test_app as ta
 from tests import test_browser_settings as tbs
-from tests.fakes import FakeTv
+from tests.fakes import FakeTv, is_private
 
 CHROMECAST = {"kind": "chromecast", "host": "192.0.2.40"}
 CAST_NAMES = {"192.0.2.40": "Kitchen Chromecast", "192.0.2.41": "Den Chromecast"}
@@ -262,7 +260,7 @@ class ClientsTests(_Base):
         client, _, _, headers = await self.session(state_dir=directory)
         await self.put(client, headers, True, ["10.20.30.0/24", "192.168.1.20"])
         path = Path(directory, "clients.json")
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        self.assertTrue(is_private(path))
         restarted, cookie, _, _ = await self.session(state_dir=directory)
         data = await (await restarted.get("/api/settings/clients", headers={"Cookie": cookie})).json()
         self.assertEqual(data, {"restrict": True, "clients": ["10.20.30.0/24", "192.168.1.20"], "applied": False})

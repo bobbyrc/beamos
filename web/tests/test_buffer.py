@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import stat
 from pathlib import Path
 from unittest import mock
 
 import aiohttp
 
 from beamos_web.relay import RelayClient, RelayError
-from tests.fakes import TOKEN
+from tests.fakes import TOKEN, is_private
 from tests.test_clients import _Base
 
 URL = "/api/settings/buffer"
@@ -43,7 +41,7 @@ class BufferTests(_Base):
                                 "relay": {**RELAY, "megabytes": 512, "inUse": 512}}))
         path = Path(directory, "buffer.json")
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"megabytes": 512})
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        self.assertTrue(is_private(path))
         restarted, cookie, _, _ = await self.session(state_dir=directory)
         view = await self.get(restarted, cookie)  # with a new relay, which was not told yet
         self.assertEqual((view["megabytes"], view["applied"]), (512, False))

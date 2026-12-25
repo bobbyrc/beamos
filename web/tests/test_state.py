@@ -1,6 +1,5 @@
 import json
 import os
-import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +19,7 @@ from beamos_web.state import (
     SavedState,
     StateUnavailable,
 )
+from tests.fakes import is_private
 
 TV_LR = TvConfig("living-room", "Living Room", "192.0.2.10", "id-lr", "cred-lr")
 TV_OF = TvConfig("office", "Office", "192.0.2.11", "id-of", "cred-of", 49153)
@@ -45,7 +45,7 @@ class GitHubStateTests(unittest.TestCase):
         self.assertIsNone(state.github)
         state.save_github({"token": "ghu_fake_access_1", "login": "octo"})
         self.assertEqual(state.github, {"token": "ghu_fake_access_1", "login": "octo"})
-        self.assertEqual(stat.S_IMODE(os.stat(state_dir / GITHUB_FILE).st_mode), 0o600)
+        self.assertTrue(is_private(state_dir / GITHUB_FILE))
         self.assertEqual(SavedState(str(state_dir), HASH, TVS).github, {"token": "ghu_fake_access_1", "login": "octo"})
 
         state.save_github(None)
@@ -88,10 +88,6 @@ class SavedStateTests(unittest.TestCase):
         path.mkdir()
         return path
 
-    @staticmethod
-    def mode(path):
-        return stat.S_IMODE(os.stat(path).st_mode)
-
     def test_no_directory_keeps_values_but_cannot_save(self):
         state = SavedState(None, HASH, TVS)
         self.assertFalse(state.can_save)
@@ -107,8 +103,8 @@ class SavedStateTests(unittest.TestCase):
         state_dir = self.state_dir()
         state = SavedState(str(state_dir), HASH, (TV_LR, TV_OF))
         self.assertTrue(state.can_save)
-        self.assertEqual(self.mode(state_dir / PASSWORD_FILE), 0o600)
-        self.assertEqual(self.mode(state_dir / TVS_FILE), 0o600)
+        self.assertTrue(is_private(state_dir / PASSWORD_FILE))
+        self.assertTrue(is_private(state_dir / TVS_FILE))
         self.assertEqual((state_dir / PASSWORD_FILE).read_text(encoding="utf-8"), HASH + "\n")
         self.assertEqual((state_dir / TVS_FILE).read_text(encoding="utf-8"),
                          tvs_to_json((TV_LR, TV_OF)))
@@ -154,8 +150,8 @@ class SavedStateTests(unittest.TestCase):
         self.assertEqual((state_dir / PASSWORD_FILE).read_text(encoding="utf-8"), OTHER_HASH + "\n")
         self.assertEqual(SavedState(str(state_dir), HASH, TVS).tvs, (TV_OF,))
         self.assertEqual(sorted(os.listdir(state_dir)), sorted([PASSWORD_FILE, TVS_FILE]))
-        self.assertEqual(self.mode(state_dir / PASSWORD_FILE), 0o600)
-        self.assertEqual(self.mode(state_dir / TVS_FILE), 0o600)
+        self.assertTrue(is_private(state_dir / PASSWORD_FILE))
+        self.assertTrue(is_private(state_dir / TVS_FILE))
 
     def test_failed_write_changes_nothing(self):
         state_dir = self.state_dir()
@@ -197,7 +193,7 @@ class SavedStateTests(unittest.TestCase):
         expected = (True, ("10.20.30.125", "10.20.30.0/24"))
         self.assertEqual(state.clients_setting, expected)
         self.assertEqual(SavedState(str(state_dir), HASH, TVS).clients_setting, expected)
-        self.assertEqual(self.mode(state_dir / CLIENTS_FILE), 0o600)
+        self.assertTrue(is_private(state_dir / CLIENTS_FILE))
         self.assertEqual(json.loads((state_dir / CLIENTS_FILE).read_text(encoding="utf-8")),
                          {"restrict": True, "clients": ["10.20.30.125", "10.20.30.0/24"]})
 
@@ -253,7 +249,7 @@ class SavedStateTests(unittest.TestCase):
         self.assertEqual(state.networks, ("192.168.1.0/24", "10.20.30.0/24"))
         again = SavedState(str(state_dir), HASH, TVS)
         self.assertEqual(again.networks, ("192.168.1.0/24", "10.20.30.0/24"))
-        self.assertEqual(self.mode(state_dir / NETWORKS_FILE), 0o600)
+        self.assertTrue(is_private(state_dir / NETWORKS_FILE))
         self.assertEqual(json.loads((state_dir / NETWORKS_FILE).read_text(encoding="utf-8")),
                          {"networks": ["192.168.1.0/24", "10.20.30.0/24"]})
 
@@ -295,7 +291,7 @@ class SavedStateTests(unittest.TestCase):
         state.set_device_id("den", CC_DEN.host, "dev-den")
         self.assertEqual(state.device_id(CC_DEN), "dev-den")
         self.assertEqual(SavedState(str(state_dir), HASH, (CC_DEN,)).device_id(CC_DEN), "dev-den")
-        self.assertEqual(self.mode(state_dir / TV_IDS_FILE), 0o600)
+        self.assertTrue(is_private(state_dir / TV_IDS_FILE))
         self.assertEqual(json.loads((state_dir / TV_IDS_FILE).read_text(encoding="utf-8")),
                          {"den": {"host": CC_DEN.host, "id": "dev-den"}})
         self.assertEqual((state_dir / TVS_FILE).read_text(encoding="utf-8"),
@@ -479,7 +475,7 @@ class SavedStateTests(unittest.TestCase):
         state.save_cast(CAST)
         self.assertEqual(state.saved_cast, CAST)
         path = state_dir / CAST_FILE
-        self.assertEqual(self.mode(path), 0o600)
+        self.assertTrue(is_private(path))
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
                          {"tvId": "living-room", "streamId": "stream-1"})
         self.assertEqual(SavedState(str(state_dir), HASH, TVS).saved_cast, CAST)

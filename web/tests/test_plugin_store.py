@@ -7,7 +7,6 @@ import itertools
 import json
 import os
 import shutil
-import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +14,7 @@ from unittest import mock
 
 from beamos_web import plugin_store
 from beamos_web.plugin_store import PluginStore, Record
+from tests.fakes import is_private
 
 OLD = "a" * 40
 NEW = "b" * 40
@@ -66,10 +66,6 @@ def change(store: PluginStore, kind: str) -> None:
         store.commit(record(NEW))
 
 
-def mode(path: Path) -> int:
-    return stat.S_IMODE(os.stat(path).st_mode)
-
-
 class PluginStoreTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -96,9 +92,9 @@ class PluginStoreTest(unittest.TestCase):
         store.commit(record(NEW))
         self.assertEqual(self.read_version(), "new")
         self.assertEqual(PluginStore(self.root).records, {"hello": record(NEW)})
-        self.assertEqual(mode(self.root / "plugins.json"), 0o600)
+        self.assertTrue(is_private(self.root / "plugins.json"))
         for folder in ("installed", ".staging", ".previous"):
-            self.assertEqual(mode(self.root / folder), 0o700)
+            self.assertTrue(is_private(self.root / folder, 0o700))
         self.assertEqual(os.listdir(self.root / ".staging"), [])
 
     def test_install_rollback(self) -> None:

@@ -4,11 +4,10 @@ import json
 import os
 import re
 import shutil
-import stat
 import tempfile
 import time
 from pathlib import Path
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, skipIf
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import aiohttp
@@ -21,7 +20,7 @@ from beamos_web.config import Config, TvConfig, tvs_to_json
 from beamos_web.devices import KINDS
 from beamos_web.tv import PairError, Playback, TvState
 from tests import fakes
-from tests.fakes import FakeTv, SyntheticRelay, serve_unix, short_socket_dir
+from tests.fakes import FakeTv, SyntheticRelay, is_private, serve_unix, short_socket_dir
 
 ORIGIN = "http://127.0.0.1:8080"
 PASSWORD = "correct horse battery"
@@ -545,6 +544,7 @@ class AppTests(IsolatedAsyncioTestCase):
         self.assertEqual((await client.get("/api/status", headers={"Cookie": cookie})).status, 401)
 
 
+@skipIf(os.name == "nt", "no Unix sockets")
 class SocketAppTests(IsolatedAsyncioTestCase):
     """create_app builds its own UnixConnector session when given a socket path."""
 
@@ -693,7 +693,7 @@ class PairingAndResumeTests(IsolatedAsyncioTestCase):
         den_saved = next(t for t in saved if t["id"] == "den-tv")
         self.assertEqual(den_saved["credentials"], tv.pairings[0].credentials)
         self.assertEqual(den_saved["airplay_credentials"], tv.pairings[1].credentials)
-        self.assertEqual(stat.S_IMODE(os.stat(Path(state, "tvs.json")).st_mode), 0o600)
+        self.assertTrue(is_private(Path(state, "tvs.json")))
 
     async def test_pair_again_with_companion_only_goes_straight_to_airplay(self):
         state = self.state_dir(tvs=(KITCHEN,))

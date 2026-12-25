@@ -15,7 +15,7 @@ import unicodedata
 import zlib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import BinaryIO
 from urllib.parse import quote
 
@@ -46,6 +46,11 @@ _REPO = re.compile(r"[A-Za-z0-9._-]{1,100}", re.ASCII)
 _REF = re.compile(r"[A-Za-z0-9._/+-]{1,200}", re.ASCII)
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}", re.ASCII)
 _PREFIX = "https://github.com/"
+_WINDOWS = os.name == "nt"
+# Windows lacks the first two, and without the last it changes line ends.
+_NO_LINK = getattr(os, "O_NOFOLLOW", 0)
+_NO_WAIT = getattr(os, "O_NONBLOCK", 0)
+_BINARY = getattr(os, "O_BINARY", 0)
 
 
 class PluginRefused(Exception):
@@ -116,7 +121,9 @@ def _hidden(text: str) -> bool:
 
 def read_manifest(directory: Path) -> Manifest:
     try:
-        fd = os.open(directory / MANIFEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        if _WINDOWS and not stat.S_ISREG(os.lstat(directory / MANIFEST).st_mode):
+            raise _bad_manifest("beamos-plugin.json: must be a plain file, not a link.")
+        fd = os.open(directory / MANIFEST, os.O_RDONLY | _NO_LINK | _NO_WAIT | _BINARY)
     except FileNotFoundError:
         raise PluginRefused(422, "no_manifest", NO_MANIFEST) from None
     except OSError:
@@ -170,6 +177,11 @@ class _Limited:
         return data
 
 
+def _bad_on_windows(part: str) -> bool:
+    """A name that Windows would read as another file, a stream of a file, or a device."""
+    return part[-1] in ". " or any(c in '<>:"|?*' for c in part) or PureWindowsPath(part).is_reserved()
+
+
 def _parts(name: str) -> list[str]:
     if name.endswith("/"):
         name = name[:-1]
@@ -180,7 +192,7 @@ def _parts(name: str) -> list[str]:
     if "\\" in name or any(ord(c) < 32 or ord(c) == 127 for c in name):
         raise PluginRefused(422, "bad_archive", NAME_REFUSED)
     parts = name.split("/")
-    if any(part in ("", ".", "..") for part in parts):
+    if any(part in ("", ".", "..") or _WINDOWS and _bad_on_windows(part) for part in parts):
         raise PluginRefused(422, "bad_archive", NAME_REFUSED)
     return parts
 
@@ -251,7 +263,7 @@ def unpack(archive: Path, into: Path) -> Manifest:
                     source = tar.extractfile(member)
                     if source is None:
                         raise PluginRefused(422, "bad_archive", LINK_REFUSED)
-                    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NO_LINK | _BINARY, 0o600)
                     with os.fdopen(fd, "wb") as out:
                         while chunk := source.read(CHUNK):
                             out.write(chunk)
@@ -261,7 +273,8 @@ def unpack(archive: Path, into: Path) -> Manifest:
     except (tarfile.TarError, EOFError, gzip.BadGzipFile, zlib.error, ValueError, RecursionError):
         raise PluginRefused(422, "bad_archive", READ_FAILED) from None
     except OSError as error:
-        if error.errno == errno.ENAMETOOLONG:
+        # Windows says "not found" for a path that is too long.
+        if error.errno == errno.ENAMETOOLONG or _WINDOWS and error.errno == errno.ENOENT:
             raise PluginRefused(422, "bad_archive", NAME_REFUSED) from None
         raise
 
@@ -364,7 +377,7 @@ class GitHub:
     async def download(self, link: Link, commit: str, token: str | None, to: Path) -> None:
         url = f"{self._api}/repos/{link.owner}/{link.repo}/tarball/{commit}"
         # Opened outside _network so a failure to create the file is not reported as "unreachable".
-        with os.fdopen(os.open(to, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+        with os.fdopen(os.open(to, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, 0o600), "wb") as out:
             async with self._session() as session:
                 with _network():
                     async with session.get(URL(url, encoded=True),

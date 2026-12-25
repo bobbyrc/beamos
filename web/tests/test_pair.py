@@ -5,7 +5,6 @@ import contextlib
 import io
 import json
 import os
-import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +17,7 @@ from beamos_web import pair
 from beamos_web.devices import pairing
 from beamos_web.tv import PairError
 from tests.test_airplay import info_plist
+from tests.fakes import is_private
 
 SECRET = "CREDS-SHOULD-NEVER-APPEAR"
 AIRPLAY_SECRET = "AIRPLAY-CREDS-SHOULD-NEVER-APPEAR"
@@ -98,7 +98,7 @@ class PairTests(unittest.TestCase):
         code, printed = self.run_pair()
         self.assertEqual(code, 0)
         self.assertIn("credentials were not shown", printed)
-        self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
+        self.assertTrue(is_private(self.file))
         tvs = json.loads(self.file.read_text(encoding="utf-8"))
         self.assertEqual(tvs, [{"id": "living-room", "name": "Living Room", "host": "192.0.2.10",
                                 "identifier": "id-living", "credentials": SECRET,
