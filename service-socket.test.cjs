@@ -1,4 +1,5 @@
 const test = require('node:test');
+const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -9,6 +10,7 @@ const { spawn } = require('node:child_process');
 const { createService, readConfig } = require('./service.cjs');
 
 const TOKEN = 's'.repeat(40);
+const WINDOWS = process.platform === 'win32';
 const AUTH = { authorization: `Bearer ${TOKEN}` };
 const ts = seed => { const b = Buffer.alloc(376, seed); b[0] = 0x47; b[188] = 0x47; return b; };
 
@@ -18,6 +20,8 @@ function privateDir(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+const socketName = t => (WINDOWS ? `\\\\.\\pipe\\beamos-test-${crypto.randomUUID()}` : path.join(privateDir(t), 'api.sock'));
 
 function setup(t, socketPath, options = {}) {
   const opened = [];
@@ -49,7 +53,7 @@ function request({ socketPath, port }, method, urlPath, { headers = {}, body } =
   });
 }
 
-test('config accepts only an absolute, short socket path', () => {
+test('config accepts only an absolute, short socket path', { skip: WINDOWS }, () => {
   const base = { BEAMOS_HOST: '127.0.0.1', BEAMOS_BASE_URL: 'http://192.168.1.20:18763', BEAMOS_TOKEN: TOKEN };
   assert.equal(readConfig(base).socketPath, undefined);
   assert.equal(readConfig({ ...base, BEAMOS_API_SOCKET: '/run/beamos/api.sock' }).socketPath, '/run/beamos/api.sock');
@@ -58,13 +62,20 @@ test('config accepts only an absolute, short socket path', () => {
   assert.throws(() => readConfig({ ...base, BEAMOS_API_SOCKET: `/${'a'.repeat(120)}` }));
 });
 
+test('on Windows config accepts only the name of a pipe', { skip: !WINDOWS }, () => {
+  const base = { BEAMOS_HOST: '127.0.0.1', BEAMOS_BASE_URL: 'http://192.168.1.20:18763', BEAMOS_TOKEN: TOKEN };
+  const name = '\\\\.\\pipe\\beamos-1a';
+  assert.equal(readConfig({ ...base, BEAMOS_API_SOCKET: name }).socketPath, name);
+  for (const bad of ['C:\\api.sock', '\\\\server\\pipe\\x', '\\\\.\\pipe\\', '\\\\.\\pipe\\a\\b', '']) assert.throws(() => readConfig({ ...base, BEAMOS_API_SOCKET: bad }), bad);
+});
+
 test('socket requires auth, shares state with TCP, and never serves media', async t => {
-  const socketPath = path.join(privateDir(t), 'api.sock');
+  const socketPath = socketName(t);
   const { service, opened } = setup(t, socketPath);
   await service.listen();
   const sock = { socketPath };
   const tcp = { port: service.server.address().port };
-  assert.equal(fs.statSync(socketPath).mode & 0o777, 0o600);
+  if (!WINDOWS) assert.equal(fs.statSync(socketPath).mode & 0o777, 0o600);
 
   assert.equal((await request(sock, 'GET', '/streams/current')).status, 401);
   assert.equal((await request(sock, 'GET', '/streams/current', { headers: { authorization: 'Bearer wrong' } })).status, 401);
@@ -103,10 +114,10 @@ test('socket requires auth, shares state with TCP, and never serves media', asyn
 test('with videoOnly the TCP port serves the video and nothing else', async t => {
   const env = { BEAMOS_HOST: '127.0.0.1', BEAMOS_BASE_URL: 'http://192.168.1.20:18763', BEAMOS_TOKEN: TOKEN, BEAMOS_TCP_VIDEO_ONLY: '1' };
   assert.throws(() => readConfig(env), /needs BEAMOS_API_SOCKET/);
-  assert.equal(readConfig({ ...env, BEAMOS_API_SOCKET: '/run/beamos/api.sock' }).videoOnly, true);
+  assert.equal(readConfig({ ...env, BEAMOS_API_SOCKET: socketName(t) }).videoOnly, true);
   assert.equal('videoOnly' in readConfig({ ...env, BEAMOS_TCP_VIDEO_ONLY: 'true' }), false);
 
-  const socketPath = path.join(privateDir(t), 'api.sock');
+  const socketPath = socketName(t);
   const plugin = { name: 'demo', instance: { routes: [{ method: 'GET', path: '/demo', handler: () => ({ json: {} }) }] } };
   const { service, opened } = setup(t, socketPath, { videoOnly: true, plugins: [plugin] });
   await service.listen();
@@ -129,7 +140,7 @@ test('with videoOnly the TCP port serves the video and nothing else', async t =>
 });
 
 test('concurrent starts across socket and TCP give exactly one stream', async t => {
-  const socketPath = path.join(privateDir(t), 'api.sock');
+  const socketPath = socketName(t);
   const { service, opened } = setup(t, socketPath);
   await service.listen();
   const tcp = { port: service.server.address().port };
@@ -143,7 +154,7 @@ test('concurrent starts across socket and TCP give exactly one stream', async t 
 });
 
 test('shutdown removes the socket and a restart reuses the path', async t => {
-  const socketPath = path.join(privateDir(t), 'api.sock');
+  const socketPath = socketName(t);
   const first = setup(t, socketPath);
   await first.service.listen();
   await request({ socketPath }, 'POST', '/streams', { headers: AUTH, body: { url: 'https://ok.example/' } });
@@ -155,8 +166,8 @@ test('shutdown removes the socket and a restart reuses the path', async t => {
   assert.deepEqual((await request({ socketPath }, 'GET', '/streams/current', { headers: AUTH })).json, { state: 'idle', error: null });
 });
 
-test('a stale socket left by a killed process is replaced', async t => {
-  const socketPath = path.join(privateDir(t), 'api.sock');
+test('a stale socket left by a killed process is replaced', { skip: WINDOWS }, async t => {
+  const socketPath = socketName(t);
   const child = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(socketPath)}, () => console.log('up'))`]);
   await new Promise(resolve => child.stdout.once('data', resolve));
   child.kill('SIGKILL');
@@ -168,19 +179,19 @@ test('a stale socket left by a killed process is replaced', async t => {
 });
 
 test('a live listener on the path is not hijacked and startup fails closed', async t => {
-  const socketPath = path.join(privateDir(t), 'api.sock');
+  const socketPath = socketName(t);
   const other = net.createServer(c => { c.on('error', () => {}); c.end('other'); });
   await new Promise(resolve => other.listen(socketPath, resolve));
   t.after(() => new Promise(resolve => other.close(resolve)));
   const { service } = setup(t, socketPath);
-  await assert.rejects(service.listen(), { code: 'socket_unsafe' });
+  await assert.rejects(service.listen(), { code: WINDOWS ? 'EADDRINUSE' : 'socket_unsafe' });
   assert.equal(service.server.listening, false);
   const reply = await new Promise(resolve => net.connect(socketPath).on('data', d => resolve(String(d))));
   assert.equal(reply, 'other');
 });
 
-test('a regular file at the path is left untouched and startup fails closed', async t => {
-  const socketPath = path.join(privateDir(t), 'api.sock');
+test('a regular file at the path is left untouched and startup fails closed', { skip: WINDOWS }, async t => {
+  const socketPath = socketName(t);
   fs.writeFileSync(socketPath, 'keep me');
   const { service } = setup(t, socketPath);
   await assert.rejects(service.listen(), { code: 'socket_unsafe' });
@@ -188,7 +199,7 @@ test('a regular file at the path is left untouched and startup fails closed', as
   assert.equal(service.server.listening, false);
 });
 
-test('a non-private or missing directory fails closed', async t => {
+test('a non-private or missing directory fails closed', { skip: WINDOWS }, async t => {
   const dir = privateDir(t);
   fs.chmodSync(dir, 0o755);
   const open = setup(t, path.join(dir, 'api.sock'));
@@ -207,14 +218,14 @@ test('without a socket path only TCP listens', async t => {
 });
 
 test('GET /clients works over the socket and defaults to null', async t => {
-  const socketPath = path.join(privateDir(t), 'api.sock');
+  const socketPath = socketName(t);
   const { service } = setup(t, socketPath);
   await service.listen();
   assert.deepEqual((await request({ socketPath }, 'GET', '/clients', { headers: AUTH })).json, { clients: null });
 });
 
 test('the socket serves the stream for a browser, and only with the token', async t => {
-  const socketPath = path.join(privateDir(t), 'api.sock');
+  const socketPath = socketName(t);
   const { service, opened } = setup(t, socketPath);
   await service.listen();
   const { json } = await request({ socketPath }, 'POST', '/streams/device', { headers: AUTH, body: { url: 'https://ok.example/' } });

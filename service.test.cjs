@@ -1933,7 +1933,7 @@ test('over the socket, reload reads the installed files: changed code answers, a
   fs.chmodSync(dir, 0o700);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const store = path.join(dir, 'store');
-  const socketPath = path.join(dir, 'api.sock');
+  const socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\beamos-test-${crypto.randomUUID()}` : path.join(dir, 'api.sock');
   const relay = v => `module.exports = { apiVersion: 1, create: () => ({ routes: [{ method: 'GET', path: '/hello', handler: () => ({ json: { v: ${v} } }) }] }) };\n`;
   const pluginDir = path.join(store, 'installed', 'hello');
   fs.mkdirSync(pluginDir, { recursive: true });

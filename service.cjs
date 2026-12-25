@@ -9,6 +9,7 @@ const relayTvPlayer = require('./relay-tvplayer.cjs');
 const { playScreen, LOOP_SECONDS } = require('./relay-screens.cjs');
 const { pluginRoutes, matches, loadPlugins, loadInstalled, createCore } = require('./relay-plugins.cjs');
 
+const WINDOWS = process.platform === 'win32';
 const STATES = ['idle', 'starting', 'ready', 'recovering', 'failed'];
 const LIVE_STATES = new Set(['starting', 'ready', 'recovering']);
 const KNOWN_CODES = new Set(['startup_timeout', 'stream_stale', 'source_error', 'source_unavailable', 'no_stream_found', 'encrypted_media', 'unsupported_media', 'not_live', 'blocked_address', 'browser_unavailable']);
@@ -49,6 +50,8 @@ function readConfig(env) {
   if (socketPath !== undefined && (!nodePath.isAbsolute(socketPath) || Buffer.byteLength(socketPath) > 100)) {
     throw new Error('BEAMOS_API_SOCKET must be an absolute path of at most 100 bytes');
   }
+  // On Windows it is a named pipe, which has no folder and no mode.
+  if (socketPath !== undefined && WINDOWS && !/^\\\\\.\\pipe\\[\w.-]+$/.test(socketPath)) throw new Error('BEAMOS_API_SOCKET must be a pipe such as \\\\.\\pipe\\name');
   const port = env.BEAMOS_PORT;
   if (port !== undefined && !(/^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535)) throw new Error('BEAMOS_PORT must be a port number');
   const videoOnly = env.BEAMOS_TCP_VIDEO_ONLY === '1';
@@ -822,9 +825,9 @@ function createService(options) {
     await listenOn(server, port, host);
     if (socketServer) {
       try {
-        await prepareSocket(socketPath);
-        await listenOn(socketServer, socketPath);
-        fs.chmodSync(socketPath, 0o600);
+        if (!WINDOWS) await prepareSocket(socketPath);
+        await listenOn(socketServer, socketPath); // Windows refuses a pipe name that is in use
+        if (!WINDOWS) fs.chmodSync(socketPath, 0o600);
       } catch (error) {
         await closeServer(socketServer);
         await closeServer(server);

@@ -3,7 +3,7 @@ const { filterPort } = require('./relay-filter.cjs');
 
 const CHROME_ARGS = ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-background-networking', '--disable-component-update', '--disable-domain-reliability', '--no-pings', '--disable-dev-shm-usage', '--js-flags=--max-old-space-size=512', '--autoplay-policy=no-user-gesture-required'];
 // Playwright passes process.env to Chromium by default; an allowlist keeps BEAMOS_TOKEN and other secrets out of the browser.
-const BROWSER_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE', 'TZ', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR'];
+const BROWSER_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE', 'TZ', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'];
 
 function browserEnv(env = process.env) {
   return Object.fromEntries(BROWSER_ENV.filter(key => env[key] !== undefined).map(key => [key, env[key]]));
