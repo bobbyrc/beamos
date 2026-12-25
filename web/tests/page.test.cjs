@@ -101,6 +101,20 @@ async function assertOnly(page, id) {
 
 const detail = page => page.locator('#status-detail').textContent();
 
+test('a status reply that says nothing new rewrites no text and no class', () => withPage({}, async page => {
+  const reply = () => page.waitForResponse('http://beamos.test/api/status');
+  await reply();
+  await page.evaluate(() => {
+    window.changes = [];
+    new MutationObserver(list => list.forEach(m => window.changes.push(`${m.type} ${m.target.id} ${m.attributeName || ''}`)))
+      .observe(document.body, { subtree: true, childList: true, characterData: true, attributeFilter: ['class'] });
+  });
+  await reply();
+  await reply();
+  await sleep(200);
+  assert.deepEqual(await page.evaluate(() => window.changes), []);
+}));
+
 test('the steps of a starting cast only move forward', () => withPage({}, async page => {
   let phase, state = 'starting', screen = null;
   await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
