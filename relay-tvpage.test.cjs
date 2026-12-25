@@ -108,6 +108,19 @@ const QUALITY_WRAP = `(() => {
     return { totalVideoFrames: n };
   };
 })();`;
+// Notes in window.__segmentFatal when hls.js gives the page each fatal segment error, the event the page counts from.
+const NOTE_FATAL = `(() => {
+  window.__segmentFatal = [];
+  let Hls;
+  Object.defineProperty(window, 'Hls', { get: () => Hls, set(value) {
+    Hls = value;
+    const on = Hls.prototype.on;
+    Hls.prototype.on = function (name, listener, context) {
+      if (name === Hls.Events.ERROR) on.call(this, name, (_, data) => { if (data.fatal && /^frag/.test(data.details)) window.__segmentFatal.push(Date.now()); });
+      return on.call(this, name, listener, context);
+    };
+  } });
+})();`;
 const NO_QUALITY = 'delete HTMLVideoElement.prototype.getVideoPlaybackQuality;';
 
 async function openTv(relay, { url, clock = false, init, touch = false } = {}) {
@@ -443,28 +456,27 @@ describe('relay-tvpage', { concurrency: 5 }, () => {
   test('17 playlists work but every segment fails: error no earlier than 60 s and no later than 130 s after the outage starts', async t => {
     const relay = await (await startRelay()).start();
     t.after(() => relay.stop());
-    const tv = await openTv(relay, { clock: true });
+    const tv = await openTv(relay, { clock: true, init: NOTE_FATAL });
     t.after(() => tv.close());
     await until(() => playing(relay), 20000, 'playing');
     await tv.page.route(/\.ts(\?|$)/, route => route.abort());
-    // the outage starts at the first segment recovery: the first time recoveries rises
-    const rec0 = (await relay.current()).recoveries;
-    let t0 = null;
+    let started = false;
     let lists0 = 0;
     let segs0 = 0;
     await fastUntil(tv, async () => {
-      const c = await relay.current();
-      if (t0 === null && c.recoveries > rec0) {
-        t0 = await tv.page.evaluate(() => Date.now());
+      if (!started && await tv.page.evaluate(() => window.__segmentFatal.length > 0)) {
+        started = true;
         lists0 = tv.lists.ok;
         segs0 = tv.lists.seg;
       }
-      return c.state === 'error';
+      return (await relay.current()).state === 'error';
     }, 300, 'error');
-    assert.ok(t0 !== null, 'no segment recovery was counted');
-    const secs = (await tv.page.evaluate(() => Date.now()) - t0) / 1000;
-    assert.ok(secs >= 60, `error only ${secs} s after the first segment recovery`);
-    assert.ok(secs <= 130, `error ${secs} s after the first segment recovery, more than 130 s`);
+    assert.ok(started, 'no segment failed');
+    // Both ends are the events themselves: a poll sees the first one up to a report later, which measures too little.
+    const fatal = await tv.page.evaluate(() => window.__segmentFatal);
+    const secs = (fatal.at(-1) - fatal[0]) / 1000;
+    assert.ok(secs >= 60, `error only ${secs} s after the first segment failure`);
+    assert.ok(secs <= 130, `error ${secs} s after the first segment failure, more than 130 s`);
     assert.equal(tv.lists.seg, segs0, 'a segment loaded during the outage');
     assert.ok(tv.lists.ok > lists0, 'playlists did not keep loading');
   });
