@@ -4,7 +4,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const nodePath = require('node:path');
-const { makePlaylist, playlistStart, targetDuration, trim, bufferSizes, MiB, SEGMENT_LIMIT, PLAYLIST_SECONDS, LONGEST_SECONDS } = require('./relay.cjs');
+const { makePlaylist, playlistStart, targetDuration, trim, bufferSizes, MiB, SEGMENT_LIMIT, OLDER_LIMIT, PLAYLIST_SECONDS, LONGEST_SECONDS } = require('./relay.cjs');
 const relayTvPlayer = require('./relay-tvplayer.cjs');
 const { playScreen, LOOP_SECONDS } = require('./relay-screens.cjs');
 const { pluginRoutes, matches, loadPlugins, loadInstalled, createCore } = require('./relay-plugins.cjs');
@@ -398,7 +398,7 @@ function createService(options) {
     s.pendingDiscontinuity = false;
     if (disc) s.dsn++;
     for (const v of s.viewers.values()) if (playhead(v) > s.end) Object.assign(v, { position: s.end, at: now() }); // it froze at the end
-    s.segments.push({ seq: ++s.seq, bytes, duration, discontinuity: disc, dsn: s.dsn, start: s.end });
+    s.segments.push({ seq: ++s.seq, bytes, duration, discontinuity: disc, dsn: s.dsn, start: s.end, clip: s.screen !== null });
     s.end += duration ?? DEFAULT_DURATION;
     s.bytes += bytes.length;
     wakeHeld();
@@ -624,10 +624,13 @@ function createService(options) {
   }
 
   function bufferView() {
-    const seconds = state === 'ready' && !stream.screen ? stream.end - stream.segments[0].start : 0;
+    const video = (stream?.segments ?? []).filter(segment => !segment.clip); // a screen's clips are far smaller
+    const seconds = video.reduce((sum, segment) => sum + (segment.duration ?? DEFAULT_DURATION), 0);
+    const known = seconds >= RATE_SECONDS;
     return {
       megabytes: chosenMb, inUse: chosenMb ?? sizes.automatic, ...sizes, automaticSeconds: PLAYLIST_SECONDS, maxSeconds: LONGEST_SECONDS,
-      bitsPerSecond: seconds >= RATE_SECONDS ? Math.round(stream.bytes * 8 / seconds) : null,
+      bitsPerSecond: known ? Math.round(video.reduce((sum, segment) => sum + segment.bytes.length, 0) * 8 / seconds) : null,
+      unlistedSeconds: known ? Math.max(1, Math.round(OLDER_LIMIT * seconds / video.length)) : null, // held, but no longer to be seen
     };
   }
 
@@ -637,6 +640,8 @@ function createService(options) {
     if (value !== null && !(Number.isInteger(value) && value >= sizes.min && value <= sizes.max)) return sendJson(res, 400, { error: 'invalid_request' });
     chosenMb = value;
     if (stream) {
+      // Once some are unlisted, a longer window must not list them again. Dropping the first one has playlistStart see to that.
+      if (stream.segments[0]?.seq === 1 && listed(stream).length < stream.segments.length) stream.bytes -= stream.segments.shift().bytes.length;
       stream.limit = streamLimit();
       stream.bytes = trim(stream.segments, stream.bytes, stream.limit, DEFAULT_DURATION);
     }

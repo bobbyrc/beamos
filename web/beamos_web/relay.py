@@ -84,7 +84,7 @@ _BUFFER_NUMBERS = ("inUse", "automatic", "min", "max", "automaticSeconds", "maxS
 def _buffer_body(body: Any) -> dict:
     if not isinstance(body, dict):
         raise _bad_response()
-    view = {key: body.get(key) for key in (*_BUFFER_NUMBERS, "megabytes", "bitsPerSecond")}
+    view = {key: body.get(key) for key in (*_BUFFER_NUMBERS, "megabytes", "bitsPerSecond", "unlistedSeconds")}
     if any(type(value) is not int or value < 1 for key, value in view.items()
            if key in _BUFFER_NUMBERS or value is not None):
         raise _bad_response()

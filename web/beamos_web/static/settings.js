@@ -1262,6 +1262,7 @@
   // Video buffer: Automatic, or how much memory the relay may use for the video it keeps.
 
   var ASSUMED_MBIT = 6; // a usual bit rate for 1080p, used while nothing plays
+  var ASSUMED_UNLISTED = 24; // 6 segments of 4 s
   var PAUSE_SECONDS = 90; // measured: an Apple TV refuses to pause with a shorter window
   var bufferRelay = null; // the relay's limits and the bit rate of its stream
 
@@ -1273,7 +1274,7 @@
     var relay = bufferRelay;
     var mb = Number(els.bufSize.value);
     var most = mb ? relay.maxSeconds : relay.automaticSeconds;
-    var held = (mb || relay.automatic) * 1024 * 1024 * 8 / (relay.bitsPerSecond || ASSUMED_MBIT * 1e6);
+    var held = (mb || relay.automatic) * 1024 * 1024 * 8 / (relay.bitsPerSecond || ASSUMED_MBIT * 1e6) - (relay.unlistedSeconds || ASSUMED_UNLISTED);
     var seconds = Math.min(held, most);
     var text = "About " + (seconds < PAUSE_SECONDS ? Math.max(10, Math.round(seconds / 10) * 10) + " seconds" : Math.round(seconds / 60) + " minutes");
     if (relay.bitsPerSecond) text += " at the quality of the current stream";

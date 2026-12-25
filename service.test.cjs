@@ -558,7 +558,7 @@ const setBuffer = (h, megabytes) => h.api('PUT', '/buffer', { json: { megabytes 
 const MIB = 1024 * 1024;
 
 test('GET /buffer reports the limits of this memory; PUT sets a size and null is Automatic', () => withService(async h => {
-  const automatic = { megabytes: null, inUse: 256, automatic: 256, min: 64, max: 512, automaticSeconds: 120, maxSeconds: 1800, bitsPerSecond: null };
+  const automatic = { megabytes: null, inUse: 256, automatic: 256, min: 64, max: 512, automaticSeconds: 120, maxSeconds: 1800, bitsPerSecond: null, unlistedSeconds: null };
   assert.deepEqual((await h.api('GET', '/buffer')).body, automatic);
   let r = await setBuffer(h, 512);
   assert.deepEqual([r.status, r.body], [200, { ...automatic, megabytes: 512, inUse: 512 }]);
@@ -609,6 +609,22 @@ test('a size chosen during a stream lengthens the window at once, up to 30 minut
   assert.deepEqual([body.state, body.streamId, body.playlistUrl], ['ready', before.streamId, before.playlistUrl]);
 }));
 
+test('a size chosen at any moment never lists again what had left the playlist', async () => {
+  for (const chosenAt of [3, 30, 31, 32, 34, 36, 37, 38, 45]) {
+    await withService(async h => {
+      const w = await windowed(h);
+      const sequence = text => Number(text.match(/DISCONTINUITY-SEQUENCE:(\d+)/)[1]);
+      for (let i = 1; i <= chosenAt; i++) w.feed(unique(i), 4, { discontinuity: i === 2 });
+      const before = await w.list();
+      await setBuffer(h, 512);
+      const after = await w.list();
+      assert.ok(after.seqs[0] >= before.seqs[0], `${before.seqs[0]} to ${after.seqs[0]} at ${chosenAt}`);
+      assert.ok(sequence(after.text) >= sequence(before.text));
+      assert.equal(await w.status(before.seqs[0]), 200);
+    });
+  }
+});
+
 for (const megabytes of [64, 128, 512]) {
   test(`${megabytes} MB: the video held stays within the size, and all that is listed is served`, () => withService(async h => {
     await setBuffer(h, megabytes);
@@ -640,6 +656,15 @@ test('the bit rate is reported once 20 seconds of video are held', () => withSer
   assert.equal(await rate(), null);
   w.feed(unique(5), 4);
   assert.equal(await rate(), Math.round(376 * 8 / 4));
+  assert.equal((await h.api('GET', '/buffer')).body.unlistedSeconds, 24);
+}));
+
+test('the clips of a screen do not count in the bit rate', () => withService(async h => {
+  const w = await windowed(h);
+  await w.list(); // the starting screen
+  for (let i = 1; i <= 5; i++) w.feed(unique(i), 4);
+  assert.match((await w.list()).text, /EXTINF:1\.920/);
+  assert.equal((await h.api('GET', '/buffer')).body.bitsPerSecond, 752);
 }));
 
 // Returns the seconds without a request after which the stream stops.

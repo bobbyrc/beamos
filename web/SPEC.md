@@ -1296,7 +1296,7 @@ Error messages for the settings routes (exact copy; where one code has two messa
 | `pairing_not_found` | approval | This pairing has expired. Start again. |
 | `no_networks` | discovery | Enter the address of any device on your home network first, for example 192.168.1.20. |
 | `invalid_networks` | networks | Use up to 4 home networks. Enter an address such as 192.168.1.20 or a range such as 192.168.1.0/24. |
-| `invalid_buffer` | video buffer | Choose Automatic or one of the listed sizes. |
+| `invalid_buffer` | video buffer | That size isn't available on this server. Choose another one. |
 | `invalid_clients` | allowed devices | Use up to 32 home-network addresses or ranges, such as 192.168.1.20 or 192.168.1.0/24, each once. |
 | `bad_pin` | pin | Enter the 4 digits shown on the TV. |
 | `pairing_failed` | pin | The TV didn't accept the pairing. Start again. |

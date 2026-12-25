@@ -174,7 +174,8 @@ class SyntheticRelay:
             return web.json_response({"error": "invalid_request"}, status=400)
         self.buffer = size
         return web.json_response({"megabytes": size, "inUse": size or 256, "automatic": 256, "min": 64, "max": 512,
-                                  "automaticSeconds": 120, "maxSeconds": 1800, "bitsPerSecond": self.bits_per_second})
+                                  "automaticSeconds": 120, "maxSeconds": 1800, "bitsPerSecond": self.bits_per_second,
+                                  "unlistedSeconds": self.bits_per_second and 24})
 
     def _gate(self, request: web.Request) -> web.Response | None:
         if request.headers.get("Authorization") != f"Bearer {self.token}":

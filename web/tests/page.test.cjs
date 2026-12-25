@@ -898,7 +898,7 @@ describe('saved and recent links', () => {
 });
 
 describe('Video buffer', () => {
-  const RELAY = { megabytes: null, inUse: 256, automatic: 256, min: 64, max: 512, automaticSeconds: 120, maxSeconds: 1800, bitsPerSecond: null };
+  const RELAY = { megabytes: null, inUse: 256, automatic: 256, min: 64, max: 512, automaticSeconds: 120, maxSeconds: 1800, bitsPerSecond: null, unlistedSeconds: null };
   const about = page => page.locator('#buffer-about').textContent();
   const settled = (page, id) => page.waitForFunction(i => { const n = document.getElementById(i); return !n.hidden && n.textContent; }, id);
 
@@ -940,11 +940,15 @@ describe('Video buffer', () => {
   }));
 
   test('the minutes follow the current stream, stop at 30, and a short window warns about the Apple TV', async () => {
-    await withBuffer({ view: view({ megabytes: 64 }, { bitsPerSecond: 12e6 }) }, async page => {
+    await withBuffer({ view: view({ megabytes: 64 }, { bitsPerSecond: 12e6, unlistedSeconds: 12 }) }, async page => {
       await page.locator('#buffer-form').waitFor();
-      assert.equal(await about(page), "About 40 seconds at the quality of the current stream. An Apple TV can't pause with so little.");
+      assert.equal(await about(page), "About 30 seconds at the quality of the current stream. An Apple TV can't pause with so little.");
     });
-    await withBuffer({ view: view({ megabytes: 512 }, { bitsPerSecond: 1e6 }) }, async page => {
+    await withBuffer({ view: view({}, { bitsPerSecond: 20e6, unlistedSeconds: 24 }) }, async page => {
+      await page.locator('#buffer-form').waitFor();
+      assert.equal(await about(page), "About 80 seconds at the quality of the current stream. Uses up to 256 MB. An Apple TV can't pause with so little.");
+    });
+    await withBuffer({ view: view({ megabytes: 512 }, { bitsPerSecond: 1e6, unlistedSeconds: 24 }) }, async page => {
       await page.locator('#buffer-form').waitFor();
       assert.equal(await about(page), 'About 30 minutes at the quality of the current stream. Beamos never keeps more than that.');
     });
@@ -958,12 +962,12 @@ describe('Video buffer', () => {
       assert.equal(await page.locator('#buffer-warning').textContent(), "Saved, but the streaming service didn't answer. Beamos tells it before the next cast.");
       assert.equal(await page.locator('#buffer-size').inputValue(), '128');
     });
-    await withBuffer({ view: view({ megabytes: 1024, applied: false }), put: () => [400, { error: { code: 'invalid_buffer', message: 'Choose Automatic or one of the listed sizes.' } }] }, async page => {
+    await withBuffer({ view: view({ megabytes: 1024, applied: false }), put: () => [400, { error: { code: 'invalid_buffer', message: "That size isn't available on this server. Choose another one." } }] }, async page => {
       await settled(page, 'buffer-warning');
       assert.equal(await page.locator('#buffer-warning').textContent(), 'This server no longer allows 1 GB. Choose another size.');
       await page.locator('#buffer-submit').click();
       await settled(page, 'buffer-error');
-      assert.equal(await page.locator('#buffer-error').textContent(), 'Choose Automatic or one of the listed sizes.');
+      assert.equal(await page.locator('#buffer-error').textContent(), "That size isn't available on this server. Choose another one.");
     });
   });
 

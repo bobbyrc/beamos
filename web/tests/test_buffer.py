@@ -17,7 +17,7 @@ from tests.test_clients import _Base
 
 URL = "/api/settings/buffer"
 RELAY = {"inUse": 256, "automatic": 256, "min": 64, "max": 512, "automaticSeconds": 120, "maxSeconds": 1800,
-         "megabytes": None, "bitsPerSecond": None}
+         "megabytes": None, "bitsPerSecond": None, "unlistedSeconds": None}
 
 
 class BufferTests(_Base):

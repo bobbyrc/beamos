@@ -66,7 +66,7 @@ _SETTINGS_MESSAGES = {
     "tv_in_use": "That TV is in use. Stop the cast first.",
     "last_tv": "Keep at least one TV.",
     "invalid_clients": "Use up to 32 home-network addresses or ranges, such as 192.168.1.20 or 192.168.1.0/24, each once.",
-    "invalid_buffer": "Choose Automatic or one of the listed sizes.",
+    "invalid_buffer": "That size isn't available on this server. Choose another one.",
     "no_networks": "Enter the address of any device on your home network first, for example 192.168.1.20.",
     "invalid_networks": ("Use up to 4 home networks. Enter an address such as 192.168.1.20 or a range such as "
                          "192.168.1.0/24."),

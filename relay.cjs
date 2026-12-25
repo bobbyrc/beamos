@@ -44,4 +44,4 @@ function makePlaylist(segments, duration, window) {
   return [...lines, ''].join('\n');
 }
 
-module.exports = { makePlaylist, playlistStart, targetDuration, trim, bufferSizes, MiB, SEGMENT_LIMIT, PLAYLIST_SECONDS, LONGEST_SECONDS };
+module.exports = { makePlaylist, playlistStart, targetDuration, trim, bufferSizes, MiB, SEGMENT_LIMIT, OLDER_LIMIT, PLAYLIST_SECONDS, LONGEST_SECONDS };
