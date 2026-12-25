@@ -243,8 +243,8 @@ done
 # Step 5: the container settings from inspect.
 check relay-readonly-rootfs true "$(ins "$R" '{{.HostConfig.ReadonlyRootfs}}')"
 check relay-not-privileged false "$(ins "$R" '{{.HostConfig.Privileged}}')"
-check relay-memory 2147483648 "$(ins "$R" '{{.HostConfig.Memory}}')"
-check relay-memswap 2147483648 "$(ins "$R" '{{.HostConfig.MemorySwap}}')"
+check relay-memory 3221225472 "$(ins "$R" '{{.HostConfig.Memory}}')"
+check relay-memswap 3221225472 "$(ins "$R" '{{.HostConfig.MemorySwap}}')"
 check relay-cpus 2000000000 "$(ins "$R" '{{.HostConfig.NanoCpus}}')"
 check relay-pids 512 "$(ins "$R" '{{.HostConfig.PidsLimit}}')"
 check relay-shm 268435456 "$(ins "$R" '{{.HostConfig.ShmSize}}')"

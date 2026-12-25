@@ -274,7 +274,7 @@ if [ "$VERIFY_NO_CPU_LIMIT" = 1 ]; then
 else
   { [ "${NANO:-}" = 2000000000 ] || [ "${QUOTA:-}" = 200000 ]; } && cpu_ok=1
 fi
-if [ "${MEM:-}" = 2147483648 ] && [ "${PIDS:-}" = 512 ] && [ "${RO:-}" = true ] && [ "${PRIV:-}" = false ] \
+if [ "${MEM:-}" = 3221225472 ] && [ "${PIDS:-}" = 512 ] && [ "${RO:-}" = true ] && [ "${PRIV:-}" = false ] \
   && [ "$cpu_ok" = 1 ] && [ "${NMODE:-host}" != host ]; then
   pass limits
 else
