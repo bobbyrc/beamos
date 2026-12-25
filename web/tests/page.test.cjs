@@ -143,6 +143,60 @@ test('a notice of the app shows until it is gone', () => withPage({}, async page
   await page.waitForSelector('#app-notice', { state: 'hidden' });
 }));
 
+test('Updates in Settings: only in the app, plain text, and only the three wishes', async () => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const asked = [];
+    let app = true;
+    let view = { installed: '1.0.0', auto: true, lastCheck: 1798178216, phase: 'available', percent: 0, error: '', version: '1.1.0', notes: '- <b>Faster</b>' };
+    const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    await page.route('http://beamos.test/**', serve(null));
+    await page.route('http://beamos.test/api/session', route => json(route, 200, { authenticated: true, csrfToken: 'x', tvs: [], canSave: true, app }));
+    await page.route('http://beamos.test/api/app/update**', route => json(route, 200, view));
+    await page.route('http://beamos.test/api/app/update/*', route => {
+      asked.push(`${route.request().method()} ${new URL(route.request().url()).pathname.split('/').pop()} ${route.request().postData()}`);
+      return json(route, 202, {});
+    });
+    const text = id => page.locator(id).textContent();
+    const status = want => page.waitForFunction(t => document.getElementById('updates-status').textContent === t, want);
+    await page.goto('http://beamos.test/#/settings');
+    await page.waitForSelector('#updates', { state: 'visible' });
+    await status('Beamos 1.1.0 is available.');
+    assert.match(await text('#updates-installed'), /^Beamos 1\.0\.0\. Last checked /);
+    assert.equal(await text('#updates-notes'), '- <b>Faster</b>');
+    assert.equal(await page.locator('#updates-notes b').count(), 0);
+    await page.click('#updates-install');
+    await page.click('#updates-check');
+    await page.uncheck('#updates-auto');
+    await page.waitForFunction(() => document.getElementById('updates-auto').checked, null, { timeout: 5000 }); // the app decides
+    assert.deepEqual(asked, ['POST install {}', 'POST check {}', 'PUT auto {"on":false}']);
+
+    view = { ...view, phase: 'downloading', percent: 40 };
+    await status('Downloading…');
+    assert.equal(await page.locator('#updates-progress').evaluate(bar => bar.value), 40);
+    assert.equal(await page.locator('#updates-install').isVisible(), false);
+    assert.equal(await page.locator('#updates-check').isDisabled(), true);
+    view = { ...view, phase: 'available', error: 'It was not installed.' };
+    await page.waitForSelector('#updates-error', { state: 'visible' });
+    assert.equal(await text('#updates-error'), 'It was not installed.');
+    view = { ...view, phase: 'idle', error: '', version: null, notes: null };
+    await status('Beamos is up to date.');
+    assert.equal(await page.locator('#updates-notes').isVisible(), false);
+
+    app = false; // a server
+    let calls = 0;
+    page.on('request', request => { if (request.url().includes('/api/app/')) calls++; });
+    await page.reload();
+    await page.waitForSelector('#add-tv', { state: 'visible' });
+    await sleep(1300);
+    assert.equal(await page.locator('#updates').isVisible(), false);
+    assert.equal(calls, 0);
+  } finally {
+    await context.close();
+  }
+});
+
 test('the app has no password form, password section or Sign out', async () => {
   const context = await browser.newContext();
   try {

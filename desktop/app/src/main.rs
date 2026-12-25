@@ -1,10 +1,15 @@
 // The Beamos window and its menu bar icon. starter.py does the work; this shows its page and tells it to stop.
 // The page gets no Tauri commands: none is registered, and there is no capability file.
+mod update;
+
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Write},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 use tauri::{
@@ -12,13 +17,30 @@ use tauri::{
     image::Image,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
-    webview::NewWindowResponse,
+    webview::{NewWindowResponse, PageLoadEvent},
 };
+
+// Shows the Updates section, which the page may still be building.
+const TO_UPDATES: &str = r"location.hash = '#/settings'; {
+    let tries = 0;
+    const timer = setInterval(() => {
+        const title = document.getElementById('updates-title');
+        if (title?.offsetParent) title.scrollIntoView();
+        if (title?.offsetParent || ++tries > 50) clearInterval(timer);
+    }, 100);
+}";
 
 #[derive(Default)]
 struct Starter {
     child: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>, // None once we quit
+    to_updates: AtomicBool,           // where the next window goes
+}
+
+impl Starter {
+    fn send(&self, line: &str) -> bool {
+        self.stdin.lock().unwrap().as_mut().is_some_and(|stdin| writeln!(stdin, "{line}").is_ok())
+    }
 }
 
 fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -52,6 +74,7 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             {
                 show(&app, url);
             }
+            update::message(&app, &message);
         }
         let quitting = app.state::<Starter>().stdin.lock().unwrap().is_none();
         if !quitting {
@@ -73,6 +96,12 @@ fn show(app: &AppHandle, url: Url) {
         .title("Beamos")
         .inner_size(1100.0, 800.0)
         .on_navigation(move |to| to.origin() == origin)
+        .on_page_load(|window, load| {
+            let there = load.event() == PageLoadEvent::Finished && load.url().path() == "/";
+            if there && window.state::<Starter>().to_updates.swap(false, Ordering::Relaxed) {
+                let _ = window.eval(TO_UPDATES);
+            }
+        })
         .on_new_window(|url, _| {
             if url.scheme() == "https" {
                 let _ = Command::new("/usr/bin/open").arg(url.as_str()).status();
@@ -108,13 +137,18 @@ fn open(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    let asked = match app.state::<Starter>().stdin.lock().unwrap().as_mut() {
-        Some(stdin) => stdin.write_all(b"open\n"),
-        None => Err(io::ErrorKind::BrokenPipe.into()),
-    };
-    if asked.is_err() {
+    if !app.state::<Starter>().send("open") {
         stopped(app);
     }
+}
+
+fn open_updates(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval(TO_UPDATES);
+    } else {
+        app.state::<Starter>().to_updates.store(true, Ordering::Relaxed);
+    }
+    open(app);
 }
 
 // With the window closed, only the menu bar icon is left.
@@ -125,22 +159,34 @@ fn dock(app: &AppHandle, shown: bool) {
 
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Starter::default())
+        .manage(update::Updates::default())
         .setup(|app| {
             let menu = MenuBuilder::new(app)
                 .item(&MenuItemBuilder::with_id("open", "Open Beamos").build(app)?)
+                .item(&MenuItemBuilder::with_id("updates", "Check for Updates").build(app)?)
                 .item(&MenuItemBuilder::with_id("quit", "Quit Beamos").build(app)?)
                 .build()?;
             TrayIconBuilder::new()
                 .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
                 .tooltip("Beamos")
                 .menu(&menu)
-                .on_menu_event(|app, event| if event.id() == "quit" { app.exit(0) } else { open(app) })
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "quit" => app.exit(0),
+                    "updates" => {
+                        update::from_menu(app);
+                        open_updates(app);
+                    }
+                    _ => open(app),
+                })
                 .build(app)?;
             if let Err(error) = start(app.handle()) {
                 eprintln!("cannot start: {error}");
                 stopped(app.handle());
             }
+            update::start(app.handle())?;
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -171,7 +171,7 @@
         <p id="player-error" class="field-error" role="alert" hidden></p>
       </section>
       <div class="watch-side">
-        <p id="app-notice" class="note note-warning app-notice" role="status" hidden></p>
+        <p id="app-notice" class="note app-notice" role="status" hidden></p>
         <section id="status" class="card status" aria-labelledby="status-title">
           <div role="status" aria-live="polite" class="status-live">
             <div class="status-line">
@@ -499,6 +499,22 @@
           <p id="buffer-result" class="result" role="status" aria-live="polite"></p>
           <p id="buffer-warning" class="note note-warning" role="status" hidden></p>
         </form>
+      </section>
+
+      <section id="updates" class="card settings-section" aria-labelledby="updates-title" hidden>
+        <h2 id="updates-title" class="section-title">Updates</h2>
+        <div class="stack">
+          <p id="updates-installed" class="help"></p>
+          <p id="updates-status" role="status" aria-live="polite"></p>
+          <progress id="updates-progress" max="100" aria-label="Download" hidden></progress>
+          <p id="updates-notes" class="help update-notes" hidden></p>
+          <p id="updates-error" class="field-error" hidden></p>
+          <label class="check"><input id="updates-auto" type="checkbox"> Check once a day</label>
+          <div class="button-row">
+            <button id="updates-install" class="btn btn-primary" type="button" hidden>Download and install</button>
+            <button id="updates-check" class="btn btn-secondary" type="button">Check for updates</button>
+          </div>
+        </div>
       </section>
 
       <section class="card settings-section" aria-labelledby="password-title">

@@ -107,6 +107,7 @@ TV = web.AppKey("tv", object)
 PLUGINS = web.AppKey("plugins", LivePlugins)
 PLUGIN_ADMIN = web.AppKey("plugin_admin", PluginAdmin)
 GITHUB_LOGIN = web.AppKey("github_login", GitHubLogin)
+APP_UPDATE = web.AppKey("app_update", object)  # the desktop app's side of its updates; no server has it
 APP_NOTICE = web.AppKey("app_notice", object)  # a function that returns a text for the page, or None
 APP_KEYS = web.AppKey("app_keys", object)  # OneTimeKeys, or None on a server
 COOKIE_NAME = web.AppKey("cookie_name", str)
@@ -773,6 +774,33 @@ async def buffer_put(request: web.Request) -> web.Response:
     return web.json_response(view)
 
 
+async def update_get(request: web.Request) -> web.Response:
+    require_session(request)
+    return web.json_response(request.app[APP_UPDATE].view)
+
+
+async def update_ask(request: web.Request) -> web.Response:
+    """Passes on one fixed word. The app decides, and installs only after a click in its own dialog."""
+    session = require_session(request)
+    check_origin(request)
+    check_csrf(request, session)
+    if await read_json(request) != {}:
+        raise _Refused(err(400, "bad_request", "This takes no fields."))
+    request.app[APP_UPDATE].ask(request.match_info["what"])
+    return web.json_response({}, status=202)
+
+
+async def update_auto(request: web.Request) -> web.Response:
+    session = require_session(request)
+    check_origin(request)
+    check_csrf(request, session)
+    body = await read_json(request)
+    if set(body) != {"on"} or not isinstance(body["on"], bool):
+        raise _Refused(err(400, "bad_request", "Send on as true or false."))
+    request.app[APP_UPDATE].set_auto(body["on"])
+    return web.json_response({}, status=202)
+
+
 def _pairing_entry(tv: TvConfig) -> dict[str, Any]:
     entry = {"id": tv.id, "name": tv.name, "host": tv.host}
     if tv.companion_port is not None:
@@ -1249,6 +1277,7 @@ def create_app(
     plugin_store: Path | None = None,
     app_keys: OneTimeKeys | None = None,
     app_notice: Callable[[], str | None] = lambda: None,
+    app_update: Any = None,
 ) -> web.Application:
     state = SavedState(config.state_dir, config.password_hash, config.tvs, allow_no_tvs=config.allow_no_tvs)  # ConfigError propagates to serve()
     app = web.Application(client_max_size=16 * 1024, middlewares=[security_headers, plugin_routes])
@@ -1353,6 +1382,11 @@ def create_app(
         app.router.add_post("/api/password", password)
     else:
         app.router.add_get("/app/open", app_open, allow_head=False)
+    if app_update is not None:
+        app[APP_UPDATE] = app_update
+        app.router.add_get("/api/app/update", update_get)
+        app.router.add_post("/api/app/update/{what:check|install}", update_ask)
+        app.router.add_put("/api/app/update/auto", update_auto)
     app.router.add_post("/api/logout", logout)
     app.router.add_get("/api/status", status)
     app.router.add_get("/api/tvs", settings_tvs)
