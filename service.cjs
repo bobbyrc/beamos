@@ -2,8 +2,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
+const os = require('node:os');
 const nodePath = require('node:path');
-const { makePlaylist, playlistStart, SEGMENT_LIMIT, OLDER_LIMIT } = require('./relay.cjs');
+const { makePlaylist, playlistStart, targetDuration, trim, bufferSizes, MiB, SEGMENT_LIMIT, OLDER_LIMIT, PLAYLIST_SECONDS, LONGEST_SECONDS } = require('./relay.cjs');
 const relayTvPlayer = require('./relay-tvplayer.cjs');
 const { playScreen, LOOP_SECONDS } = require('./relay-screens.cjs');
 const { pluginRoutes, matches, loadPlugins, loadInstalled, createCore } = require('./relay-plugins.cjs');
@@ -15,9 +16,9 @@ const DEFAULT_TIMINGS = { startupMs: 75000, readySegments: 3, segmentGapMs: 2000
 const CLOSE_HANDLE_MS = 5000;
 const MARK = /^[a-z_]{1,20}$/, MAX_MARKS = 16; // a plugin may name its own steps, never text from a page
 const DEFAULT_DURATION = 4.096;
-const STORE_BYTES = 256 * 1024 * 1024; // the browser shares the container's 2 GB
 const SCREEN_CLIPS = 3; // listed at once when a screen starts, enough for a player to begin and to ride out a short delay
 const MAX_SCREENS = 10, SCREENS_WINDOW_MS = 600000; // more reconnecting screens than this is a dead source, which clips would hide
+const RATE_SECONDS = 20; // less video than this says little about its bit rate
 const HOLD_SECONDS = 3; // well under the 10 s hls.js gives a reply
 const BODY_LIMIT = 4096;
 const CLIENT_LIMIT = 64;
@@ -26,7 +27,7 @@ const HLS_CORS = { 'access-control-allow-origin': '*' };
 const HLS_PATH = /^\/([0-9a-f]{64})\/(live\.m3u8|(\d{1,12})\.ts)$/;
 // Paths a plugin route may not cover: every core route, and a sample of each media path for a plugin's pattern to be tried on.
 const MEDIA_SAMPLE = `/${'0'.repeat(64)}/`;
-const CORE_PATHS = ['/clients', '/streams', '/streams/current', '/plugins', '/plugins/reload', ...['live.m3u8', '1.ts', 'player', 'player.js', 'hls.js', 'player/status'].map(name => MEDIA_SAMPLE + name), HLS_PATH, relayTvPlayer.PAGE_PATH];
+const CORE_PATHS = ['/clients', '/buffer', '/streams', '/streams/current', '/plugins', '/plugins/reload', ...['live.m3u8', '1.ts', 'player', 'player.js', 'hls.js', 'player/status'].map(name => MEDIA_SAMPLE + name), HLS_PATH, relayTvPlayer.PAGE_PATH];
 
 function readConfig(env) {
   const host = env.BEAMOS_HOST;
@@ -143,7 +144,7 @@ function validClients(list) {
 }
 
 function createService(options) {
-  const { host, baseUrl, token, publicHttps = false, hlsLog = false, port = 18763, socketPath, parseSource, openSource, log = defaultLog, now = Date.now, tickMs = 1000, plugins: builtIns = [], loadInstalled: readInstalled = () => [] } = options;
+  const { host, baseUrl, token, memory = Math.min(process.constrainedMemory() || Infinity, os.totalmem()), publicHttps = false, hlsLog = false, port = 18763, socketPath, parseSource, openSource, log = defaultLog, now = Date.now, tickMs = 1000, plugins: builtIns = [], loadInstalled: readInstalled = () => [] } = options;
   const timings = { ...DEFAULT_TIMINGS, ...options.timings };
   let installed = []; // { name, instance, error }: a skipped plugin keeps its error and no instance
   let plugins = builtIns;
@@ -207,6 +208,8 @@ function createService(options) {
   const asking = []; // held playlist replies: looked at again on each tick, new segment and change of state
   let closing = false;
   let clients = null; // allow list for HLS requests; null lets everyone through
+  const sizes = bufferSizes(memory);
+  let chosenMb = null; // the memory for the video of all streams together; null is Automatic
 
   function setState(next, code = null) {
     wakeHeld(); // a stream that stopped answers its held replies at once
@@ -258,10 +261,18 @@ function createService(options) {
     log('start_timing', { result, kind: s.source.kind, ms: { ...s.marks, total: now() - s.startedAt } });
   }
 
+  // What one stream may hold. The only stream gets all of the memory.
+  // Automatic lists no more than the window every kind of TV has been used with.
+  function streamLimit() {
+    return { bytes: (chosenMb ?? sizes.automatic) * MiB, seconds: chosenMb === null ? PLAYLIST_SECONDS : LONGEST_SECONDS };
+  }
+
+  const listed = s => s.segments.slice(playlistStart(s.segments, DEFAULT_DURATION, s.limit.seconds));
+
   function begin(source, choice, plugin) {
     currentId = crypto.randomBytes(12).toString('hex');
     stream = {
-      gen: 0, hlsToken: crypto.randomBytes(32).toString('hex'), source, choice, plugin, handle: null, abort: null, segments: [], bytes: 0, seen: new Set(), held: [], seq: 0, dsn: 0, marks: {},
+      gen: 0, hlsToken: crypto.randomBytes(32).toString('hex'), source, choice, plugin, handle: null, abort: null, limit: streamLimit(), segments: [], bytes: 0, seen: new Set(), held: [], seq: 0, dsn: 0, marks: {},
       startedAt: now(), lastSegmentAt: 0, run: 0, lastViewerAt: 0, recoverStartedAt: 0, pendingDiscontinuity: false, waiting: [], screen: null, screens: [],
       end: 0, viewers: new Map(), realAt: 0, target: 0, together: [0, 0],
     };
@@ -325,8 +336,9 @@ function createService(options) {
   function noteSegment(s, peer, segment) {
     const v = s.viewers.get(peer);
     if (!v) return;
-    // It began, jumped or was opened again. One back is only a retry.
-    if (v.seq === undefined || Math.abs(segment.seq - v.seq) > 1) Object.assign(v, { position: segment.start, at: now(), seq: segment.seq });
+    // It began, jumped or was opened again. One back is only a retry. Asking for the next one shows that it was paused if the
+    // guess is already past that segment.
+    if (v.seq === undefined || Math.abs(segment.seq - v.seq) > 1 || (segment.seq > v.seq && playhead(v) > segment.start)) Object.assign(v, { position: segment.start, at: now(), seq: segment.seq });
     v.seq = Math.max(v.seq, segment.seq);
   }
 
@@ -345,7 +357,7 @@ function createService(options) {
     const silent = (now() - s.realAt) / 1000;
     if (v.seq === undefined) return silent > Math.min(32, Math.max(12, 3 * s.target + 2)) ? 0 : Infinity; // never took a segment: no guess
     // Measured: after an unchanged playlist hls.js asks again in half a target duration, Apple's player in that or up to 2, 3, 4, then 5 s.
-    const nextAsk = Math.max(s.target / 2, Math.min(5, v.same + 1));
+    const nextAsk = Math.max(targetDuration(listed(s), DEFAULT_DURATION) / 2, Math.min(5, v.same + 1));
     if (s.end - playhead(v) >= nextAsk + 1) return Infinity;
     // Healthy streams never came closer than 0.2 s to this in simulations with late listings, slow downloads and segments listed in pairs.
     return Math.max(0, 1.1 * Math.min(...s.together) + 3.2 - silent);
@@ -386,11 +398,11 @@ function createService(options) {
     s.pendingDiscontinuity = false;
     if (disc) s.dsn++;
     for (const v of s.viewers.values()) if (playhead(v) > s.end) Object.assign(v, { position: s.end, at: now() }); // it froze at the end
-    s.segments.push({ seq: ++s.seq, bytes, duration, discontinuity: disc, dsn: s.dsn, start: s.end });
+    s.segments.push({ seq: ++s.seq, bytes, duration, discontinuity: disc, dsn: s.dsn, start: s.end, clip: s.screen !== null });
     s.end += duration ?? DEFAULT_DURATION;
     s.bytes += bytes.length;
     wakeHeld();
-    while (s.segments.length > SEGMENT_LIMIT && (s.bytes > STORE_BYTES || playlistStart(s.segments, DEFAULT_DURATION) > OLDER_LIMIT)) s.bytes -= s.segments.shift().bytes.length;
+    s.bytes = trim(s.segments, s.bytes, s.limit, DEFAULT_DURATION);
   }
 
   function onError(g, code) {
@@ -439,6 +451,11 @@ function createService(options) {
 
   const wakeHeld = () => { for (const resolve of asking.splice(0)) resolve(); };
 
+  // A viewer who paused may ask for nothing, so it is waited for as long as its place can still be listed.
+  function idleMs(s) {
+    return s.viewers.size ? Math.max(timings.idleMs, (s.end - (listed(s)[0]?.start ?? s.end)) * 1000) : timings.idleMs;
+  }
+
   function tick() {
     wakeHeld();
     if (!stream) return;
@@ -450,10 +467,10 @@ function createService(options) {
       if (t - s.startedAt > timings.startupMs) fail('startup_timeout');
     } else if (state === 'ready') {
       if (t - s.lastSegmentAt > timings.staleMs) recover();
-      else if (t - s.lastViewerAt > timings.idleMs) void stop();
+      else if (t - s.lastViewerAt > idleMs(s)) void stop();
     } else if (state === 'recovering') {
       if (t - s.recoverStartedAt > timings.recoveryMs) fail('stream_stale');
-      else if (t - s.lastViewerAt > timings.idleMs) void stop();
+      else if (t - s.lastViewerAt > idleMs(s)) void stop();
     }
   }
 
@@ -509,7 +526,7 @@ function createService(options) {
       await screenIfNeeded(s, req.socket.remoteAddress);
       if (stream !== s) return res.writeHead(404).end(); // stopped meanwhile, or ended by too many screens
       return res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store', ...HLS_CORS })
-        .end(makePlaylist(stream.segments, DEFAULT_DURATION));
+        .end(makePlaylist(s.segments, DEFAULT_DURATION, s.limit.seconds));
     }
     const seg = stream.segments.find(item => item.seq === Number(m[3]));
     if (!seg) return res.writeHead(404).end();
@@ -582,7 +599,8 @@ function createService(options) {
     return sendJson(res, 202, snapshot());
   }
 
-  async function putClients(req, res) {
+  // Reads a PUT body that must be exactly {[key]: value}. Undefined: refused, and already answered.
+  async function putValue(req, res, key) {
     const type = String(req.headers['content-type'] || '').toLowerCase();
     if (!type.startsWith('application/json')) return sendJson(res, 415, { error: 'unsupported_media_type' });
     const raw = await readBody(req);
@@ -593,10 +611,42 @@ function createService(options) {
     let payload = null;
     try { payload = JSON.parse(raw.toString('utf8')); } catch {}
     const keys = payload && typeof payload === 'object' && !Array.isArray(payload) ? Object.keys(payload) : [];
-    if (keys.length !== 1 || keys[0] !== 'clients') return sendJson(res, 400, { error: 'invalid_request' });
-    if (payload.clients !== null && !validClients(payload.clients)) return sendJson(res, 400, { error: 'invalid_request' });
-    clients = payload.clients;
+    if (keys.length !== 1 || keys[0] !== key) return sendJson(res, 400, { error: 'invalid_request' });
+    return payload[key];
+  }
+
+  async function putClients(req, res) {
+    const value = await putValue(req, res, 'clients');
+    if (value === undefined) return;
+    if (value !== null && !validClients(value)) return sendJson(res, 400, { error: 'invalid_request' });
+    clients = value;
     return sendJson(res, 200, { clients });
+  }
+
+  function bufferView() {
+    const video = (stream?.segments ?? []).filter(segment => !segment.clip); // a screen's clips are far smaller
+    const seconds = video.reduce((sum, segment) => sum + (segment.duration ?? DEFAULT_DURATION), 0);
+    const known = seconds >= RATE_SECONDS;
+    return {
+      megabytes: chosenMb, inUse: chosenMb ?? sizes.automatic, ...sizes, automaticSeconds: PLAYLIST_SECONDS, maxSeconds: LONGEST_SECONDS,
+      bitsPerSecond: known ? Math.round(video.reduce((sum, segment) => sum + segment.bytes.length, 0) * 8 / seconds) : null,
+      unlistedSeconds: known ? Math.max(1, Math.round(OLDER_LIMIT * seconds / video.length)) : null, // held, but no longer to be seen
+    };
+  }
+
+  async function putBuffer(req, res) {
+    const value = await putValue(req, res, 'megabytes');
+    if (value === undefined) return;
+    if (value !== null && !(Number.isInteger(value) && value >= sizes.min && value <= sizes.max)) return sendJson(res, 400, { error: 'invalid_request' });
+    chosenMb = value;
+    if (stream) {
+      // Once some are unlisted, a longer window must not list them again. Dropping the first one has playlistStart see to that.
+      if (stream.segments[0]?.seq === 1 && listed(stream).length < stream.segments.length) stream.bytes -= stream.segments.shift().bytes.length;
+      stream.limit = streamLimit();
+      stream.bytes = trim(stream.segments, stream.bytes, stream.limit, DEFAULT_DURATION);
+    }
+    log('buffer', { megabytes: chosenMb, inUse: chosenMb ?? sizes.automatic });
+    return sendJson(res, 200, bufferView());
   }
 
   // Plugin routes sit behind the core's auth. A POST body is read the same way as PUT /clients.
@@ -656,6 +706,11 @@ function createService(options) {
     if (path === '/clients') {
       if (req.method === 'GET') return sendJson(res, 200, { clients });
       if (req.method === 'PUT') return putClients(req, res);
+      return sendJson(res, 405, { error: 'method_not_allowed' }, { allow: 'GET, PUT' });
+    }
+    if (path === '/buffer') {
+      if (req.method === 'GET') return sendJson(res, 200, bufferView());
+      if (req.method === 'PUT') return putBuffer(req, res);
       return sendJson(res, 405, { error: 'method_not_allowed' }, { allow: 'GET, PUT' });
     }
     if (path === '/plugins') {

@@ -97,7 +97,7 @@ The TVs file is a JSON array of 1 to 8 objects. The order is the order shown on 
 
 Startup fails with a message that names the bad field and never prints values.
 
-`BEAMOS_WEB_STATE_DIR` must be an existing directory. It holds `password-hash`, `tvs.json`, `clients.json` (the allowed devices list), `cast.json`, `links.json` (saved and recent stream links) and `github.json` (the GitHub sign-in for private plugins), all mode 0600. `cast.json` holds only the TV id and stream id of a cast that is playing on a TV (an Apple TV or a Chromecast), so that it can resume after a restart. Without a state directory there is no resume. A missing `clients.json` means the list is off. On first start, each missing password or TVs file is created from the password-hash secret and the TVs file. `clients.json` is never seeded from a secret. After that the files win, so a changed secret has no effect until you remove the files. The TVs file is still read and checked at every start. A saved file that is invalid stops startup, and the message names the file, never its contents.
+`BEAMOS_WEB_STATE_DIR` must be an existing directory. It holds `password-hash`, `tvs.json`, `clients.json` (the allowed devices list), `buffer.json` (the video buffer size), `cast.json`, `links.json` (saved and recent stream links) and `github.json` (the GitHub sign-in for private plugins), all mode 0600. `cast.json` holds only the TV id and stream id of a cast that is playing on a TV (an Apple TV or a Chromecast), so that it can resume after a restart. Without a state directory there is no resume. A missing `clients.json` means the list is off. On first start, each missing password or TVs file is created from the password-hash secret and the TVs file. `clients.json` is never seeded from a secret. After that the files win, so a changed secret has no effect until you remove the files. The TVs file is still read and checked at every start. A saved file that is invalid stops startup, and the message names the file, never its contents.
 
 ## Secrets
 
@@ -359,6 +359,19 @@ An optional list of the addresses allowed to fetch video from the relay. It is o
 - If the list cannot be applied while it is on, a cast or move is refused with "Couldn't apply the allowed devices list on the Beamos service, so nothing was sent to <TV>." While it is off, a failed push does not block a cast. A failed push can leave the relay with the list it had before, until the next successful push. Pushes go one at a time, so an older list cannot overwrite a newer one.
 
 The setting is read with `GET /api/settings/clients` and changed with `PUT /api/settings/clients` (body `{"restrict": true|false, "clients": [...]}`). The reply has `restrict`, `clients` and `applied`. `applied` is `false` when the setting is saved but the relay could not be told (for example, it is offline). That is still a `200`. Saving needs `BEAMOS_WEB_STATE_DIR` (`503 state_unavailable` otherwise).
+
+## Video buffer
+
+How much memory the relay may use for the video it keeps, which is how far back a viewer can pause or rewind.
+
+- **Automatic** (the default) keeps 2 minutes and uses at most an eighth of the memory the relay may use, 256 MB in a 2 GB container.
+- **A size**, from 64 MB to a quarter of that memory, keeps as much as fits, at most 30 minutes. The page says about how long that is, from the bit rate of the current stream, or for 6 Mbit/s when nothing plays.
+- A change applies to the running stream at once. A smaller size drops the oldest video.
+- A paused viewer is waited for as long as the kept video lasts, at least 3 minutes. So with a large size, a stream whose TV went away without telling Beamos can run on for up to 30 minutes.
+- A Fire TV jumps to live when it resumes more than about 20 seconds behind, whatever the size.
+- The setting is saved in `buffer.json` in the state directory. A missing or damaged file means Automatic. The relay forgets the size on a restart, so the web server sends it again before every cast, resume or move. If that fails, or the relay is an older version without the setting, the cast goes on.
+
+The setting is read with `GET /api/settings/buffer` and changed with `PUT /api/settings/buffer` (body `{"megabytes": null}` for Automatic, or `{"megabytes": 512}`). The reply has `megabytes`, `applied`, `supported` (`false` for an older relay) and `relay` (the relay's `GET /buffer`, or `null`). A size outside the relay's limits gets `400 invalid_buffer`. While the relay is offline the size is saved unchecked, with `applied: false`.
 
 ## Plugins tab
 

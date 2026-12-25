@@ -78,6 +78,19 @@ def _clients_body(body: Any) -> list[str] | None:
     return clients
 
 
+_BUFFER_NUMBERS = ("inUse", "automatic", "min", "max", "automaticSeconds", "maxSeconds")
+
+
+def _buffer_body(body: Any) -> dict:
+    if not isinstance(body, dict):
+        raise _bad_response()
+    view = {key: body.get(key) for key in (*_BUFFER_NUMBERS, "megabytes", "bitsPerSecond", "unlistedSeconds")}
+    if any(type(value) is not int or value < 1 for key, value in view.items()
+           if key in _BUFFER_NUMBERS or value is not None):
+        raise _bad_response()
+    return view
+
+
 class RelayClient:
     def __init__(self, api_url: str, token: str, session: aiohttp.ClientSession, timeout: float = 5.0):
         self._api_url = api_url.rstrip("/")
@@ -120,6 +133,13 @@ class RelayClient:
 
     async def put_clients(self, clients: list[str] | None) -> None:
         await self._call("PUT", "/clients", {200}, dict(_AUTH), json={"clients": clients}, check=_clients_body)
+
+    async def get_buffer(self) -> dict:
+        return await self._call("GET", "/buffer", {200}, dict(_AUTH), check=_buffer_body)
+
+    async def put_buffer(self, megabytes: int | None) -> dict:
+        return await self._call("PUT", "/buffer", {200}, {**_AUTH, 400: "relay_rejected"},
+                                json={"megabytes": megabytes}, check=_buffer_body)
 
     async def plugins(self) -> list[dict]:
         return await self._call("GET", "/plugins", {200}, dict(_AUTH), check=_plugins_body)

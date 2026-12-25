@@ -33,6 +33,7 @@ NETWORKS_FILE = "networks.json"
 GITHUB_FILE = "github.json"
 TV_IDS_FILE = "tv-ids.json"
 LINKS_FILE = "links.json"
+BUFFER_FILE = "buffer.json"
 MAX_SAVED_LINKS = 100
 MAX_RECENT_LINKS = 10
 MAX_LINK_NAME = 80
@@ -69,6 +70,18 @@ def _parse_networks_file(text: str) -> tuple[str, ...]:
     if not isinstance(data, dict) or set(data) != {"networks"}:
         raise ConfigError("must be an object with networks")
     return parse_networks(data["networks"])
+
+
+def valid_buffer(value: Any) -> bool:
+    """A size in MB, or None for Automatic. The relay knows the limits of its machine and checks them."""
+    return value is None or (type(value) is int and 0 < value <= 1_000_000)
+
+
+def _parse_buffer_file(text: str) -> int | None:
+    data = json.loads(text)
+    if not isinstance(data, dict) or set(data) != {"megabytes"} or not valid_buffer(data["megabytes"]):
+        raise ConfigError("must be an object with megabytes")
+    return data["megabytes"]
 
 
 def _parse_github_file(text: str) -> dict:
@@ -161,6 +174,7 @@ class SavedState:
         self._device_ids: dict[str, tuple[str, str]] = {}
         self._github: dict | None = None
         self._links: dict[str, list[dict[str, str]]] = {"saved": [], "recent": []}
+        self._buffer: int | None = None
         if self._dir is None:
             return
         if not self._dir.is_dir():
@@ -192,6 +206,7 @@ class SavedState:
         self._device_ids = self._load_optional(TV_IDS_FILE, _parse_device_ids, {})
         self._github = self._load_optional(GITHUB_FILE, _parse_github_file, None)
         self._links = self._load_optional(LINKS_FILE, _parse_links_file, self._links)
+        self._buffer = self._load_optional(BUFFER_FILE, _parse_buffer_file, None)
 
         # A bad or unreadable cast file only loses the resume; it never stops startup.
         cast_path = self._dir / CAST_FILE
@@ -337,6 +352,18 @@ class SavedState:
         text = json.dumps({"restrict": restrict, "clients": list(normalised)}) + "\n"
         write_private(directory / CLIENTS_FILE, text)
         self._clients = (restrict, normalised)
+
+    @property
+    def buffer_setting(self) -> int | None:
+        """The memory for the relay's video buffer in MB; None is Automatic."""
+        return self._buffer
+
+    def save_buffer_setting(self, megabytes: int | None) -> None:
+        directory = self._require_dir()
+        if not valid_buffer(megabytes):
+            raise ConfigError("megabytes must be a size in MB or null")
+        write_private(directory / BUFFER_FILE, json.dumps({"megabytes": megabytes}) + "\n")
+        self._buffer = megabytes
 
     def save_cast(self, cast: tuple[str, str] | None) -> None:
         """Remembers the playing cast (or forgets it on None). Failures are logged, not raised."""

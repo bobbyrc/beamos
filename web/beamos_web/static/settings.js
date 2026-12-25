@@ -85,7 +85,16 @@
     clSubmit: $("clients-submit"),
     clError: $("clients-error"),
     clResult: $("clients-result"),
-    clWarning: $("clients-warning")
+    clWarning: $("clients-warning"),
+    bufOff: $("buffer-off"),
+    bufLoadError: $("buffer-load-error"),
+    bufForm: $("buffer-form"),
+    bufSize: $("buffer-size"),
+    bufAbout: $("buffer-about"),
+    bufError: $("buffer-error"),
+    bufSubmit: $("buffer-submit"),
+    bufResult: $("buffer-result"),
+    bufWarning: $("buffer-warning")
   };
 
   var seq = 0;
@@ -380,6 +389,7 @@
     applyAccess();
     loadTvs();
     loadClients();
+    loadBuffer();
   }
 
   // Remove flow
@@ -1249,6 +1259,113 @@
     });
   });
 
+  // Video buffer: Automatic, or how much memory the relay may use for the video it keeps.
+
+  var ASSUMED_MBIT = 6; // a usual bit rate for 1080p, used while nothing plays
+  var ASSUMED_UNLISTED = 24; // 6 segments of 4 s
+  var PAUSE_SECONDS = 90; // measured: an Apple TV refuses to pause with a shorter window
+  var bufferRelay = null; // the relay's limits and the bit rate of its stream
+
+  function sizeText(mb) {
+    return mb >= 1024 && mb % 1024 === 0 ? mb / 1024 + " GB" : mb + " MB";
+  }
+
+  function showBufferAbout() {
+    var relay = bufferRelay;
+    var mb = Number(els.bufSize.value);
+    var most = mb ? relay.maxSeconds : relay.automaticSeconds;
+    var held = (mb || relay.automatic) * 1024 * 1024 * 8 / (relay.bitsPerSecond || ASSUMED_MBIT * 1e6) - (relay.unlistedSeconds || ASSUMED_UNLISTED);
+    var seconds = Math.min(held, most);
+    var text = "About " + (seconds < PAUSE_SECONDS ? Math.max(10, Math.round(seconds / 10) * 10) + " seconds" : Math.round(seconds / 60) + " minutes");
+    if (relay.bitsPerSecond) text += " at the quality of the current stream";
+    else text += " for HD video at " + ASSUMED_MBIT + " Mbit/s, as nothing is playing to measure";
+    if (!mb) text += ". Uses up to " + sizeText(relay.automatic);
+    else if (held >= most) text += ". Beamos never keeps more than that";
+    if (seconds < PAUSE_SECONDS) text += ". An Apple TV can't pause with so little";
+    els.bufAbout.textContent = text + ".";
+  }
+
+  function fillBuffer(data, saved) {
+    var size = data.megabytes;
+    if (data.relay) bufferRelay = data.relay;
+    var sizes = [];
+    for (var mb = bufferRelay.min; mb <= bufferRelay.max; mb *= 2) sizes.push(mb);
+    if (size && sizes.indexOf(size) < 0) sizes.push(size);
+    els.bufSize.textContent = "";
+    els.bufSize.appendChild(new Option("Automatic", ""));
+    sizes.sort(function (a, b) { return a - b; }).forEach(function (n) {
+      els.bufSize.appendChild(new Option(sizeText(n), String(n)));
+    });
+    els.bufSize.value = size ? String(size) : "";
+    showBufferAbout();
+    var warning = "";
+    if (!data.applied) {
+      if (data.relay && size > data.relay.max) warning = "This server no longer allows " + sizeText(size) + ". Choose another size.";
+      else warning = (saved ? "Saved, but the streaming service didn't answer" : "The streaming service hasn't been told this setting yet") + ". Beamos tells it before the next cast.";
+    }
+    els.bufWarning.textContent = warning;
+    els.bufWarning.hidden = !warning;
+  }
+
+  function isBuffer(res) {
+    return res.status === 200 && !!res.data && typeof res.data.applied === "boolean";
+  }
+
+  function loadBuffer() {
+    els.bufForm.hidden = true;
+    els.bufOff.hidden = BW.canSave;
+    els.bufOff.textContent = "This server has no place to save settings, so this can't be changed.";
+    els.bufResult.textContent = "";
+    BW.setError(els.bufLoadError, null, "");
+    BW.setError(els.bufError, els.bufSize, "");
+    if (!BW.canSave) return;
+    var my = seq;
+    send("GET", "/api/settings/buffer").then(function (res) {
+      if (!res || my !== seq) return;
+      if (!isBuffer(res)) {
+        BW.setError(els.bufLoadError, null, "Couldn't load this setting. Reload the page to try again.");
+      } else if (!res.data.supported) {
+        els.bufOff.textContent = "The streaming service is an older version without this setting. Update it to choose a size.";
+        els.bufOff.hidden = false;
+      } else if (!res.data.relay) {
+        BW.setError(els.bufLoadError, null, "The streaming service didn't answer. Reload the page to try again.");
+      } else {
+        fillBuffer(res.data);
+        els.bufForm.hidden = false;
+      }
+    }).catch(function () {
+      if (my === seq) BW.setError(els.bufLoadError, null, NETWORK);
+    });
+  }
+
+  els.bufSize.addEventListener("change", function () {
+    els.bufResult.textContent = "";
+    BW.setError(els.bufError, els.bufSize, "");
+    showBufferAbout();
+  });
+
+  els.bufForm.addEventListener("submit", function (e) {
+    e.preventDefault();
+    BW.setError(els.bufError, els.bufSize, "");
+    els.bufResult.textContent = "";
+    var my = seq;
+    setBusy(els.bufSubmit, true);
+    send("PUT", "/api/settings/buffer", { megabytes: Number(els.bufSize.value) || null }).then(function (res) {
+      if (!res || my !== seq) return;
+      setBusy(els.bufSubmit, false);
+      if (!isBuffer(res)) {
+        BW.setError(els.bufError, els.bufSize, BW.errorMessage(res, "Couldn't save. Try again."));
+        return;
+      }
+      fillBuffer(res.data, true);
+      if (res.data.applied) els.bufResult.textContent = "Saved.";
+    }).catch(function () {
+      if (my !== seq) return;
+      setBusy(els.bufSubmit, false);
+      BW.setError(els.bufError, null, NETWORK);
+    });
+  });
+
   // Password
 
   els.pwForm.addEventListener("submit", function (e) {
@@ -1348,6 +1465,13 @@
     BW.setError(els.clListError, els.clList, "");
     BW.setError(els.clError, null, "");
     BW.setError(els.clLoadError, null, "");
+    els.bufForm.hidden = true;
+    els.bufOff.hidden = true;
+    els.bufWarning.hidden = true;
+    els.bufResult.textContent = "";
+    setBusy(els.bufSubmit, false);
+    BW.setError(els.bufLoadError, null, "");
+    BW.setError(els.bufError, els.bufSize, "");
     [els.findError, els.findNetworkError,
      els.pwCurrentError, els.pwNewError, els.pwRepeatError, els.pwError].forEach(function (node) {
       BW.setError(node, null, "");

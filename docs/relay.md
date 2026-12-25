@@ -58,6 +58,8 @@ Every API request needs `Authorization: Bearer <token>` and uses JSON. The playl
 | `DELETE /streams/current` | 200 and idle. Calling it when idle is harmless. |
 | `DELETE /streams/current?streamId=<id>` | Stops only that stream. 409 with the current body if the id does not match. |
 | `GET /clients` | Returns `{"clients": null}` or `{"clients": ["<IPv4 or CIDR>", ...]}`. |
+| `GET /buffer` | The memory for the stored video, in MB: `{"megabytes": null or a number, "inUse", "automatic", "min", "max", "automaticSeconds", "maxSeconds", "bitsPerSecond", "unlistedSeconds"}`. `megabytes` is the size that was set, `null` for Automatic. `automaticSeconds` and `maxSeconds` are the longest window with Automatic and with a set size. `bitsPerSecond` is the bit rate of the stored video without the clips of a [screen](#screens), and `unlistedSeconds` the length of the 6 stored segments that are no longer listed. Both are `null` while there is less than 20 seconds of video. See [Playlist](#playlist). |
+| `PUT /buffer` with `{"megabytes": null}` or `{"megabytes": 512}` | Sets the size, also for a running stream, and returns the same body as `GET`. 400 `{"error":"invalid_request"}` unless it is `null` or a whole number from `min` to `max`. Held in memory only, and `null` after a start. |
 | `GET /plugins` | 200 `{"plugins": [{"name", "source": "built-in" or "installed", "loaded": true or false, "error": string or null}]}`, in name order. Lists only plugins with a relay half. |
 | `POST /plugins/reload` (no body) | Reloads the installed plugins and returns the same body. 409 `{"error":"busy"}` unless the stream state is `idle` or `failed`. Reloads never overlap; a second one waits. |
 | `PUT /clients` with `{"clients": null}` or `{"clients": ["<IPv4 or CIDR>", ...]}` | Sets the list of addresses allowed to fetch video; returns 200 with the same body. At most 64 entries, each an IPv4 address or IPv4 CIDR. 400 `{"error":"invalid_request"}` otherwise. The list is held in memory only and is `null` after a start. When it is not `null`, a playlist or segment request from an address that matches no entry gets 403 `{"error":"forbidden"}`, and that request is not logged with its path token. The API routes above are never restricted by this list. |
@@ -105,9 +107,18 @@ Each stream gets its own playlist at `<BEAMOS_BASE_URL>/<random>/live.m3u8`. Seg
 
 Playlist and segment responses send `access-control-allow-origin: *`, because the Chromecast receiver fetches them cross-origin. API responses do not send it. The Fire TV page is on the same origin as its playlist, so it needs no CORS header, and its routes send none.
 
-The playlist lists the newest segments that together cover at least 120 seconds, or all of them while there are fewer, and never fewer than 6 when 6 are stored. The window is this long because an Apple TV refuses to pause a live stream with a short one: measured on a real Apple TV, 60 seconds was refused and 90 seconds was accepted. The relay starts each stream with an empty playlist, so pausing on an Apple TV works only once about 90 seconds have been streamed. Players still start near the live edge, at the end of the window.
+By default the playlist lists the newest segments that together cover at least 120 seconds, or all of them while there are fewer, and never fewer than 6 when 12 are stored. The window is this long because an Apple TV refuses to pause a live stream with a short one: measured on a real Apple TV, 60 seconds was refused and 90 seconds was accepted. The relay starts each stream with an empty playlist, so pausing on an Apple TV works only once about 90 seconds have been streamed. Players still start near the live edge, at the end of the window, also when it is 30 minutes long: checked with hls.js 1.7.5 and with Apple's player on a Mac. Google documents the same for a Chromecast load without a start time, which is what Beamos sends. It is not checked on a real Chromecast or Roku, which is why only a chosen size lists more than 120 seconds.
 
-The relay stores what the playlist lists plus 6 older segments, for a player that read the previous playlist. Stored segments take at most 256 MiB. Above that the oldest are dropped and the window gets shorter, but the 12 newest are always kept (6 listed and 6 older). At a high bitrate the window can therefore be too short to pause.
+The relay stores what the playlist lists plus 6 older segments, for a player that read the previous playlist. The stored segments of all streams together fit the buffer size:
+
+| Size | Memory | Window |
+| --- | --- | --- |
+| Automatic (the default) | One eighth of the memory the relay may use, at least 128 and at most 1024 MB: 256 MB in a 2 GB container | 120 seconds |
+| Set with `PUT /buffer` | 64 MB up to a quarter of that memory (or up to the Automatic size, if that is more) | As long as the memory holds, at most 30 minutes |
+
+The memory the relay may use is the container's limit or the machine's memory, whichever is smaller. The browser the relay starts shares it, hence the quarter. 1 MB is 1,048,576 bytes. The size counts the stored video only: the process itself needs about 150 MB more.
+
+A new segment is added first, then the oldest are dropped until the rest fits, so the size is exceeded by one segment at most, for a moment. The window is limited by bytes in the same step: it is everything stored except the 6 oldest, so every segment in the current playlist is there. A segment normally leaves the playlist 6 segments before it is dropped. Only the very first one dropped, or many small ones dropped for a much larger one, can still be in the playlist a player read just before. With fewer than 12 stored (large segments, a small size) fewer older ones are kept, at least 1. The 6 newest segments always stay. At a high bitrate the window can be too short to pause on an Apple TV. A smaller size drops the oldest video at once; a larger one lengthens the window as new video arrives.
 
 ## Screens
 
@@ -119,7 +130,7 @@ While there is no video to show, the relay puts one of two short clips in the pl
 - Clips never count as video: not for readiness, for the 20-second silence that starts a recovery, or for any limit.
 - The 11th reconnecting screen within 10 minutes ends the stream with `stream_stale`.
 
-The position is a guess. Opening the player, a pause and a stall are not seen, and each makes the viewer hold more video than the relay thinks, so the screen can come a little early.
+The position is a guess. It is corrected when the viewer asks for a segment that the guess has already passed, as after a pause. Otherwise opening the player, a pause and a stall are not seen, and each makes the viewer hold more video than the relay thinks, so the screen can come a little early.
 
 ## Lifecycle
 
@@ -127,7 +138,7 @@ The position is a guess. Opening the player, a pause and a stall are not seen, a
 - Startup has a 75-second limit. Missing readiness by then gives `failed` with `startup_timeout`.
 - A ready stream with no new segment for 20 seconds becomes `recovering`. The source restarts and the playlist continues with a discontinuity marker. A viewer who runs out of video meanwhile gets the [reconnecting screen](#screens).
 - Recovery has a 45-second limit and follows the same rule, counting only segments since the restart. Anything already served, and any backlog listed before it, is dropped, so older media never follows newer. Missing readiness gives `failed` with `stream_stale`.
-- No playlist or segment requests for 3 minutes makes the stream idle.
+- No playlist or segment requests for 3 minutes makes the stream idle. A paused player may ask for nothing, so once a viewer has opened the playlist the limit is the length of the listed window, if that is longer: up to 30 minutes with a set buffer size, still 3 minutes with Automatic.
 - A stream lasts at most 3 hours.
 - The browser runs only while a stream is active.
 - Stopping a stream closes its browser at once, even while the page is still loading.
@@ -174,7 +185,7 @@ These run inside the process. They are not a substitute for the container isolat
 
 - Node fetcher: HTTPS on port 443 only. URLs may not carry credentials. The fetcher resolves DNS itself and refuses private, loopback, link-local (including 169.254.169.254), CGNAT, multicast, reserved and IPv6 ULA or link-local addresses, including IPv4-mapped forms. It connects only to the address it checked. Each redirect is checked again, up to 3 redirects. Size caps: playlist 1 MiB, segment 12 MiB. Timeout 10 seconds.
 - Chromium: the bundled build, or Google Chrome in the opt-in Chrome image, runs with its sandbox on and the same flags; neither image changes the user agent. It starts with an allowlisted environment (PATH, HOME, temp, locale, time zone, fontconfig and XDG variables), so it never sees `BEAMOS_TOKEN` or other secrets. Every request and WebSocket goes through the same address rules. Service workers, downloads and popups are blocked. QUIC and non-proxied WebRTC are disabled. A plugin can limit main-frame navigation to named hosts.
-- HTTP server: 4 KiB request body cap, header and request timeouts, at most 64 connections, and at most 256 MiB of stored segments (see [Playlist](#playlist)).
+- HTTP server: 4 KiB request body cap, header and request timeouts, at most 64 connections, and a limit on the memory for stored segments (see [Playlist](#playlist)).
 
 ## Residual risks and isolation requirements
 

@@ -43,7 +43,7 @@ async function setup(overrides = {}) {
   const logLines = [];
   const service = createService({
     host: '127.0.0.1', port: 0, tickMs: 0, token: TOKEN, baseUrl: 'http://192.168.1.20:18763',
-    parseSource, openSource: src.openSource, log: (event, fields) => logLines.push({ event, ...fields }),
+    memory: 2048 * 1024 * 1024, parseSource, openSource: src.openSource, log: (event, fields) => logLines.push({ event, ...fields }),
     now: () => ctx.t, ...overrides,
   });
   await service.listen();
@@ -544,14 +544,181 @@ test('above 256 MiB the oldest segments are dropped, also from the playlist, wit
   assert.equal(await w.status(9), 404);
 }));
 
-test('the 12 newest segments are kept however large they are', () => withService(async h => {
+test('segments of 30 MiB: the size still holds, with 2 older ones than the 6 listed', () => withService(async h => {
   const w = await windowed(h);
   const MiB = 1024 * 1024;
   const pool = crypto.randomBytes(30 * MiB + 100);
   for (let i = 1; i <= 15; i++) w.feed(pool.subarray(i, i + 30 * MiB), 4);
   assert.deepEqual((await w.list()).seqs, [10, 11, 12, 13, 14, 15]);
-  assert.equal(await w.status(4), 200);
-  assert.equal(await w.status(3), 404);
+  assert.equal(await w.status(8), 200);
+  assert.equal(await w.status(7), 404);
+}));
+
+const setBuffer = (h, megabytes) => h.api('PUT', '/buffer', { json: { megabytes } });
+const MIB = 1024 * 1024;
+
+test('GET /buffer reports the limits of this memory; PUT sets a size and null is Automatic', () => withService(async h => {
+  const automatic = { megabytes: null, inUse: 256, automatic: 256, min: 64, max: 512, automaticSeconds: 120, maxSeconds: 1800, bitsPerSecond: null, unlistedSeconds: null };
+  assert.deepEqual((await h.api('GET', '/buffer')).body, automatic);
+  let r = await setBuffer(h, 512);
+  assert.deepEqual([r.status, r.body], [200, { ...automatic, megabytes: 512, inUse: 512 }]);
+  assert.deepEqual((await h.api('GET', '/buffer')).body, r.body);
+  assert.equal((await setBuffer(h, 64)).status, 200);
+  r = await setBuffer(h, null);
+  assert.deepEqual(r.body, automatic);
+}));
+
+test('PUT /buffer refuses sizes outside the limits, bad bodies, other methods and no token, and keeps the size', () => withService(async h => {
+  await setBuffer(h, 128);
+  for (const megabytes of [63, 513, 0, -64, 100.5, '128', true, [128], {}]) {
+    const r = await setBuffer(h, megabytes);
+    assert.deepEqual([r.status, r.body], [400, { error: 'invalid_request' }], JSON.stringify(megabytes));
+  }
+  for (const json of [{}, [], null, { size: 128 }, { megabytes: 128, extra: 1 }]) assert.equal((await h.api('PUT', '/buffer', { json })).status, 400);
+  assert.equal((await h.api('PUT', '/buffer', { headers: { 'content-type': 'text/plain' }, body: '{}' })).status, 415);
+  assert.equal((await h.api('PUT', '/buffer', { json: { megabytes: null, pad: 'a'.repeat(4200) } })).status, 413);
+  const r = await h.api('DELETE', '/buffer');
+  assert.deepEqual([r.status, r.headers.get('allow')], [405, 'GET, PUT']);
+  assert.equal((await h.api('GET', '/buffer', { auth: false })).status, 401);
+  assert.equal((await h.api('PUT', '/buffer', { auth: false, json: { megabytes: 64 } })).status, 401);
+  assert.equal((await h.api('GET', '/buffer')).body.megabytes, 128);
+}));
+
+test('a restarted relay is back at Automatic', async () => {
+  await withService(async h => { await setBuffer(h, 512); });
+  await withService(async h => { assert.equal((await h.api('GET', '/buffer')).body.megabytes, null); });
+});
+
+test('a size chosen during a stream lengthens the window at once, up to 30 minutes, and a smaller one drops the oldest', () => withService(async h => {
+  const w = await windowed(h);
+  for (let i = 1; i <= 50; i++) w.feed(unique(i), 4);
+  assert.equal((await w.list()).seqs.length, 30);
+  const before = (await h.api('GET', '/streams/current')).body;
+  await setBuffer(h, 512);
+  assert.equal((await w.list()).seqs[0], 21, 'the oldest listed one never moves back: 15 to 20 stay for older playlists');
+  for (let i = 51; i <= 600; i++) w.feed(unique(i), 4);
+  let { seqs } = await w.list();
+  assert.deepEqual([seqs.length, seqs.at(-1)], [450, 600]);
+  assert.equal(await w.status(seqs[0] - 6), 200);
+  assert.equal(await w.status(seqs[0] - 7), 404);
+  await setBuffer(h, null);
+  ({ seqs } = await w.list());
+  assert.deepEqual([seqs.length, seqs.at(-1)], [30, 600]);
+  assert.equal(await w.status(seqs[0] - 7), 404);
+  const { body } = await h.api('GET', '/streams/current');
+  assert.deepEqual([body.state, body.streamId, body.playlistUrl], ['ready', before.streamId, before.playlistUrl]);
+}));
+
+test('a size chosen at any moment never lists again what had left the playlist', async () => {
+  for (const chosenAt of [3, 30, 31, 32, 34, 36, 37, 38, 45]) {
+    await withService(async h => {
+      const w = await windowed(h);
+      const sequence = text => Number(text.match(/DISCONTINUITY-SEQUENCE:(\d+)/)[1]);
+      for (let i = 1; i <= chosenAt; i++) w.feed(unique(i), 4, { discontinuity: i === 2 });
+      const before = await w.list();
+      await setBuffer(h, 512);
+      const after = await w.list();
+      assert.ok(after.seqs[0] >= before.seqs[0], `${before.seqs[0]} to ${after.seqs[0]} at ${chosenAt}`);
+      assert.ok(sequence(after.text) >= sequence(before.text));
+      assert.equal(await w.status(before.seqs[0]), 200);
+    });
+  }
+});
+
+for (const megabytes of [64, 128, 512]) {
+  test(`${megabytes} MB: the video held stays within the size, and all that is listed is served`, () => withService(async h => {
+    await setBuffer(h, megabytes);
+    const w = await windowed(h);
+    const pool = crypto.randomBytes(12 * MIB + 1000);
+    const size = i => (1 + (i * i) % 12) * MIB;
+    let first = 1;
+    for (let i = 1; i <= 150; i++) {
+      w.feed(pool.subarray(i, i + size(i)), 4);
+      if (i % 10) continue;
+      const { seqs } = await w.list();
+      assert.ok(seqs[0] >= first, 'the window moved back');
+      first = seqs[0];
+      assert.equal(await w.status(seqs[0]), 200);
+      let oldest = seqs[0], held = 0;
+      while (oldest > 1 && await w.status(oldest - 1) === 200) oldest--;
+      for (let n = oldest; n <= i; n++) held += size(n);
+      assert.ok(held <= megabytes * MIB, `${held / MIB} MB held after ${i}`);
+      assert.ok(oldest === 1 || oldest < seqs[0], 'the next to go is still listed');
+      assert.ok(oldest === 1 || held > (megabytes - 12) * MIB, `only ${held / MIB} MB used after ${i}`);
+    }
+  }));
+}
+
+test('the bit rate is reported once 20 seconds of video are held', () => withService(async h => {
+  const w = await windowed(h);
+  const rate = async () => (await h.api('GET', '/buffer')).body.bitsPerSecond;
+  for (let i = 1; i <= 4; i++) w.feed(unique(i), 4);
+  assert.equal(await rate(), null);
+  w.feed(unique(5), 4);
+  assert.equal(await rate(), Math.round(376 * 8 / 4));
+  assert.equal((await h.api('GET', '/buffer')).body.unlistedSeconds, 24);
+}));
+
+test('the clips of a screen do not count in the bit rate', () => withService(async h => {
+  const w = await windowed(h);
+  await w.list(); // the starting screen
+  for (let i = 1; i <= 5; i++) w.feed(unique(i), 4);
+  assert.match((await w.list()).text, /EXTINF:1\.920/);
+  assert.equal((await h.api('GET', '/buffer')).body.bitsPerSecond, 752);
+}));
+
+// Returns the seconds without a request after which the stream stops.
+async function keptFor(h, w) {
+  for (let i = 1; i <= 700; i++) { h.advance(3000); w.feed(unique(i), 4); await w.list(); }
+  for (let n = 1; ; n++) {
+    h.advance(3000);
+    w.feed(unique(700 + n), 4);
+    h.service.tick();
+    if ((await h.api('GET', '/streams/current')).body.state === 'idle') return n * 4;
+  }
+}
+
+test('a paused viewer is kept for 3 minutes with Automatic, and for the whole window with a chosen size', async () => {
+  await withService(async h => { assert.equal(await keptFor(h, await windowed(h)), 184); });
+  await withService(async h => { await setBuffer(h, 512); const kept = await keptFor(h, await windowed(h)); assert.ok(kept >= 1800 && kept <= 1804, `${kept} s`); });
+});
+
+test('a stream nobody ever watched stops after 3 minutes, whatever the size', () => withService(async h => {
+  await setBuffer(h, 512);
+  const w = await windowed(h);
+  for (let i = 1; i <= 46; i++) { h.advance(3000); w.feed(unique(i), 4); }
+  h.service.tick();
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'ready');
+  h.advance(10000);
+  h.service.tick();
+  assert.equal((await h.api('GET', '/streams/current')).body.state, 'idle');
+}));
+
+test('a viewer that plays on after a pause has its video ahead of it: a short silence brings no screen', () => withService(async h => {
+  await setBuffer(h, 512);
+  const w = await windowed(h);
+  const screen = async () => (await h.api('GET', '/streams/current')).body.screen;
+  for (let i = 1; i <= 3; i++) w.feed(unique(i), 4);
+  await w.list();
+  await w.get('1.ts');
+  for (let i = 4; i <= 60; i++) { h.advance(3000); w.feed(unique(i), 4); } // paused meanwhile
+  await w.list();
+  await w.get('2.ts');
+  h.advance(12000);
+  await w.list();
+  await w.list();
+  assert.equal(await screen(), undefined);
+}));
+
+test('one long segment makes hls.js ask less often for as long as it is listed, so the screen starts sooner', () => withService(async h => {
+  const w = await windowed(h);
+  w.feed(unique(1), 10);
+  for (let i = 2; i <= 6; i++) w.feed(unique(i), 2);
+  assert.match((await w.list()).text, /TARGETDURATION:10\n/); // so it asks again after 5 s
+  await w.get('4.ts'); // 6 s before the end
+  h.advance(2500);
+  await answered(w.list(), ms => { h.advance(ms); h.service.tick(); });
+  assert.equal((await h.api('GET', '/streams/current')).body.screen, 'reconnecting');
 }));
 
 test('the discontinuity sequence counts a break only once it has left the 120 second window', () => withService(async h => {

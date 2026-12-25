@@ -30,6 +30,7 @@ UNSAFE_ROUTES = [
     ("POST", "/api/tvs", {"kind": "chromecast", "host": "192.0.2.40"}),
     ("PUT", "/api/settings/clients", {"restrict": False, "clients": []}),
     ("POST", "/api/discovery", {}),
+    ("PUT", "/api/settings/buffer", {"megabytes": None}),
     ("PUT", "/api/settings/networks", {"networks": ["192.168.1.0/24"]}),
 ]
 
