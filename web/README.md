@@ -33,7 +33,7 @@ A Chromecast is found at its saved IPv4 address, and searched for only when that
 
 - One password. Only a scrypt hash of it is stored: in the `beamos-web-password-hash` secret, or in the state directory once that exists (see Settings).
 - Sessions are kept in memory for 12 hours and are lost when the container restarts.
-- The session cookie is `__Host-beamos`, marked Secure, HttpOnly and SameSite=Strict.
+- The session cookie is `__Host-beamos`, marked Secure, HttpOnly and SameSite=Strict. A desktop app that opens its own window signs in with a one-time link instead of a password (see `SPEC.md`); a server cannot turn that on.
 - Every POST must carry the right `Origin` header and a CSRF token header. CSRF is a cross-site request forgery: a page on another site trying to make your browser send a request.
 - Login attempts are rate limited. The page sends a Content-Security-Policy header.
 - The browser never receives the playlist URL, the service token or the TV credentials.

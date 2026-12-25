@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import ipaddress
 import logging
+import math
 import re
 import time
 from collections.abc import Callable
@@ -17,7 +18,7 @@ from aiohttp import web
 
 from beamos_web import devices
 from beamos_web.apikeys import project_for
-from beamos_web.auth import LoginLimiter, Session, SessionStore, hash_password, verify_password
+from beamos_web.auth import LoginLimiter, OneTimeKeys, Session, SessionStore, hash_password, verify_password
 from beamos_web.cast import ACTIVE, MESSAGES, STREAM_ERRORS, CastBusy, CastConflict, CastManager, CastNotFound
 from beamos_web.config import MAX_NETWORKS, Config, ConfigError, TvConfig, network_of, parse_networks
 from beamos_web.discovery import Prober
@@ -32,6 +33,7 @@ from beamos_web.settings import MAX_TVS, Pairings, SettingsError, derive_id, pub
 from beamos_web.state import LinkRefused, SavedState, StateUnavailable, valid_buffer, valid_url
 
 COOKIE = "__Host-beamos"
+APP_COOKIE = "beamos"  # WebKit drops a __Host- cookie on http://127.0.0.1
 STATIC = Path(__file__).parent / "static"
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -100,6 +102,8 @@ TV = web.AppKey("tv", object)
 PLUGINS = web.AppKey("plugins", LivePlugins)
 PLUGIN_ADMIN = web.AppKey("plugin_admin", PluginAdmin)
 GITHUB_LOGIN = web.AppKey("github_login", GitHubLogin)
+APP_KEYS = web.AppKey("app_keys", object)  # OneTimeKeys, or None on a server
+COOKIE_NAME = web.AppKey("cookie_name", str)
 
 
 class _Refused(Exception):
@@ -135,7 +139,7 @@ def _add_headers(request: web.Request, headers: Any) -> None:
 
 
 def current_session(request: web.Request) -> Session | None:
-    return request.app[STORE].get(request.cookies.get(COOKIE))
+    return request.app[STORE].get(request.cookies.get(request.app[COOKIE_NAME]))
 
 
 def require_session(request: web.Request) -> Session:
@@ -220,13 +224,29 @@ async def healthz(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+def _app_mode(request: web.Request) -> dict[str, bool]:
+    return {} if request.app[APP_KEYS] is None else {"app": True}
+
+
+async def app_open(request: web.Request) -> web.Response:
+    """Signs the app's own window in. Only create_app(app_keys=...) adds this route."""
+    if not request.app[APP_KEYS].use(request.query.get("key", "")):
+        return web.Response(status=403, text="This link has been used or is too old. Open Beamos again from its menu.")
+    # Not a 302: a SameSite=Strict cookie is not sent on a redirect that another program started.
+    resp = web.Response(text='<!doctype html><meta http-equiv="refresh" content="0;url=/">', content_type="text/html")
+    session = request.app[STORE].create()
+    resp.set_cookie(request.app[COOKIE_NAME], session.id, path="/", secure=True, httponly=True, samesite="Strict")
+    log.info("app window signed in")
+    return resp
+
+
 async def session_info(request: web.Request) -> web.Response:
     session = current_session(request)
     if session is None:
-        return web.json_response({"authenticated": False})
+        return web.json_response({"authenticated": False, **_app_mode(request)})
     tvs = [{"id": tv.id, "name": tv.name, "kind": tv.kind} for tv in request.app[STATE].tvs]
     return web.json_response({"authenticated": True, "csrfToken": session.csrf, "tvs": tvs, "canSave": request.app[STATE].can_save,
-                              **({"allowNoTvs": True} if request.app[STATE].allow_no_tvs else {})})
+                              **({"allowNoTvs": True} if request.app[STATE].allow_no_tvs else {}), **_app_mode(request)})
 
 
 async def login(request: web.Request) -> web.Response:
@@ -252,11 +272,11 @@ async def login(request: web.Request) -> web.Response:
         limiter.reset()
 
     store = request.app[STORE]
-    store.delete(request.cookies.get(COOKIE))
+    store.delete(request.cookies.get(request.app[COOKIE_NAME]))
     session = store.create()
     log.info("login ok")
     resp = web.Response(status=204)
-    resp.set_cookie(COOKIE, session.id, path="/", secure=True, httponly=True, samesite="Strict")
+    resp.set_cookie(request.app[COOKIE_NAME], session.id, path="/", secure=True, httponly=True, samesite="Strict")
     return resp
 
 
@@ -266,7 +286,7 @@ async def logout(request: web.Request) -> web.Response:
     check_csrf(request, session)
     request.app[STORE].delete(session.id)
     resp = web.Response(status=204)
-    resp.del_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="Strict")
+    resp.del_cookie(request.app[COOKIE_NAME], path="/", secure=True, httponly=True, samesite="Strict")
     return resp
 
 
@@ -1132,11 +1152,14 @@ def create_app(
     github_login_web: str = "https://github.com",
     check_ttl: float = CHECK_TTL,
     plugin_store: Path | None = None,
+    app_keys: OneTimeKeys | None = None,
 ) -> web.Application:
     state = SavedState(config.state_dir, config.password_hash, config.tvs, allow_no_tvs=config.allow_no_tvs)  # ConfigError propagates to serve()
     app = web.Application(client_max_size=16 * 1024, middlewares=[security_headers, plugin_routes])
     app[CONFIG] = config
     app[STATE] = state
+    app[APP_KEYS] = app_keys
+    app[COOKIE_NAME] = COOKIE if app_keys is None else APP_COOKIE
     app[PAIRING_TTL] = pairing_ttl
     app[TV] = tv
     app[LOGIN_LOCK] = asyncio.Lock()
@@ -1181,7 +1204,8 @@ def create_app(
         if hasattr(tv, "use_relay"):  # a TV whose player page reports to the relay is read from here
             tv.use_relay(relay.current)
         app[RELAY_STATUS] = RelayStatus(relay, clock)
-        app[STORE] = SessionStore(clock=clock)
+        # An app has no password to sign in with again, so its sessions last until it quits.
+        app[STORE] = SessionStore(clock=clock) if app_keys is None else SessionStore(ttl=math.inf, clock=clock)
         app[LIMITER] = LoginLimiter(clock=clock)
         await app[PLUGIN_ADMIN].start()
 
@@ -1219,9 +1243,12 @@ def create_app(
     app.router.add_delete("/api/plugins/{name}", plugins_remove)
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/api/session", session_info)
-    app.router.add_post("/api/login", login)
+    if app_keys is None:
+        app.router.add_post("/api/login", login)
+        app.router.add_post("/api/password", password)
+    else:
+        app.router.add_get("/app/open", app_open, allow_head=False)
     app.router.add_post("/api/logout", logout)
-    app.router.add_post("/api/password", password)
     app.router.add_get("/api/status", status)
     app.router.add_get("/api/tvs", settings_tvs)
     app.router.add_post("/api/pairing", pairing_start)

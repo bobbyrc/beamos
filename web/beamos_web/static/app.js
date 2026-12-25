@@ -29,6 +29,7 @@
     boot: byId("boot"),
     loginView: byId("login-view"),
     loginForm: byId("login-form"),
+    loginApp: byId("login-app"),
     password: byId("password"),
     loginError: byId("login-error"),
     loginSubmit: byId("login-submit"),
@@ -216,6 +217,7 @@
 
   BW.tvs = [];
   BW.canSave = false;
+  BW.app = false; // this page belongs to the desktop app
 
   // The cast target lives in memory only. Until the person picks one, it follows the TV of the
   // latest cast in the status snapshot, else the first saved TV.
@@ -364,6 +366,8 @@
     el.password.value = "";
     BW.setError(el.loginError, el.password, message);
     el.appView.hidden = true;
+    el.loginForm.hidden = BW.app; // the app has no password; it opens a signed-in window itself
+    el.loginApp.hidden = !BW.app;
     el.loginView.hidden = false;
     el.password.focus();
     emit("bw:signedout");
@@ -1450,6 +1454,7 @@
       if (res.status !== 200 || !res.data) {
         throw new Error("session");
       }
+      BW.app = res.data.app === true;
       el.boot.hidden = true;
       if (res.data.authenticated === true) {
         generation += 1;

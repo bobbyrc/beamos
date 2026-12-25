@@ -133,6 +133,26 @@ test('no TVs: Watch says to add one, and Cast says so too', async () => {
   }
 });
 
+test('the app has no password form, password section or Sign out', async () => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    let signedIn = true;
+    await page.route('http://beamos.test/**', serve(null));
+    await page.route('http://beamos.test/api/session', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(
+      signedIn ? { authenticated: true, csrfToken: 'x', tvs: [{ id: 'a', name: 'Den', kind: 'appletv' }], canSave: true, app: true } : { authenticated: false, app: true }) }));
+    await page.goto('http://beamos.test/#/settings');
+    await page.waitForSelector('#add-tv', { state: 'visible' });
+    for (const part of ['#password-form', '#password-title', '#sign-out', '#account-title']) assert.equal(await page.locator(part).isVisible(), false, part);
+    signedIn = false;
+    await page.reload();
+    await page.waitForSelector('#login-app', { state: 'visible' });
+    assert.equal(await page.locator('#login-form').isVisible(), false);
+  } finally {
+    await context.close();
+  }
+});
+
 test('the steps of a starting cast only move forward', () => withPage({}, async page => {
   let phase, state = 'starting', screen = null;
   await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
