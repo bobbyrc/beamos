@@ -17,10 +17,15 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from unittest import mock
 
+from aiohttp import ClientError, ClientSession, web
+
 import starter
+
+WINDOWS = starter.WINDOWS
 
 HERE = Path(__file__).resolve().parent
 # Notes each start, then runs until its stdin closes, as the relay does.
@@ -28,7 +33,7 @@ FAKE_NODE = f"""#!{sys.executable}
 import json, os, sys
 if "install" in sys.argv:
     sys.exit()
-with open(os.path.join(os.path.dirname(__file__), "starts"), "a") as f:
+with open(os.path.join(os.path.dirname(sys.argv[0]), "starts"), "a") as f:
     f.write(json.dumps({{"pid": os.getpid(), "args": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
 sys.stdin.read()
 """
@@ -44,6 +49,8 @@ def until(check, seconds=20):
 
 
 def alive(pid):
+    if WINDOWS:
+        return str(pid) in subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout.split()
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -51,7 +58,18 @@ def alive(pid):
     return True
 
 
+def kill(pid):
+    os.kill(pid, signal.SIGTERM if WINDOWS else signal.SIGKILL)  # on Windows the first ends it at once, too
+
+
 def executable(path, text):
+    if WINDOWS:  # which cannot start a script: put it behind the small program that pip starts its commands with
+        from pip._vendor import distlib
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as file:
+            file.writestr("__main__.py", text.split("\n", 1)[1])
+        path.write_bytes(Path(distlib.__file__).with_name("t64.exe").read_bytes() + f"#!{sys.executable}\n".encode() + packed.getvalue())
+        return
     path.write_text(text)
     path.chmod(0o700)
 
@@ -60,7 +78,7 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
-        self.node, self.tmp, self.state = self.dir / "node", self.dir / "tmp", self.dir / "state"
+        self.node, self.tmp, self.state = self.dir / ("node.exe" if WINDOWS else "node"), self.dir / "tmp", self.dir / "state"
         self.tmp.mkdir()
 
     def starts(self):
@@ -75,7 +93,7 @@ class Starter(Case):
         process = subprocess.Popen(
             [sys.executable, str(HERE / "starter.py"), str(self.state)], text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
-            env={"PATH": os.environ["PATH"], "TMPDIR": str(self.tmp), "BEAMOS_NODE": str(self.node), "UNRELATED": "x"})
+            env={**starter.KEPT_ENV, "TMPDIR": str(self.tmp), "TEMP": str(self.tmp), "BEAMOS_NODE": str(self.node), "UNRELATED": "x"})
         self.addCleanup(process.stdin.close)
         self.addCleanup(process.stdout.close)
         self.addCleanup(process.wait)
@@ -107,7 +125,8 @@ class Starter(Case):
         process = self.start()
         first = self.link(process)
         relay = until(self.starts)[0]
-        arguments = subprocess.run(["ps", "-Aww", "-o", "args="], capture_output=True, text=True, check=True).stdout
+        listing = ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process).CommandLine"] if WINDOWS else ["ps", "-Aww", "-o", "args="]
+        arguments = subprocess.run(listing, capture_output=True, text=True, check=True).stdout
         self.assertIn(str(self.state), arguments)
         self.assertNotIn(first.split("key=")[1], arguments)
         self.assertTrue(self.signed_in(first))
@@ -127,7 +146,8 @@ class Starter(Case):
         self.assertEqual(relay["env"]["BEAMOS_BROWSER_FILTER"], "1")
         self.assertEqual(relay["env"]["BEAMOS_TCP_VIDEO_ONLY"], "1")
         self.assertNotIn("UNRELATED", relay["env"])
-        self.assertEqual((self.state.stat().st_mode & 0o777), 0o700)
+        if not WINDOWS:
+            self.assertEqual((self.state.stat().st_mode & 0o777), 0o700)
 
         process.stdin.close()
         self.assertEqual(process.wait(20), 0)
@@ -141,8 +161,19 @@ class Starter(Case):
     def test_a_relay_that_ends_is_started_again(self):
         executable(self.node, FAKE_NODE)
         self.start()
-        os.kill(until(self.starts)[0]["pid"], signal.SIGKILL)
+        kill(until(self.starts)[0]["pid"])
         until(lambda: len(self.starts()) == 2)
+        if WINDOWS:
+            first, second = (start["env"]["BEAMOS_API_SOCKET"] for start in self.starts())
+            self.assertNotEqual(first, second, "somebody else could have taken the old name")
+
+    def test_a_relay_that_hangs_ends_with_the_starter(self):
+        deaf = FAKE_NODE.replace("sys.stdin.read()", "import time; time.sleep(60)")
+        executable(self.node, deaf if WINDOWS else FAKE_NODE)  # elsewhere only the end of its stdin tells it
+        process = self.start()
+        relay = until(self.starts)[0]
+        process.kill()
+        until(lambda: not alive(relay["pid"]))
 
     def test_a_relay_that_cannot_start_is_tried_again(self):
         process = self.start()
@@ -186,9 +217,9 @@ class Parts(Case):
     def test_the_browser_download_shows_its_progress_and_is_tried_again(self):
         executable(self.node, f"""#!{sys.executable}
 import os, sys, time
-assert sys.argv[2:] == ["install", "--only-shell", "chromium"] and os.environ["PLAYWRIGHT_BROWSERS_PATH"].endswith("/browser")
-here = os.path.dirname(__file__)
-print("|■■■        |  30% of 102.6 MiB", flush=True)
+assert sys.argv[2:] == ["install", "--only-shell", "chromium"] and os.path.basename(os.environ["PLAYWRIGHT_BROWSERS_PATH"]) == "browser"
+here = os.path.dirname(sys.argv[0])
+print("|===        |  30% of 102.6 MiB", flush=True)
 while not os.path.exists(here + "/go"):
     time.sleep(0.02)
 os.unlink(here + "/go")
@@ -251,6 +282,32 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
         self.assertEqual(blocked(lambda host: errno.EINPROGRESS if host == "192.168.1.2" else no_route), (False, ["192.168.1.1", "192.168.1.2"]))
         self.assertEqual(blocked(lambda host: no_route, host=starter.LOOPBACK), (False, []))
 
+    @unittest.skipUnless(WINDOWS, "only Windows has these pipes")
+    def test_a_pipe_that_is_not_ours_gets_nothing(self):
+        import windows
+
+        async def scenario():
+            got = []
+            async def handler(request):
+                got.append(request.headers["Authorization"])
+                return web.Response(text="ok")
+            app = web.Application()
+            app.router.add_get("/", handler)
+            runner = web.AppRunner(app)
+            await runner.setup()
+            pipe = windows.OwnPipe()
+            await web.NamedPipeSite(runner, pipe.renew()).start()
+            async with ClientSession(connector=pipe, headers={"Authorization": "secret"}) as session:
+                with mock.patch.object(windows, "is_ours", return_value=False), self.assertRaises(ClientError):
+                    await session.get("http://relay/")
+                self.assertEqual(got, [])
+                async with session.get("http://relay/") as reply:
+                    self.assertEqual(await reply.text(), "ok")
+            await runner.cleanup()
+
+        asyncio.run(scenario())
+
+    @unittest.skipIf(WINDOWS, "Windows needs no caffeinate")
     def test_stays_awake_only_during_a_cast(self):
         executable(self.dir / "caffeinate", FAKE_NODE.replace("sys.stdin.read()", "import time; time.sleep(60)"))
         casting = False
@@ -262,7 +319,7 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
             self.assertEqual(self.starts(), [])
             casting = True
             await asyncio.to_thread(until, self.starts)
-            os.kill(self.starts()[0]["pid"], signal.SIGKILL)  # it is started again when it dies
+            kill(self.starts()[0]["pid"])  # it is started again when it dies
             await asyncio.to_thread(until, lambda: len(self.starts()) == 2)
             casting = False
             await asyncio.to_thread(until, lambda: not alive(self.starts()[1]["pid"]))

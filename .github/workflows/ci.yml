@@ -84,6 +84,9 @@ jobs:
         working-directory: web
       - run: python -m unittest discover -s tests -t . -p "test_[${{ matrix.part }}]*.py"
         working-directory: web
+      - if: matrix.part == 'a-c' # the shorter half
+        run: python -m unittest test_starter
+        working-directory: desktop
 
   windows-relay-tests:
     name: Windows relay tests
