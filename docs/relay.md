@@ -24,10 +24,11 @@ The Fire TV player page uses hls.js 1.7.5, an Apache-2.0 library installed throu
 | `BEAMOS_API_SOCKET` | no | Absolute path of an extra private Unix control socket, e.g. `/run/beamos/api.sock`. |
 | `BEAMOS_BROWSER_CHANNEL` | no | Unset: Playwright's bundled Chromium. `chrome`: Google Chrome stable at `/opt/google/chrome` (set by `Containerfile.chrome`). Any other value fails every browser launch with `browser_unavailable`. |
 | `BEAMOS_BROWSER_FILTER` | no | Unset: the browser connects directly, and the container's egress firewall is its limit. `1`: every connection of the browser goes through a filter inside the relay, for running without such a container. See [Without a container](#without-a-container). Any other value fails every browser launch with `browser_unavailable`. |
+| `BEAMOS_PORT` | no | TCP port of the relay. Unset: 18763. `BEAMOS_BASE_URL` must name the same port. Leave it unset in the container, whose firewall lets only 18763 in. |
 | `BEAMOS_PLUGINS_DIR` | no | Absolute path of the built-in plugins directory. Unset: `plugins/` beside `service.cjs`. A missing directory means no built-in plugins. |
 | `BEAMOS_PLUGIN_STORE` | no | Absolute path of the plugin store. Its `installed/` directory holds the plugins installed from the Plugins tab. Unset: no installed plugins. See [PLUGINS.md](../PLUGINS.md#3-loading). |
 
-The service listens on TCP port 18763. Apart from the optional control socket, service mode writes no files.
+The service listens on TCP port 18763 unless `BEAMOS_PORT` is set. Apart from the optional control socket, service mode writes no files.
 
 The service logs JSON lines to stdout. `stream_requested` carries `kind`; for a plugin's choice it also carries `provider`, `eventName` and `server`, and the `start_failed` line carries the same three. When a plugin's browser capture fails to start (including `startup_timeout`), one `start_failed` line follows the `state` line with `error`, `stage` (the last one reached, as the plugin reports it), `elapsedMs`, `playlists` and `media` (replies the page received, counted by HTTP status), `backlog` and `fresh` segments, and, when the plugin reports it, `video` (`paused`, `readyState`, `currentTime`). No URL, host, header or page text is logged, and strings are cut to 80 characters. Starts that do not report a stage (direct HLS and generic page discovery) log no `start_failed`. Example line:
 
