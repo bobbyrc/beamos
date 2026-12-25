@@ -3,8 +3,6 @@
 import contextlib
 import io
 import json
-import os
-import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +11,7 @@ from unittest import mock
 from beamos_web import apikeys, pair
 from beamos_web.apikeys import digest, load_keys, main, parse_keys, project_for
 from beamos_web.config import ConfigError
+from tests.fakes import is_private
 
 KEY_A = "A" * 43
 KEY_B = "B" * 43
@@ -140,8 +139,8 @@ class CliTests(KeysTestCase):
                               f"Its hash is in {keys}. The key was not shown.\n")
         secret = token.read_text(encoding="utf-8")
         self.assertEqual(len(secret), 43)
-        self.assertEqual(stat.S_IMODE(os.stat(token).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(keys).st_mode), 0o600)
+        self.assertTrue(is_private(token))
+        self.assertTrue(is_private(keys))
         self.assertEqual(json.loads(keys.read_text()), {"weather": digest(secret)})
         self.assertNotIn(secret, out + err)
         self.assertNotIn(digest(secret), out + err)
@@ -210,7 +209,7 @@ class CliTests(KeysTestCase):
         self.assertEqual(out, "Revoked the key for weather. "
                               "Restart the controller with the updated secret to apply it.\n")
         self.assertEqual(json.loads(keys.read_text()), {"lights": D_B})
-        self.assertEqual(stat.S_IMODE(os.stat(keys).st_mode), 0o600)
+        self.assertTrue(is_private(keys))
 
     def test_revoke_unknown_project_is_unchanged(self):
         keys = self.keys_file({"lights": D_B})

@@ -21,6 +21,8 @@ def write_private(path: Path, text: str) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    if os.name == "nt":
+        return  # Windows cannot open a folder to sync it
     dirfd = os.open(path.parent, os.O_RDONLY)  # make the rename itself durable
     try:
         os.fsync(dirfd)

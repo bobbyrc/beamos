@@ -7,7 +7,6 @@ import functools
 import gc
 import logging
 import os
-import stat
 import tempfile
 import time
 from contextlib import suppress
@@ -26,6 +25,7 @@ from beamos_web.tv import ApprovalError, KeyUnavailable, PairError, TvCommandFai
 from beamos_web.cast import CastManager
 from beamos_web.relay import RelayError
 from tests.fake_adb import PLAYER_URL, FakeAdbd, FakeFireTv
+from tests.fakes import is_private
 
 HOST = "192.0.2.50"
 HOST_B = "192.0.2.51"
@@ -217,7 +217,7 @@ class ControllerTests(Base):
         ctl = self.controller(str(d))
         pairing = await ctl.start_pairing(HOST)
         path = d / firetv.KEY_FILE
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        self.assertTrue(is_private(path))
         first = path.read_bytes()
         await pairing.close()
         pairing = await ctl.start_pairing(HOST)

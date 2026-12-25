@@ -3,7 +3,6 @@ import io
 import json
 import os
 import shutil
-import stat
 import tarfile
 import tempfile
 import unittest
@@ -16,6 +15,7 @@ from aiohttp.test_utils import TestServer
 from beamos_web import plugin_fetch as pf
 from beamos_web.plugin_fetch import GitHub, Link, Manifest, PluginRefused, parse_link, read_manifest, unpack
 from tests.fake_github import SHA_A, SHA_B, FakeGitHub, hello_files, make_archive
+from tests.fakes import is_private
 
 TOKEN = "ghu_fake_access_1"
 
@@ -178,8 +178,8 @@ class UnpackTests(unittest.TestCase):
         into = self.root / "into"
         self.assertTrue((into / "relay.cjs").is_file())
         self.assertTrue((into / "web" / "static" / "hello.js").is_file())
-        self.assertEqual(stat.S_IMODE((into / "web" / "plugin.py").stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE((into / "web").stat().st_mode), 0o700)
+        self.assertTrue(is_private(into / "web" / "plugin.py"))
+        self.assertTrue(is_private(into / "web", 0o700))
 
     def test_modes_ignore_the_archive(self):
         self.unpack_bytes(top(entry("top/web/", kind=tarfile.DIRTYPE, mode=0o777),
@@ -187,14 +187,38 @@ class UnpackTests(unittest.TestCase):
                                     mode=0o4777),
                               entry("top/relay.cjs", b"x", mode=0o777)))
         into = self.root / "into"
-        self.assertEqual(stat.S_IMODE((into / "relay.cjs").stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE((into / "web").stat().st_mode), 0o700)
+        self.assertTrue(is_private(into / "relay.cjs"))
+        self.assertTrue(is_private(into / "web", 0o700))
 
     def test_hostile_names(self):
         for name in ["top/../x", "../x", "/etc/x", "top/a/../../x", "top/a\\b", "top/a\x01b", "top//x", "top/./x"]:
             with self.subTest(name=name):
                 self.assertEqual(self.refused(top(entry(name, b"x"))).code, "bad_archive")
                 self.assert_only_into()
+
+    def test_names_that_mean_something_else_on_windows(self):
+        names = ["c:x", "a:stream", "nul", "NUL.txt", "com1.js", "x.", "x ", "a?", "a*", 'a"', "a<b", "a>b", "a|b"]
+        for name in names:
+            for path in (f"top/{name}", f"top/{name}/x"):
+                with self.subTest(path=path), mock.patch.object(pf, "_WINDOWS", True):
+                    self.assertEqual(self.refused(top(entry(path, b"x"))).code, "bad_archive")
+                    self.assertEqual(list((self.root / "into").iterdir()), [])
+        for name in ["null.js", "com.js", ".hidden", "a.b.c", "a b", "é.js"]:
+            with self.subTest(name=name):
+                self.assertFalse(pf._bad_on_windows(name))
+
+    @unittest.skipIf(os.name == "nt", "Windows refuses these")
+    def test_those_names_stay_allowed_elsewhere(self):
+        files = [entry(f"top/{name}", b"x") for name in ("a:b", "nul", "x.", "a?")]
+        manifest = b'{"name":"hello","title":"H","apiVersion":1}'
+        self.unpack_bytes(top(entry("top/beamos-plugin.json", manifest), entry("top/relay.cjs", b"x"), *files))
+        self.assertTrue((self.root / "into" / "a:b").is_file())
+
+    def test_bytes_arrive_unchanged(self):
+        manifest = b'{"name":"hello","title":"H","apiVersion":1}'
+        data = b"one\ntwo\r\n\x1athree"
+        self.unpack_bytes(top(entry("top/beamos-plugin.json", manifest), entry("top/relay.cjs", data)))
+        self.assertEqual((self.root / "into" / "relay.cjs").read_bytes(), data)
 
     def test_special_files_are_refused(self):
         cases = [
@@ -351,7 +375,7 @@ class GitHubTests(IsolatedAsyncioTestCase):
     async def test_download_is_unpacked_with_0600(self):
         target = self.root / "archive.tgz"
         await self.github.download(Link("octo", "hello"), SHA_A, None, target)
-        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertTrue(is_private(target))
         self.assertEqual(target.read_bytes(), self.fake.archives[SHA_A])
         with self.assertRaises(OSError):
             await self.github.download(Link("octo", "hello"), SHA_A, None, target)

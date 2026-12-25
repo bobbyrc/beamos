@@ -30,6 +30,16 @@ def _is_dir(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink()
 
 
+def _sync(folder: Path) -> None:
+    if hasattr(os, "sync"):
+        os.sync()
+        return
+    for path in folder.rglob("*"):  # Windows has no sync for everything
+        if path.is_file():
+            with open(path, "r+b") as file:
+                os.fsync(file.fileno())
+
+
 def _records(value: Any) -> dict[str, Record]:
     try:
         if not isinstance(value, dict):
@@ -125,7 +135,7 @@ class PluginStore:
         if os.path.lexists(self._previous / name):
             raise OSError("can't clear the previous version")  # a stale copy must never be restored by rollback()
         if staged is not None:
-            os.sync()  # the unpacked files must be on disk before anything points at them
+            _sync(staged)  # the unpacked files must be on disk before anything points at them
         pending = {"name": name, "had": os.path.lexists(self.installed / name)}
         self._write(self.records, pending)
         self._pending = pending

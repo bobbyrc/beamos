@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import secrets
 import socket
+import stat
 import tempfile
 import time
 from pathlib import Path
@@ -23,6 +25,11 @@ def unused_origin() -> str:
     port = sock.getsockname()[1]
     sock.close()
     return f"http://127.0.0.1:{port}"
+
+
+def is_private(path: str | Path, mode: int = 0o600) -> bool:
+    """On Windows the state folder's own permissions keep others out, and a file's mode says nothing."""
+    return os.name == "nt" or stat.S_IMODE(os.stat(path).st_mode) == mode
 
 
 def short_socket_dir() -> str:
