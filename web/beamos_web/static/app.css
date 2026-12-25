@@ -931,6 +931,10 @@ input.pin-input {
   font: 400 var(--t-meta) var(--font);
 }
 
+.app-notice {
+  margin: 0;
+}
+
 .note-warning {
   background: var(--warning-soft);
   color: var(--text);

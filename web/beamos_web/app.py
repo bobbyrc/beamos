@@ -107,6 +107,7 @@ TV = web.AppKey("tv", object)
 PLUGINS = web.AppKey("plugins", LivePlugins)
 PLUGIN_ADMIN = web.AppKey("plugin_admin", PluginAdmin)
 GITHUB_LOGIN = web.AppKey("github_login", GitHubLogin)
+APP_NOTICE = web.AppKey("app_notice", object)  # a function that returns a text for the page, or None
 APP_KEYS = web.AppKey("app_keys", object)  # OneTimeKeys, or None on a server
 COOKIE_NAME = web.AppKey("cookie_name", str)
 
@@ -299,7 +300,8 @@ async def status(request: web.Request) -> web.Response:
     require_session(request)
     cast = request.app[CAST]
     relay, device = await asyncio.gather(_fresh_relay(request), request.app[DEVICE].view())
-    return web.json_response({"cast": cast.snapshot(), "relay": relay, "device": device})
+    notice = request.app[APP_NOTICE]()
+    return web.json_response({"cast": cast.snapshot(), "relay": relay, "device": device, **({"notice": notice} if notice else {})})
 
 
 async def _fresh_relay(request: web.Request) -> dict[str, Any]:
@@ -1246,12 +1248,14 @@ def create_app(
     check_ttl: float = CHECK_TTL,
     plugin_store: Path | None = None,
     app_keys: OneTimeKeys | None = None,
+    app_notice: Callable[[], str | None] = lambda: None,
 ) -> web.Application:
     state = SavedState(config.state_dir, config.password_hash, config.tvs, allow_no_tvs=config.allow_no_tvs)  # ConfigError propagates to serve()
     app = web.Application(client_max_size=16 * 1024, middlewares=[security_headers, plugin_routes])
     app[CONFIG] = config
     app[STATE] = state
     app[APP_KEYS] = app_keys
+    app[APP_NOTICE] = app_notice
     app[COOKIE_NAME] = COOKIE if app_keys is None else APP_COOKIE
     app[PAIRING_TTL] = pairing_ttl
     app[TV] = tv

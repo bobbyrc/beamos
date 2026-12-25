@@ -30,6 +30,7 @@
     loginView: byId("login-view"),
     loginForm: byId("login-form"),
     loginApp: byId("login-app"),
+    appNotice: byId("app-notice"),
     password: byId("password"),
     loginError: byId("login-error"),
     loginSubmit: byId("login-submit"),
@@ -842,6 +843,8 @@
       : "";
     setTextIfChanged(el.moveError, moveText);
     setHiddenIfChanged(el.moveError, !moveText);
+    setTextIfChanged(el.appNotice, data.notice || "");
+    setHiddenIfChanged(el.appNotice, !data.notice);
     renderHealth();
     updateControls();
     emit("bw:cast", { active: BW.castActive() });

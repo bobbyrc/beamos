@@ -59,7 +59,7 @@ async def wait_for(check, timeout=3.0):
 
 
 class AppTests(IsolatedAsyncioTestCase):
-    async def start(self, tv, *, relay=None, api_url=None, ready_timeout=0.5, clock=time.monotonic, app_keys=None):
+    async def start(self, tv, *, relay=None, api_url=None, ready_timeout=0.5, clock=time.monotonic, app_keys=None, **options):
         self.relay = relay or SyntheticRelay()
         relay_server = TestServer(self.relay.app())
         await relay_server.start_server()
@@ -71,6 +71,7 @@ class AppTests(IsolatedAsyncioTestCase):
         app = create_app(
             config, tv, relay_session=relay_session, clock=clock, ready_timeout=ready_timeout, poll_interval=0.01,
             app_keys=app_keys,
+            **options,
         )
         client = TestClient(TestServer(app))
         await client.start_server()
@@ -105,6 +106,14 @@ class AppTests(IsolatedAsyncioTestCase):
         old = keys.create()
         now[0] += 61
         self.assertEqual((await client.get(f"/app/open?key={old}")).status, 403)
+
+    async def test_the_apps_notice_is_in_the_status_only_while_there_is_one(self):
+        notice = None
+        client = await self.start(FakeTv([TvState.IDLE]), app_notice=lambda: notice)
+        cookie, _ = await self.login(client)
+        self.assertNotIn("notice", await (await client.get("/api/status", headers={"Cookie": cookie})).json())
+        notice = "Downloading: 30%."
+        self.assertEqual((await (await client.get("/api/status", headers={"Cookie": cookie})).json())["notice"], notice)
 
     async def test_a_server_has_no_app_route(self):
         client = await self.start(FakeTv([TvState.IDLE]))
