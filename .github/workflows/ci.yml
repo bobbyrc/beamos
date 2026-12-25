@@ -153,11 +153,21 @@ jobs:
       - run: bash desktop/check-app.sh "$RUNNER_TEMP/app/out/Beamos.app"
       - name: Rehearse the release
         run: |
-          # With a key made for this one run. The real one is only in the release job.
-          (cd desktop/app && npx --no-install tauri signer generate --ci -p "" -w "$RUNNER_TEMP/key" > /dev/null)
+          # With a certificate and a key made for this one run. The real ones are only in the release job.
           cp -R app "$RUNNER_TEMP/rehearsal"
+          # Apple's openssl: macOS cannot read the files that OpenSSL 3 makes.
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$RUNNER_TEMP/cert.key" -out "$RUNNER_TEMP/cert.pem" \
+            -subj "/CN=Developer ID Application: Rehearsal" -config <(printf '%s\n' '[req]' distinguished_name=dn x509_extensions=ext '[dn]' '[ext]' \
+              keyUsage=critical,digitalSignature extendedKeyUsage=critical,codeSigning)
+          /usr/bin/openssl pkcs12 -export -inkey "$RUNNER_TEMP/cert.key" -in "$RUNNER_TEMP/cert.pem" -passout pass:rehearsal -out "$RUNNER_TEMP/cert.p12"
+          REHEARSE=1 APPLE_CERTIFICATE=$(base64 -i "$RUNNER_TEMP/cert.p12") APPLE_CERTIFICATE_PASSWORD=rehearsal \
+            bash .github/sign.sh "$RUNNER_TEMP/rehearsal"
+          (cd desktop/app && npx --no-install tauri signer generate --ci -p "" -w "$RUNNER_TEMP/key" > /dev/null)
           TAURI_SIGNING_PRIVATE_KEY=$(cat "$RUNNER_TEMP/key") TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" PUBKEY=$(cat "$RUNNER_TEMP/key.pub") \
             GH=echo bash .github/release.sh v0.0.0 "$RUNNER_TEMP/rehearsal"
+          mkdir "$RUNNER_TEMP/signed"
+          tar xzf "$RUNNER_TEMP"/rehearsal/*.app.tar.gz -C "$RUNNER_TEMP/signed"
+      - run: bash desktop/check-app.sh "$RUNNER_TEMP/signed/Beamos.app"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app
@@ -328,9 +338,9 @@ jobs:
     # As above: no status function, so a failed image or app job blocks the release.
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [publish, app]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment: release # holds the updater's key
+    runs-on: macos-15 # for Apple's signing tools
+    timeout-minutes: 80 # Apple's check takes minutes as a rule, but can take much longer
+    environment: release # holds the updater's key and Apple's
     permissions:
       contents: write
     steps:
@@ -344,6 +354,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      # Before npm ci, so that no package from outside runs or lies next to Apple's certificate.
+      - run: bash .github/sign.sh app
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: desktop/app
       - run: bash .github/release.sh "$GITHUB_REF_NAME" app
