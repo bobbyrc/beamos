@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  // Plugins view: the installed list, adding a plugin from a GitHub link (check, review, password), removing one,
+  // Plugins view: the installed list, adding a plugin from a GitHub link (check, review, install), removing one,
   // and the GitHub sign-in card for private plugins. Helpers come from app.js (BW). All state is in memory;
   // bw:signedout resets it (seq makes late responses no-ops).
 
@@ -43,8 +43,6 @@
     replaces: $("plugin-replaces"),
     replacesCommit: $("plugin-replaces-commit"),
     otherRepo: $("plugin-other-repo"),
-    password: $("plugin-password"),
-    passwordError: $("plugin-password-error"),
     install: $("plugin-install"),
     installProgress: $("plugin-install-progress"),
     cancel: $("plugin-cancel"),
@@ -126,20 +124,15 @@
     els.result.textContent = text;
   }
 
-  // 401 means the session is gone, except bad_password (a wrong password), which the caller shows.
+  // 401 means the session is gone.
   function send(method, path, body) {
     return BW.request(method, path, body).then(function (res) {
-      if (res.status === 401 && BW.errorCode(res) !== "bad_password") {
+      if (res.status === 401) {
         BW.unauthorized();
         return null;
       }
       return res;
     });
-  }
-
-  function retryMinutes(res) {
-    var secs = Number(res.headers && res.headers.get("Retry-After"));
-    return secs > 0 ? Math.ceil(secs / 60) : 1;
   }
 
   function isGh(url) {
@@ -310,16 +303,14 @@
   // The first form again, with the link still filled in.
   function showForm() {
     review = null;
-    els.password.value = "";
     els.review.hidden = true;
     els.form.hidden = false;
     els.addTitle.textContent = "Add a plugin";
-    BW.setError(els.passwordError, els.password, "");
     BW.setError(els.reviewError, null, "");
     showProgress("");
   }
 
-  // The review replaces the link form: what the plugin is, before the password is asked for.
+  // The review replaces the link form: what the plugin is, before it is installed.
   function showReview(info, from) {
     review = { info: info, from: from };
     var old = info.replaces ? installed(info.name) : null;
@@ -346,8 +337,6 @@
     showProgress("");
     els.form.hidden = true;
     els.review.hidden = false;
-    els.password.value = "";
-    BW.setError(els.passwordError, els.password, "");
     BW.setError(els.reviewError, null, "");
     els.addTitle.focus();
   }
@@ -444,18 +433,12 @@
     e.preventDefault();
     if (!review || busy(els.install)) return;
     var info = review.info;
-    var password = els.password.value;
-    BW.setError(els.passwordError, els.password, password ? "" : "Enter your Beamos password.");
     BW.setError(els.reviewError, null, "");
-    if (!password) {
-      els.password.focus();
-      return;
-    }
     var my = seq;
     setBusy(els.install, true);
     els.cancel.disabled = true;
     els.installProgress.hidden = false;
-    send("POST", "/api/plugins/install", { checkId: info.checkId, password: password }).then(function (res) {
+    send("POST", "/api/plugins/install", { checkId: info.checkId }).then(function (res) {
       if (!res || my !== seq) return;
       setBusy(els.install, false);
       els.cancel.disabled = false;
@@ -464,15 +447,8 @@
         installDone(res.data, info);
         return;
       }
-      var code = BW.errorCode(res);
       var message = BW.errorMessage(res, "Couldn't install " + info.title + ". Try again.");
-      if (code === "bad_password") {
-        BW.setError(els.passwordError, els.password, "Wrong password.");
-        els.password.focus();
-        els.password.select();
-      } else if (code === "rate_limited") {
-        BW.setError(els.passwordError, els.password, "Too many attempts. Try again in " + retryMinutes(res) + " min.");
-      } else if (code === "casting" || code === "bad_request") {
+      if (BW.errorCode(res) === "casting") {
         BW.setError(els.reviewError, null, message);
       } else {
         backToForm(message);

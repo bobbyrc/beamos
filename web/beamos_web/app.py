@@ -448,7 +448,7 @@ async def _clients_applied(app: web.Application) -> bool:
     return set(current) == set(desired)
 
 
-async def _require_password(request: web.Request, given: str, action: str) -> None:
+async def _require_password(request: web.Request, given: str) -> None:
     """Checks the password for a sensitive change. The caller holds LOGIN_LOCK; a failure raises _Refused."""
     limiter = request.app[LIMITER]
     retry = limiter.retry_after()
@@ -458,7 +458,7 @@ async def _require_password(request: web.Request, given: str, action: str) -> No
     if not await asyncio.get_running_loop().run_in_executor(
             None, verify_password, given, request.app[STATE].password_hash):
         limiter.record_failure()
-        log.info("%s failed", action)
+        log.info("password change failed")
         raise _Refused(err(401, "bad_password", "Wrong password."))
     limiter.reset()
 
@@ -478,7 +478,7 @@ async def password(request: web.Request) -> web.Response:
     state = request.app[STATE]
     # Held from the limit check to the recorded outcome, as in login.
     async with request.app[LOGIN_LOCK]:
-        await _require_password(request, current, "password change")
+        await _require_password(request, current)
         hashed = await asyncio.get_running_loop().run_in_executor(None, hash_password, new)
         try:
             state.save_password_hash(hashed)
@@ -856,11 +856,9 @@ async def plugins_check_update(request: web.Request) -> web.Response:
 async def plugins_install(request: web.Request) -> web.Response:
     _plugin_body_check(request)
     body = await read_json(request)
-    check_id, password_given = body.get("checkId"), body.get("password")
-    if not isinstance(check_id, str) or not isinstance(password_given, str) or len(password_given) > 1024:
-        raise _Refused(err(400, "bad_request", "Send a checkId and a password of at most 1024 characters."))
-    async with request.app[LOGIN_LOCK]:
-        await _require_password(request, password_given, "plugin install")
+    check_id = body.get("checkId")
+    if not isinstance(check_id, str):
+        raise _Refused(err(400, "bad_request", "Send a checkId."))
     if await _casting(request):
         return err(409, "casting", CASTING)
     return web.json_response(await request.app[PLUGIN_ADMIN].install(check_id))

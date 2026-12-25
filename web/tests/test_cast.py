@@ -1992,12 +1992,17 @@ class CastTests(IsolatedAsyncioTestCase):
                                         settle_after=30.0)
         tv.playbacks = [Playback("buffering")]
         self.relay.fail_polls = 10**6
+        # The monitor starts its stall clock before its first reading, so only then may a test move the fake clock.
+        seen = tv.readings
+        async with asyncio.timeout(5):
+            while tv.readings == seen:
+                await asyncio.sleep(0.005)
         return tv, m
 
     async def test_receiver_buffering_is_a_stall_at_stall_after(self):
         now = [0.0]
-        tv, m = await self.frozen_relay_stall(now)
         with self.assertLogs("beamos_web", "INFO") as logs:
+            tv, m = await self.frozen_relay_stall(now)
             await asyncio.sleep(0.1)
             now[0] = 19.0
             await asyncio.sleep(0.1)

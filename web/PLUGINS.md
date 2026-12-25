@@ -39,7 +39,7 @@ A built-in plugin's name must be different from every installed plugin's name. A
 
 ## 2. Trust
 
-Plugins are the operator's own code. They run with the controller's rights and are not sandboxed. They can read every secret the controller has, including the password hash, the service token and the ADB key. Install only code you wrote or reviewed. An installed plugin is the same kind of code: the Plugins tab shows the exact commit and asks for the Beamos password before it installs anything.
+Plugins are the operator's own code. They run with the controller's rights and are not sandboxed. They can read every secret the controller has, including the password hash, the service token and the ADB key. Install only code you wrote or reviewed. An installed plugin is the same kind of code: the Plugins tab shows the exact commit and asks you to confirm before it installs anything. It does not ask for the password: anyone who is signed in can install code on the server, so do not leave a signed-in browser open to others.
 
 ## 3. Where they are found
 

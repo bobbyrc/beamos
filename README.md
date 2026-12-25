@@ -108,7 +108,7 @@ A plugin adds support for a source to the relay, and can add to the web page. In
 - add a source to choose from on the page,
 - add extra API routes.
 
-You can install a plugin from the **Plugins** tab of the web page by pasting its GitHub link, or layer it into an image. Anyone with the Beamos password can install code on the server, so use a strong password and install only code you have read.
+You can install a plugin from the **Plugins** tab of the web page by pasting its GitHub link, or layer it into an image. Anyone who is signed in can install code on the server, without entering the password again. Use a strong password, do not leave a signed-in browser open to others, and install only code you have read.
 
 A plugin is code you run with full rights. It is not sandboxed. See [PLUGINS.md](PLUGINS.md) for the relay side and [web/PLUGINS.md](web/PLUGINS.md) for the web side. None ships with the project.
 
