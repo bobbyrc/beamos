@@ -58,6 +58,7 @@
   var lastRecover = 0;
   var retryTimer = null;
   var idleTimer = null;
+  var screenLock = null; // the promise of a WakeLockSentinel
 
   function setText(node, value) {
     if (node.textContent !== value) {
@@ -384,7 +385,20 @@
 
   function showPlaying() {
     setIcon(playButton, video.paused ? "playing" : "pause", video.paused ? "Play" : "Pause");
+    keepScreenOn();
     wake();
+  }
+
+  // The Mac app's web view keeps the screen on by itself only while the sound is on.
+  function keepScreenOn() {
+    var wanted = BW.app && !video.paused && document.visibilityState === "visible";
+    if (wanted && !screenLock && navigator.wakeLock) {
+      screenLock = navigator.wakeLock.request("screen");
+      screenLock.catch(function () { screenLock = null; });
+    } else if (!wanted && screenLock) {
+      screenLock.then(function (lock) { lock.release(); }, function () {});
+      screenLock = null;
+    }
   }
 
   function togglePlay() {
@@ -449,6 +463,7 @@
   });
   video.addEventListener("play", showPlaying);
   video.addEventListener("pause", showPlaying);
+  video.addEventListener("emptied", showPlaying); // unloading a video pauses it without that event
   video.addEventListener("timeupdate", showPosition);
   video.addEventListener("volumechange", function () {
     var silent = video.muted || video.volume === 0;
@@ -458,6 +473,7 @@
       sound.hidden = true;
     }
   });
+  document.addEventListener("visibilitychange", keepScreenOn); // a hidden page loses the lock
   document.addEventListener("fullscreenchange", function () {
     var full = document.fullscreenElement === frame;
     setIcon(fullButton, "full", full ? "Leave full screen" : "Full screen");

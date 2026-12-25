@@ -162,6 +162,7 @@ test('Updates in Settings: only in the app, plain text, and only the three wishe
     const status = want => page.waitForFunction(t => document.getElementById('updates-status').textContent === t, want);
     await page.goto('http://beamos.test/#/settings');
     await page.waitForSelector('#updates', { state: 'visible' });
+    assert.match(await text('#url-kept'), /kept on this computer/);
     await status('Beamos 1.1.0 is available.');
     assert.match(await text('#updates-installed'), /^Beamos 1\.0\.0\. Last checked /);
     assert.equal(await text('#updates-notes'), '- <b>Faster</b>');
@@ -177,9 +178,14 @@ test('Updates in Settings: only in the app, plain text, and only the three wishe
     assert.equal(await page.locator('#updates-progress').evaluate(bar => bar.value), 40);
     assert.equal(await page.locator('#updates-install').isVisible(), false);
     assert.equal(await page.locator('#updates-check').isDisabled(), true);
+    view = { ...view, phase: 'waiting' };
+    await status('Beamos installs the update when playback stops.');
+    await page.click('#updates-cancel');
+    assert.equal(asked.at(-1), 'POST cancel {}');
     view = { ...view, phase: 'available', error: 'It was not installed.' };
     await page.waitForSelector('#updates-error', { state: 'visible' });
     assert.equal(await text('#updates-error'), 'It was not installed.');
+    assert.equal(await page.locator('#updates-cancel').isVisible(), false);
     view = { ...view, phase: 'idle', error: '', version: null, notes: null };
     await status('Beamos is up to date.');
     assert.equal(await page.locator('#updates-notes').isVisible(), false);
@@ -1115,14 +1121,14 @@ describe('this device', () => {
   const idle = { state: 'idle', streamId: null, error: null, screen: null };
 
   // A server with one stream for a browser, as device.py keeps it. `server` can be changed by a test while the page is open.
-  async function withDevice({ tvs = [TV], allowNoTvs, device = { ...idle }, phase = 'idle', ...opts }, fn) {
+  async function withDevice({ tvs = [TV], allowNoTvs, app, device = { ...idle }, phase = 'idle', ...opts }, fn) {
     const server = { device, phase, signedIn: true, posts: [], stops: [], casts: [], next: 1, hold: null };
     const from = Date.now();
     const { page, context } = await open({ ...opts, before: async page => {
       const reply = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
       const refuse = (route, status, code, message) => reply(route, status, { error: { code, message } });
       const cast = () => ({ phase: server.phase, tv: server.phase === 'idle' ? null : TV, streamId: null, error: null, waitedSeconds: 0 });
-      await page.route('http://beamos.test/api/session', route => reply(route, 200, server.signedIn ? { authenticated: true, csrfToken: 'x', tvs, canSave: false, allowNoTvs } : { authenticated: false }));
+      await page.route('http://beamos.test/api/session', route => reply(route, 200, server.signedIn ? { authenticated: true, csrfToken: 'x', tvs, canSave: false, allowNoTvs, app } : { authenticated: false }));
       await page.route('http://beamos.test/api/logout', route => { server.signedIn = false; return reply(route, 200, { authenticated: false }); });
       await page.route('http://beamos.test/api/status', route => server.signedIn
         ? reply(route, 200, { cast: cast(), relay: { reachable: true, state: 'idle', streamId: null, error: null }, device: server.device }) : refuse(route, 401, 'unauthorized', 'Sign in again.'));
@@ -1236,6 +1242,35 @@ describe('this device', () => {
     assert.equal(await page.locator('#player').isVisible(), false);
     assert.deepEqual(server.stops, ['s1']);
   }));
+
+  test('in the app the screen stays on while it plays, and only then', async () => {
+    const init = () => {
+      window.locks = 0;
+      Object.defineProperty(navigator, 'wakeLock', { value: { request: async kind => {
+        if (kind === 'screen') window.locks++;
+        return { release: async () => { window.locks--; } };
+      } } });
+    };
+    const locks = (page, want) => page.waitForFunction(w => window.locks === w, want);
+    await withDevice({ app: true, init }, async page => {
+      await choose(page);
+      await play(page);
+      await moving(page);
+      await locks(page, 1);
+      await page.locator('#player-play').click();
+      await locks(page, 0);
+      await page.locator('#player-play').click();
+      await locks(page, 1);
+      await page.locator('#player-stop').click();
+      await locks(page, 0);
+    });
+    await withDevice({ init }, async page => {
+      await choose(page);
+      await play(page);
+      await moving(page);
+      await locks(page, 0);
+    });
+  });
 
   test('a stream that fails or was stopped elsewhere says so, and Play again starts it', () => withDevice({}, async (page, server) => {
     await choose(page);

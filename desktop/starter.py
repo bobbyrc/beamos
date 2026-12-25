@@ -4,7 +4,7 @@
 
 The window that starts this reads one JSON object per line from stdout: {"event": "open", "url": ...} is an address that signs
 the window in, once. It writes `open` to stdin to get another one, and closes stdin to stop everything. About updates, which are the
-window's work, the page's wishes go out as `update-check`, `update-install` and `update-auto`, and `casting` names the TV of a cast;
+window's work, the page's wishes go out as `update-check`, `update-install`, `update-cancel` and `update-auto`, and `playing` says what an install would end;
 `update {...}` on stdin is what the page shows. Logs go to stderr, and
 never hold such an address: do not put it in one, nor in the arguments of a program, where every user of the computer can see it.
 
@@ -29,9 +29,10 @@ sys.path.insert(0, str(ROOT / "web"))
 from aiohttp import web
 
 from beamos_web import auth
-from beamos_web.app import CAST, FINDER, STATE, create_app
+from beamos_web.app import CAST, DEVICE, FINDER, STATE, create_app
 from beamos_web.cast import ACTIVE
 from beamos_web.config import load_config, network_of
+from beamos_web.device import LIVE
 from beamos_web.devices import RoutingController, controllers
 from beamos_web.discovery import Prober
 
@@ -155,20 +156,15 @@ class Updates:
 
     def __init__(self) -> None:
         self.view: dict = {}
-        self.casting = lambda: None  # the TV that plays, or None
-        self._told = None
+        self.playing = None  # an async function: {"tv": the name of the TV that plays or None, "device": whether this device plays}
 
-    def ask(self, what: str) -> None:
-        self.tell_casting()  # the window's dialog says whether a cast would end
+    async def ask(self, what: str) -> None:
+        if what == "install":
+            say("playing", **await self.playing())  # the window's dialog says what would end
         say(f"update-{what}")
 
     def set_auto(self, on: bool) -> None:
         say("update-auto", on=on)
-
-    def tell_casting(self) -> None:
-        if (tv := self.casting()) != self._told:
-            self._told = tv
-            say("casting", tv=tv)
 
     @property
     def notice(self) -> str | None:
@@ -177,7 +173,8 @@ class Updates:
 
     async def run(self) -> None:
         while True:
-            self.tell_casting()
+            if self.view.get("phase") in ("asking", "waiting"):
+                say("playing", **await self.playing())
             await asyncio.sleep(1)
 
 
@@ -251,11 +248,16 @@ async def main(state: Path, run: Path) -> None:
                 updates.view = json.loads(line[7:])
         stop.set()
 
-    def casting() -> str | None:
-        cast = app[CAST].snapshot()
-        return cast["tv"]["name"] if cast["phase"] in ACTIVE | {"playing", "paused"} else None
+    def casting() -> bool:
+        return app[CAST].snapshot()["phase"] in ACTIVE | {"playing", "paused"}
 
-    updates.casting = casting
+    async def playing() -> dict:
+        device = await app[DEVICE].view()
+        # A state of None means that the relay did not answer just now, not that nothing plays.
+        return {"tv": app[CAST].snapshot()["tv"]["name"] if casting() else None,
+                "device": device is not None and device["state"] in LIVE | {None}}
+
+    updates.playing = playing
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)

@@ -32,6 +32,8 @@ struct State {
     busy: bool, // a check, a dialog or an install is going on
     quiet_until: Option<Instant>,
     casting: Option<String>, // the TV's name
+    on_device: bool, // something plays in the page
+    waiting: bool, // for playback to stop
 }
 
 /// False in a build without a public key, which could not verify an update.
@@ -71,7 +73,11 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
 /// A message of the starter, which passes on what the page asked.
 pub fn message(app: &AppHandle, message: &Value) {
     match message["event"].as_str() {
-        Some("casting") => change(app, |state| state.casting = message["tv"].as_str().map(str::to_owned)),
+        Some("playing") => change(app, |state| {
+            state.casting = message["tv"].as_str().map(str::to_owned);
+            state.on_device = message["device"] == true;
+        }),
+        Some("update-cancel") => change(app, |state| state.waiting = false),
         Some("update-check") => in_background(app, |app| check(app, true)),
         Some("update-install") => in_background(app, ask),
         Some("update-auto") => {
@@ -180,19 +186,19 @@ fn ask(app: &AppHandle) {
             None => thread::sleep(Duration::from_secs(1)),
         }
     };
-    let (update, casting) = change(app, |state| (state.found.clone().unwrap(), state.casting.clone()));
-    let (install, at_end, later) = ("Download and Install", "When the Cast Stops", "Later");
+    let (update, casting, on_device) = change(app, |state| (state.found.clone().unwrap(), state.casting.clone(), state.on_device));
+    let (install, at_end, later) = ("Download and Install", "When Playback Stops", "Later");
     let mut text = format!("You have version {}.", update.current_version);
     let notes: String = update.body.iter().flat_map(|notes| notes.chars()).take(400).collect();
     if !notes.trim().is_empty() {
         text += &format!("\n\n{}", notes.trim());
     }
-    let buttons = match &casting {
-        Some(tv) => {
-            text += &format!("\n\nInstalling ends the cast on {tv}.");
-            MessageDialogButtons::YesNoCancelCustom(install.into(), at_end.into(), later.into())
-        }
-        None => MessageDialogButtons::OkCancelCustom(install.into(), later.into()),
+    let ends: Vec<String> = casting.map(|tv| format!("the cast on {tv}")).into_iter().chain(on_device.then(|| "what plays on this device".into())).collect();
+    let buttons = if ends.is_empty() {
+        MessageDialogButtons::OkCancelCustom(install.into(), later.into())
+    } else {
+        text += &format!("\n\nInstalling ends {}.", ends.join(" and "));
+        MessageDialogButtons::YesNoCancelCustom(install.into(), at_end.into(), later.into())
     };
     let dialog = app.dialog().message(text).title(format!("Beamos {} is available", update.version)).buttons(buttons).parent(&window);
     let answer = match dialog.blocking_show_with_result() {
@@ -202,9 +208,20 @@ fn ask(app: &AppHandle) {
         MessageDialogResult::Cancel => later.into(),
     };
     if answer == at_end {
-        change(app, |state| state.phase = "waiting");
-        while app.state::<Updates>().0.lock().unwrap().casting.is_some() {
+        change(app, |state| (state.phase, state.waiting) = ("waiting", true));
+        loop {
             thread::sleep(Duration::from_secs(1));
+            let (waiting, playing) = {
+                let updates = app.state::<Updates>();
+                let state = updates.0.lock().unwrap();
+                (state.waiting, state.casting.is_some() || state.on_device)
+            };
+            if !waiting {
+                return end(app, String::new());
+            }
+            if !playing {
+                break;
+            }
         }
     } else if answer != install {
         change(app, |state| state.quiet_until = Some(Instant::now() + LATER));

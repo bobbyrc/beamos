@@ -426,7 +426,7 @@ describe('GitHub', () => {
       assert.equal(await text(page, 'github-wait'), 'Waiting for GitHub. The code works for 15 minutes.');
       assert.equal(await activeName(page), 'github-pending-title');
       await page.waitForFunction(() => !document.getElementById('github-in').hidden, null, { timeout: 10000 });
-      assert.equal(await text(page, 'github-signed-in'), 'Signed in as octo');
+      await page.waitForFunction(() => document.getElementById('github-signed-in').textContent === 'Signed in as octo'); // the name comes with the list
     });
   });
 
