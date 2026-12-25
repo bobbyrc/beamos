@@ -245,7 +245,7 @@ describe('two or more sources', () => {
     await assertOnly(page, 'one');
   }));
 
-  const labels = ['Films from the shared family library', 'Public lectures and long talks', 'Radio', 'Home videos, 1998 to 2026'];
+  const labels = ['Films from the shared family library', 'Public lectures and long talks', 'Radio', 'Home videos from every summer, 1998 to 2026'];
   const plugin = { script: labels.map((label, i) => sourceScript('s' + i, { label })).join('\n') };
 
   test('1280: only the selected tab shows, and long labels stay inside the sidebar', () => withPage({ plugin }, async page => {
@@ -257,6 +257,32 @@ describe('two or more sources', () => {
       const nav = document.getElementById('watch-tabs');
       return nav.scrollWidth <= nav.clientWidth && document.documentElement.scrollWidth <= innerWidth;
     }));
+  }));
+
+  test('1280: the other tabs look like buttons, and selecting a tab moves no box and no text', () => withPage({ plugin }, async page => {
+    const places = () => page.locator(TABS).evaluateAll(links => links.map(a => {
+      const text = document.createRange();
+      text.selectNodeContents(a);
+      return [a.getBoundingClientRect(), ...text.getClientRects()].map(r => [r.x, r.y, r.width, r.height]);
+    }));
+    await assertOnly(page, 's0');
+    const first = await places();
+    assert.ok(first.some(rects => rects.length > 2), 'one label wraps');
+    for (const id of ['link', 's1', 's2', 's3', 's0']) {
+      await tab(page, id).click();
+      await assertOnly(page, id);
+      assert.deepEqual(await places(), first, id);
+      const others = await page.locator(`${TABS}:not([aria-current]):not(:hover)`).evaluateAll(links => {
+        const probe = document.body.appendChild(document.createElement('button'));
+        probe.className = 'btn btn-secondary';
+        const look = node => { const s = getComputedStyle(node); return [s.borderTopWidth, s.borderLeftWidth, s.borderTopColor, s.backgroundColor]; };
+        const wanted = look(probe);
+        probe.remove();
+        return links.map(a => [look(a), wanted]);
+      });
+      assert.equal(others.length, labels.length);
+      for (const [look, wanted] of others) assert.deepEqual(look, wanted, id);
+    }
   }));
 
   for (const width of [320, 390]) {

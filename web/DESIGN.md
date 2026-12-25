@@ -66,23 +66,23 @@ page is the stream-link form alone. The source's layout and copy belong to the p
 
 **Watch, laptop (1024 px and wider), with a source:** two columns. The left one is a sidebar (22 rem,
 sticky so it stays in view while a list scrolls) with the status card, the `Cast to` control and the list
-of tabs under its heading. The right one shows the selected tab only: the stream-link form (at most 40 rem wide, so the
-field and button do not stretch), or a source's side part with its main part under it.
+of tabs under its heading. The right one shows the selected tab only: the stream-link form (at most
+40 rem wide, so the field and button do not stretch), or a source's side part with its main part under it.
 
 **Watch, phone (under 1024 px), with a source:** one column, in this order:
 
 1. Cast status card.
 2. `Cast to` target control (only when there are two or more TVs), which opens the device picker.
-3. The heading `Choose what to cast`, with the tabs as one row directly under it. The heading stays put while
-   the row scrolls.
+3. The heading `Choose what to cast`, with the tabs as one row directly under it. The heading stays put
+   while the row scrolls.
 4. The selected tab.
 
 The row never wraps. When the tabs do not fit, it scrolls sideways inside itself and keeps the selected
 tab in view; the page itself never scrolls sideways.
 
 **Watch without a source:** one column at most 40 rem wide, the same as Settings, with the status card,
-the target control and the link form. There is no tab list and no heading for it, because a list with one tab is noise, and the
-address stays `#/`.
+the target control and the link form. There is no tab list and no heading for it, because a list with one
+tab is noise, and the address stays `#/`.
 
 What is kept above the tabs on a phone, and why:
 
@@ -99,13 +99,14 @@ each source the full width, and the phone and the laptop work the same way. The 
 sidebar while a long list scrolls, which is when you most want to see "Playing on Living Room".
 
 **The tabs** are `Stream link` first, then the sources in the order they registered. The core tab has a
-fixed place, whatever is installed. They are links in a `nav`, with
-`aria-current="page"` on the selected one. The visible heading `Choose what to cast` sits directly above them and
-names the `nav`: without it, it was not clear that the tabs lead to more things to cast. It looks like the
-`Cast to` label, because the two are the two choices of a cast. *Why not an ARIA tablist:* the tabs change the address, so they
-are links: they open in a new window, and they work with Tab and Enter. The selected tab has a bar in the
-accent colour (at its left in the sidebar, under it in the row), a soft background and darker text; the bar
-is a shape, so the tab is never told by colour alone.
+fixed place, whatever is installed. They are links in a `nav`, with `aria-current="page"` on the selected
+one. The visible heading `Choose what to cast` sits directly above them and names the `nav`: without it, it
+was not clear that the tabs lead to more things to cast. It looks like the `Cast to` label, because the two
+are the two choices of a cast. *Why not an ARIA tablist:* the tabs change the address, so they are links:
+they open in a new window, and they work with Tab and Enter. The selected tab has a bar in the accent
+colour (at its left in the sidebar, under it in the row), a soft background and darker text; the bar is a
+shape, so the tab is never told by colour alone. In the sidebar the other tabs have the background and
+border of a secondary button, because as plain text in a column they did not look clickable.
 
 **Which tab opens.** `#/` opens the tab used last in this browser, else the first source, else the
 stream link. An unknown tab address does the same. The address is then replaced, not added, so Back never
