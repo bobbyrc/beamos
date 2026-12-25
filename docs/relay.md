@@ -87,7 +87,7 @@ The relay runs up to two streams at once, with different sources: the one for a 
 - It ends after 45 seconds without a playlist or segment request, also while it is starting. A closed browser tab says nothing, and a paused player in a browser goes on asking.
 - It holds at most 128 MB of video, or the set buffer size if that is smaller, and lists 120 seconds. That is on top of the buffer of the TV stream, which is the only one that `GET /buffer` describes.
 - Browsers that watch it together count as one viewer for the [reconnecting screen](#screens).
-- Its log lines have `"for": "device"`.
+- Its log lines have `"for": "device"`, also the `hls_request` ones, where the client is the web program.
 
 Start a stream and read its state:
 
@@ -218,7 +218,7 @@ Also:
 
 - run as non-root (the Chromium sandbox refuses to start as root), with a read-only root filesystem, a tmpfs at `/tmp`, and `HOME=/tmp`;
 - use `--cap-drop ALL` and `--security-opt no-new-privileges`;
-- set memory to at least 1.5 GB, plus pids and CPU limits;
+- set memory to at least 1.5 GB for one stream, or 3 GB for two at once, plus pids and CPU limits;
 - publish only TCP 18763, and only on the LAN interface.
 
 Verify from inside the running container. Connections to the host LAN IP, Home Assistant, the gateway and 169.254.169.254 must fail. A public HTTPS fetch must work. Keep that output as evidence. Plugins that open pages benefit from this isolation in default mode too.

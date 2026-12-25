@@ -272,7 +272,7 @@ function createService(options) {
       currentId = crypto.randomBytes(12).toString('hex');
       stream = {
         gen: 0, hlsToken: crypto.randomBytes(32).toString('hex'), source, choice, plugin, handle: null, abort: null, limit: limit(), segments: [], bytes: 0, seen: new Set(), held: [], seq: 0, dsn: 0, marks: {},
-        startedAt: now(), lastSegmentAt: 0, run: 0, lastViewerAt: 0, recoverStartedAt: 0, pendingDiscontinuity: false, waiting: [], screen: null, screens: [],
+        startedAt: now(), lastSegmentAt: 0, run: 0, lastViewerAt: device ? now() : 0, recoverStartedAt: 0, pendingDiscontinuity: false, waiting: [], screen: null, screens: [],
         end: 0, viewers: new Map(), realAt: 0, target: 0, together: [0, 0],
       };
       setState('starting');
@@ -466,7 +466,7 @@ function createService(options) {
       if (s.screen) feedScreen(s);
       if (state === 'starting') {
         if (t - s.startedAt > timings.startupMs) fail('startup_timeout');
-        else if (device && t - Math.max(s.startedAt, s.lastViewerAt) > idleMs(s)) void stop(); // a closed tab says nothing
+        else if (device && t - s.lastViewerAt > idleMs(s)) void stop(); // a closed tab says nothing
       } else if (state === 'ready') {
         if (t - s.lastSegmentAt > timings.staleMs) recover();
         else if (t - s.lastViewerAt > idleMs(s)) void stop();
@@ -519,13 +519,13 @@ function createService(options) {
   }
 
   // Diagnosis only: never log the path or token. Logged on finish so status is what was actually sent.
-  function logRequest(req, res, kind, seq) {
+  function logRequest(req, res, name, seq, extra = {}) {
     if (!hlsLog) return;
     res.once('finish', () => log('hls_request', {
       peer: (req.socket.remoteAddress || '').replace(/^::ffff:/, ''), method: req.method,
-      kind, ...(seq !== undefined && { seq }),
+      kind: name === 'live.m3u8' ? 'playlist' : name === 'page' ? 'page' : 'segment', ...(seq !== undefined && { seq: Number(seq) }),
       status: res.statusCode, range: req.headers.range !== undefined,
-      ua: String(req.headers['user-agent'] || '').replace(/[^\x20-\x7e]/g, '').slice(0, 80),
+      ua: String(req.headers['user-agent'] || '').replace(/[^\x20-\x7e]/g, '').slice(0, 80), ...extra,
     }));
   }
 
@@ -548,7 +548,7 @@ function createService(options) {
   }
 
   async function serveHls(req, res, m) {
-    logRequest(req, res, m[2] === 'live.m3u8' ? 'playlist' : 'segment', m[3] !== undefined ? Number(m[3]) : undefined);
+    logRequest(req, res, m[2], m[3]);
     if (!gate(req, res, m[1], { methods: ['GET', 'HEAD'] })) return;
     return serveMedia(res, tv, m[2], m[3], req.socket.remoteAddress);
   }
@@ -776,6 +776,7 @@ function createService(options) {
     if (path === '/streams/device') return req.method === 'POST' ? postStream(req, res, device) : serveStream(req, res, device, 'GET, POST, DELETE');
     const own = path.match(DEVICE_PATH);
     if (own) {
+      logRequest(req, res, own[2], own[3], { for: 'device' });
       if (req.method !== 'GET') return sendJson(res, 405, { error: 'method_not_allowed' }, { allow: 'GET' });
       if (!device.live || own[1] !== device.id) return sendJson(res, 404, { error: 'not_found' });
       // shortcut: browsers that watch together count as one viewer, so a reconnecting screen may come late for one of them; tell them apart if that shows.

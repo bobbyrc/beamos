@@ -1968,7 +1968,9 @@ test('a browser gets a second stream at the same time, with its own source, stat
   assert.equal(playlist.headers.get('content-type'), 'application/vnd.apple.mpegurl');
   assert.equal(playlist.headers.get('access-control-allow-origin'), null);
   assert.match(playlist.text, /\n3\.ts\n$/);
-  assert.deepEqual((await d.get('1.ts')).buffer, ts(101));
+  const segment = await d.get('1.ts');
+  assert.deepEqual(segment.buffer, ts(101));
+  assert.equal(segment.headers.get('access-control-allow-origin'), null);
   assert.deepEqual((await h.api('GET', playlistPath.replace('live.m3u8', '1.ts'), { auth: false })).buffer, ts(1));
 
   d.s.onError('source_error');
@@ -2014,6 +2016,13 @@ test('the stream for a browser ends 45 s after the last request, also during a s
   later(1);
   assert.equal(await d.state(), 'idle');
   assert.equal(d.s.closed, true);
+
+  d = await startDevice(h, 0); // nobody ever asks, and it becomes ready shortly before the end
+  later(44000);
+  for (let i = 1; i <= 3; i++) d.s.onSegment(seg(100 + i));
+  assert.equal(await d.state(), 'ready');
+  later(1001);
+  assert.equal(await d.state(), 'idle');
 
   const tv = await startAndReady(h);
   d = await startDevice(h);
@@ -2063,3 +2072,20 @@ test('a stream for a browser blocks a reload, and shutdown ends both streams', a
   await h.service.close();
   assert.deepEqual([s.closed, d.s.closed, tv.s.closed], [true, true, true]);
 });
+
+test('a plugin route may not cover the paths of the stream for a browser', () => {
+  const plug = (name, path) => ({ name, instance: { routes: [{ method: 'GET', path, handler: () => ({ json: {} }) }] } });
+  return withService(async h => {
+    const { plugins } = (await h.api('GET', '/plugins')).body;
+    assert.deepEqual(plugins.map(p => [p.name, p.loaded]), [['a', false], ['b', false], ['c', false], ['d', false]]);
+  }, { loadInstalled: () => [plug('a', '/streams/device'), plug('b', /^\/streams\/device\/[0-9a-f]+\/live\.m3u8$/), plug('c', /\/[0-9a-f]{24}\/\d+\.ts$/), plug('d', `/streams/device/${'a'.repeat(24)}/7.ts`)] });
+});
+
+test('request logging covers the stream for a browser, without its path or the token', () => withService(async h => {
+  const d = await startDevice(h);
+  await d.get('live.m3u8');
+  await d.get('2.ts');
+  const lines = h.logLines.filter(line => line.event === 'hls_request');
+  assert.deepEqual(lines.map(line => [line.kind, line.seq, line.status, line.for]), [['playlist', undefined, 200, 'device'], ['segment', 2, 200, 'device']]);
+  assert.ok(!JSON.stringify(lines).includes(d.id) && !JSON.stringify(lines).includes(TOKEN));
+}, { hlsLog: true }));
