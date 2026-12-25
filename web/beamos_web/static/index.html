@@ -404,7 +404,8 @@
 
         <div id="pair-panel" class="pair-panel" hidden>
           <form id="pair-step1" class="stack" novalidate>
-            <h3 class="sub-title"><span id="pair-step1-title">Add Apple TV</span> <span id="pair-step1-count" class="step-count">Step 1 of 3</span></h3>
+            <h3 class="sub-title"><span id="pair-step1-title">Add Apple TV</span> <span id="pair-step1-count" class="step-count">Step 1 of 2</span></h3>
+            <p id="pair-appletv-note" class="help" hidden>Your Apple TV shows two PINs, one after the other. Enter both to finish.</p>
             <div class="field">
               <label class="field-label" for="pair-name">Name</label>
               <input id="pair-name" type="text" autocomplete="off" maxlength="40" placeholder="Living Room" aria-describedby="pair-name-error">
@@ -425,10 +426,11 @@
           </form>
 
           <form id="pair-step2" class="stack" novalidate hidden>
-            <h3 class="sub-title"><span id="pair-step2-title">Enter the PIN</span> <span id="pair-step2-count" class="step-count">Step 2 of 3</span></h3>
+            <h3 class="sub-title"><span id="pair-step2-title">Enter the PIN</span> <span id="pair-step2-count" class="step-count">Step 2 of 2</span></h3>
+            <p id="pair-accepted" class="pair-accepted" hidden>First PIN accepted.</p>
             <div class="field">
               <label class="field-label" id="pair-pin-label" for="pair-pin">Enter the 4-digit PIN shown on the TV.</label>
-              <input id="pair-pin" class="pin-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" aria-describedby="pair-expiry pair-pin-error">
+              <input id="pair-pin" class="pin-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" aria-describedby="pair-accepted pair-expiry pair-pin-error">
               <p id="pair-pin-error" class="field-error" hidden></p>
             </div>
             <div class="expiry">

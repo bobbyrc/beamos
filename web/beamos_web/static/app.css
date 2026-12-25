@@ -1266,6 +1266,15 @@ input.pin-input {
   color: var(--success);
 }
 
+.pair-accepted {
+  margin: 0;
+  color: var(--success);
+}
+
+.pair-accepted::before {
+  content: "\2713\00a0";
+}
+
 .result:empty {
   display: none;
 }

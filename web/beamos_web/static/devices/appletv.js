@@ -12,7 +12,8 @@
     setup: function (ui) {
       var panel = ui.pinPanel({
         title: "Add Apple TV",
-        steps: 3,
+        pins: 2,
+        note: ui.$("pair-appletv-note"),
         hostHelp: "On the Apple TV: Settings \u203a Network.",
         body: function (name, host) { return { name: name, host: host }; }
       });
