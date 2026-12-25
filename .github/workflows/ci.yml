@@ -184,6 +184,35 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Not signed and in no release yet.
+  windows-app:
+    name: Windows app
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off' # these two only make the build faster; nothing from this job is released
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bash desktop/build.sh "$RUNNER_TEMP/app"
+      - run: npm ci --ignore-scripts
+      - run: node desktop/check-windows.cjs "$RUNNER_TEMP"/app/out/*-setup.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-app
+          path: ${{ runner.temp }}/app/out/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
   compose:
     name: Compose smoke (${{ matrix.arch }})
     needs: build
