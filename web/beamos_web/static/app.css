@@ -879,9 +879,38 @@ input.pin-input {
     border-left: 3px solid var(--accent);
   }
 
-  .link-form {
+  .link-panel {
     max-width: 40rem;
   }
+}
+
+/* Stream link: the saved and recent lists, whose rows are the TV list's */
+
+.link-buttons > .btn-primary {
+  flex: 1 1 auto;
+}
+
+.link-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.link-list-head > .section-title {
+  margin: 0;
+}
+
+.tv-list.link-list {
+  margin-bottom: 0;
+}
+
+.link-list .tv-host {
+  overflow-wrap: anywhere;
+}
+
+.link-name {
+  grid-column: 1 / -1;
 }
 
 /* Settings: TVs and password */

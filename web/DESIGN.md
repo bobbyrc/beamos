@@ -273,14 +273,40 @@ something.
 
 ## Stream link
 
-The original path, unchanged in behaviour: a `Stream link` field (`type="url"`, help `A webpage
-or .m3u8 link.`), checked when the field is left or the form sent, and the primary button
+The original path: a `Stream link` field (`type="url"`, help `A webpage or .m3u8 link. Links you
+cast or save here are kept on the server and shown on every signed-in device.`), checked when the field is left or the form sent, and the primary button
 `Cast to <TV>`. The page never clears the field while you are signed in. With a source, the
-form is the `Stream link` tab. Its button is the accent button at every width, because it is the only way
-to cast in that tab.
+form is on the `Stream link` tab. Its button is the accent button at every width: a link you just typed is
+the main use of that tab. `Save link` (secondary) beside it keeps the address without casting it.
 
 While a cast is active, cast buttons stay visible but disabled with the reason under them:
 `Wait for the current cast to finish, or stop it.`
+
+**Saved and Recent.** Two cards under the form, so that a link used before needs no typing. Neither shows
+while it is empty. Both use the rows of the TV list in Settings.
+
+- **Saved**: links with a name, A to Z like every list of names here. Each row has `Cast`, `Rename` and
+  `Remove`. Remove asks in the row, as for a TV: `Remove Film night? You will need the link to save it
+  again.`, with `Remove` and `Keep`.
+- **Recent**: the last 10 links cast from this tab, newest first. Each row shows the host (semibold) and the rest of the
+  address in secondary text, with `Cast`, `Save` and `Remove`, and `Clear recent` sits beside the heading. Nothing asks
+  first here: the list fills itself, and nobody chose to keep these. A cast from a plugin or the
+  project API is not listed.
+- A long host or address is cut in the middle (first 32 characters, last 15), because links from
+  one site often differ only at the end. Names wrap and are never cut.
+- **Naming** happens in place: `Name`, `Save` and `Cancel` replace the row's buttons, or `Save link` in the
+  form. Focus goes to the field. Escape or `Cancel` puts it back. After a save, focus goes to the link's row in Saved.
+- `Cast` in a row is the form's cast: same TV, same spinner, disabled during a cast. A refusal shows in the
+  row. Row buttons are secondary, so the form keeps the one accent button. Each accessible name includes the link's
+  name, for example `Cast Film night`.
+- The lists are read when the tab opens and when the person comes back to the page, and every change answers
+  with both lists. A row is not rebuilt while its link is the same, so a name being typed stays. If the read
+  fails: `Couldn't load your links. Reload the page to try again.` A link that is already gone, because another
+  device removed it, says `That link is no longer in the list.`
+- Without a place to save (`canSave` is false) there are no lists, no `Save link` and no sentence about the server.
+
+*Why the help says where links are kept:* an address can carry a token, and everyone who signs in sees the
+lists. *Why not in the browser:* the phone and the laptop should show the same links.
 
 ## Settings
 
@@ -479,7 +505,7 @@ One view, `#/plugins`, with three parts: the list of plugins, a form to add one 
 ## Sign in
 
 Signing out (or the session expiring) clears everything the page holds: the stream link (it can
-carry a token), the pairing fields, password fields, any plugin state, timers, and the next sign-in
+carry a token), the saved and recent links, the pairing fields, password fields, any plugin state, timers, and the next sign-in
 starts on Watch. The id of the last Watch tab stays: it is a preference of this browser, not session data.
 A tab's address also stays through sign-in, so a bookmark to a tab works when the session has ended.
 

@@ -8,7 +8,6 @@ import ipaddress
 import logging
 import re
 import time
-import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -30,7 +29,7 @@ from beamos_web.plugin_store import PluginStore
 from beamos_web.plugins import LivePlugins, file_in, load_plugins
 from beamos_web.relay import RelayClient, RelayError
 from beamos_web.settings import MAX_TVS, Pairings, SettingsError, derive_id, public_tvs
-from beamos_web.state import SavedState, StateUnavailable
+from beamos_web.state import LinkRefused, SavedState, StateUnavailable, valid_url
 
 COOKIE = "__Host-beamos"
 STATIC = Path(__file__).parent / "static"
@@ -70,6 +69,13 @@ _SETTINGS_MESSAGES = {
     "no_networks": "Enter the address of any device on your home network first, for example 192.168.1.20.",
     "invalid_networks": ("Use up to 4 home networks. Enter an address such as 192.168.1.20 or a range such as "
                          "192.168.1.0/24."),
+}
+_LINK_ERRORS = {
+    "invalid_name": (400, "Use a name of 1 to 80 characters."),
+    "invalid_url": (400, "Enter a full http or https link."),
+    "link_exists": (409, "That link is already saved."),
+    "link_limit": (409, "You can save up to 100 links. Remove one first."),
+    "link_not_found": (404, "That link is no longer in the list."),
 }
 _MOVE_MESSAGES = {"same_tv": "It is already playing on that TV.", "not_playing": "Nothing is playing to move."}
 
@@ -157,21 +163,6 @@ async def read_json(request: web.Request) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise _Refused(err(400, "bad_request", "Send a JSON body."))
     return body
-
-
-def valid_url(value: Any) -> bool:
-    if not isinstance(value, str) or len(value) > 2048:
-        return False
-    try:
-        parts = urllib.parse.urlsplit(value)
-    except ValueError:
-        return False
-    return (
-        parts.scheme in ("http", "https")
-        and bool(parts.hostname)
-        and parts.username is None
-        and parts.password is None
-    )
 
 
 def _relay_view(body: dict[str, Any]) -> dict[str, Any]:
@@ -322,8 +313,58 @@ async def cast_start(request: web.Request) -> web.Response:
         return err(409, "cast_in_progress", "A cast is already in progress.")
     except KeyError:  # the TV was deleted while _fresh_relay was awaiting
         return err(400, "unknown_tv", "Choose a TV from the list.")
+    if has_url and body.get("remember") is True:  # only the page's own link form and lists send it
+        request.app[STATE].remember_link(url)
     request.app[RELAY_STATUS].invalidate()
     return web.json_response({"cast": snapshot}, status=202)
+
+
+async def links_get(request: web.Request) -> web.Response:
+    require_session(request)
+    return web.json_response(request.app[STATE].links)
+
+
+def _link_change(change: Callable[[web.Request, SavedState], Any]) -> Callable[[web.Request], Any]:
+    """Wraps a change to the stream links: the checks, the refusals, then both lists as they are now."""
+
+    async def handler(request: web.Request) -> web.Response:
+        session = require_session(request)
+        check_origin(request)
+        check_csrf(request, session)
+        _require_saving(request)
+        state = request.app[STATE]
+        try:
+            await change(request, state)
+        except LinkRefused as refused:
+            status, message = _LINK_ERRORS[refused.code]
+            return err(status, refused.code, message)
+        except OSError:
+            return err(503, "state_unavailable", _SETTINGS_MESSAGES["state_unavailable"])
+        return web.json_response(state.links)
+
+    return handler
+
+
+@_link_change
+async def link_save(request: web.Request, state: SavedState) -> None:
+    body = await read_json(request)
+    state.save_link(body.get("name"), body.get("url"))
+
+
+@_link_change
+async def link_rename(request: web.Request, state: SavedState) -> None:
+    body = await read_json(request)
+    state.rename_link(request.match_info["link_id"], body.get("name"))
+
+
+@_link_change
+async def link_remove(request: web.Request, state: SavedState) -> None:
+    state.remove_link(request.match_info["link_id"])
+
+
+@_link_change
+async def links_clear_recent(request: web.Request, state: SavedState) -> None:
+    state.clear_recent_links()
 
 
 async def stop(request: web.Request) -> web.Response:
@@ -1137,6 +1178,11 @@ def create_app(
     app.router.add_get("/api/discovery", discovery_get)
     app.router.add_post("/api/discovery", discovery_start)
     app.router.add_put("/api/settings/networks", networks_put)
+    app.router.add_get("/api/links", links_get)
+    app.router.add_post("/api/links", link_save)
+    app.router.add_delete("/api/links/recent", links_clear_recent)  # before {link_id}
+    app.router.add_put("/api/links/{link_id}", link_rename)
+    app.router.add_delete("/api/links/{link_id}", link_remove)
     app.router.add_post("/api/cast", cast_start)
     app.router.add_post("/api/cast/move", cast_move)
     app.router.add_post("/api/stop", stop)

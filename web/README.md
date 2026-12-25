@@ -38,6 +38,7 @@ A Chromecast is found at its saved IPv4 address, and searched for only when that
 - Login attempts are rate limited. The page sends a Content-Security-Policy header.
 - The browser never receives the playlist URL, the service token or the TV credentials.
 - Logs carry only codes and TV ids, never URLs, tokens, passwords or cookies.
+- Stream links cast or saved on the `Stream link` tab are kept as plain text in `links.json` in the state directory, mode 0600. A link can hold a token, so treat that file and its backups as secret. Links go only to a signed-in browser, never to the log, and everyone who signs in sees the same ones (see [Saved and recent links](#saved-and-recent-links)).
 - Plugins are the operator's own code. They run with the controller's rights, are not sandboxed, and can read every secret it holds. See [PLUGINS.md](PLUGINS.md). A plugin installed from the Plugins tab is the same kind of code, so the tab shows the exact commit and asks you to confirm first (see [Plugins tab](#plugins-tab)). Anyone who is signed in can install code on the server: the password is not asked for again, so do not leave a signed-in browser open to others.
 - The GitHub sign-in for private plugins keeps its tokens only in `github.json` in the state directory, mode 0600. They never go to the plugin store, the browser or the log (see [Private plugins](#private-plugins-signing-in-to-github)).
 
@@ -96,7 +97,7 @@ The TVs file is a JSON array of 1 to 8 objects. The order is the order shown on 
 
 Startup fails with a message that names the bad field and never prints values.
 
-`BEAMOS_WEB_STATE_DIR` must be an existing directory. It holds `password-hash`, `tvs.json`, `clients.json` (the allowed devices list), `cast.json` and `github.json` (the GitHub sign-in for private plugins), all mode 0600. `cast.json` holds only the TV id and stream id of a cast that is playing on a TV (an Apple TV or a Chromecast), so that it can resume after a restart. Without a state directory there is no resume. A missing `clients.json` means the list is off. On first start, each missing password or TVs file is created from the password-hash secret and the TVs file. `clients.json` is never seeded from a secret. After that the files win, so a changed secret has no effect until you remove the files. The TVs file is still read and checked at every start. A saved file that is invalid stops startup, and the message names the file, never its contents.
+`BEAMOS_WEB_STATE_DIR` must be an existing directory. It holds `password-hash`, `tvs.json`, `clients.json` (the allowed devices list), `cast.json`, `links.json` (saved and recent stream links) and `github.json` (the GitHub sign-in for private plugins), all mode 0600. `cast.json` holds only the TV id and stream id of a cast that is playing on a TV (an Apple TV or a Chromecast), so that it can resume after a restart. Without a state directory there is no resume. A missing `clients.json` means the list is off. On first start, each missing password or TVs file is created from the password-hash secret and the TVs file. `clients.json` is never seeded from a secret. After that the files win, so a changed secret has no effect until you remove the files. The TVs file is still read and checked at every start. A saved file that is invalid stops startup, and the message names the file, never its contents.
 
 ## Secrets
 
@@ -336,6 +337,15 @@ Pairing finds the TV by its address only. For a TV reachable only through `compa
 **AirPlay without discovery.** For AirPlay playback and AirPlay pairing, Beamos first scans the TV's address, unless the TV is saved with `companion_port`, where a scan is skipped because it would find nothing. If there is no scan result, it reads `GET /info` from the TV's port 7000 and builds the AirPlay service from it: the reply carries the TV's own AirPlay discovery record (`txtAirPlay`), with the same properties a scan returns (`features`, `flags`, `model`, `osvers`, `deviceid`). The TV refuses `/info` (HTTP 403) unless the request names an AirPlay client in its User-Agent, so Beamos sends one. If `/info` can't be read or has no usable `features`, playback fails with `tv_unreachable` and pairing says "Can't reach a TV at that address".
 
 **The `pair` command still works, but it only updates the TVs secret file.** Once `tvs.json` exists in the state directory, a running server uses that copy, not the file. To add a TV to a server that has saved state, pair it in the browser. The other route is to go back to the secrets as described in `deploy/README.md`.
+
+## Saved and recent links
+
+The `Stream link` tab keeps the links you use, on the server, so every signed-in device sees the same lists.
+
+- **Recent** holds the last 10 links cast from that tab, newest first. A link is added when the server accepts the cast, even if the stream then fails. Casts from a plugin, the project API or Home Assistant are not added. Remove one link, or all of them with `Clear recent`.
+- **Saved** holds up to 100 links with a name of your choice (up to 80 characters). Save one from Recent, or type an address and choose `Save link`. A saved address is not repeated under Recent.
+
+Both are in `links.json` in the state directory. A missing or damaged file counts as empty, and the next change replaces it. Without `BEAMOS_WEB_STATE_DIR` nothing is kept and the tab has only the form.
 
 ## Allowed devices
 
