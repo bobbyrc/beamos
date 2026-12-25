@@ -30,14 +30,15 @@ services:
       - /tmp:rw,nosuid,nodev,size=256m
     shm_size: 256m
     # The entrypoint needs these to install the firewall, and drops them all before the service starts.
+    # KILL is for the init process: it runs as root and must pass SIGTERM on to the service, which runs as another uid.
     cap_drop: [ALL]
-    cap_add: [NET_ADMIN, SETUID, SETGID, SETPCAP, SYS_CHROOT, CHOWN]
+    cap_add: [NET_ADMIN, SETUID, SETGID, SETPCAP, SYS_CHROOT, CHOWN, KILL]
     security_opt:
       - no-new-privileges
       # Docker's default profile plus the two calls Chromium's own sandbox needs.
       - seccomp=./seccomp.json
-    mem_limit: 2g
-    memswap_limit: 2g
+    mem_limit: 3g
+    memswap_limit: 3g
     cpus: 2
     pids_limit: 512
     healthcheck:

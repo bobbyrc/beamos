@@ -18,8 +18,8 @@ VERIFY_NO_CPU_LIMIT=${VERIFY_NO_CPU_LIMIT:-}
 case "$RUN_ID" in ""|*[!A-Za-z0-9_-]*) echo "RUN_ID must match [A-Za-z0-9_-]+" >&2; exit 2 ;; esac
 
 SEC=(--init --read-only --tmpfs=/tmp:rw,nosuid,nodev,size=256m --shm-size=256m
-     --cap-drop=all --cap-add=NET_ADMIN --cap-add=SETUID --cap-add=SETGID --cap-add=SETPCAP --cap-add=SYS_CHROOT --cap-add=CHOWN
-     --security-opt=no-new-privileges --memory=2g --memory-swap=2g --cpus=2 --pids-limit=512)
+     --cap-drop=all --cap-add=NET_ADMIN --cap-add=SETUID --cap-add=SETGID --cap-add=SETPCAP --cap-add=SYS_CHROOT --cap-add=CHOWN --cap-add=KILL
+     --security-opt=no-new-privileges --memory=3g --memory-swap=3g --cpus=2 --pids-limit=512)
 if [ "$VERIFY_NO_CPU_LIMIT" = 1 ]; then
   SEC_CPU=()
   for f in "${SEC[@]}"; do

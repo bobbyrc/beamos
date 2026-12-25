@@ -45,7 +45,7 @@ Every start that becomes ready or fails also logs one `start_timing` line: `resu
 
 An installed plugin that fails to load logs `plugin_skipped` with `plugin` and `error`. A store that cannot be read logs `plugins_unreadable`. See [PLUGINS.md](../PLUGINS.md#3-loading).
 
-When `BEAMOS_API_SOCKET` is set, the same authenticated API (same bearer token, same shared stream and `streamId` rules) is also served on that Unix socket, for a trusted local controller such as the web GUI. The socket never serves playlists, segments or the Fire TV player page; Home Assistant and the Apple TV, which fetches the playlist directly, keep using TCP, and `playlistUrl` still uses `BEAMOS_BASE_URL`. Startup fails, and TCP is not left listening, if the socket directory is not owned by the service user with mode 0700, if the path holds anything other than a stale socket owned by the service user, or if another process is listening on it. A stale socket left by a crash is replaced. The socket is created with mode 0600 and removed on shutdown.
+When `BEAMOS_API_SOCKET` is set, the same authenticated API (same bearer token, same streams and `streamId` rules) is also served on that Unix socket, for a trusted local controller such as the web GUI. The socket never serves the playlists and segments that need no token, or the Fire TV player page; it does serve [the stream for a browser](#the-stream-for-a-browser), which needs one. Home Assistant and the Apple TV, which fetches the playlist directly, keep using TCP, and `playlistUrl` still uses `BEAMOS_BASE_URL`. Startup fails, and TCP is not left listening, if the socket directory is not owned by the service user with mode 0700, if the path holds anything other than a stale socket owned by the service user, or if another process is listening on it. A stale socket left by a crash is replaced. The socket is created with mode 0600 and removed on shutdown.
 
 ## API
 
@@ -58,11 +58,13 @@ Every API request needs `Authorization: Bearer <token>` and uses JSON. The playl
 | `GET /streams/current` | 200 with the current stream. |
 | `DELETE /streams/current` | 200 and idle. Calling it when idle is harmless. |
 | `DELETE /streams/current?streamId=<id>` | Stops only that stream. 409 with the current body if the id does not match. |
+| `POST`, `GET` and `DELETE` on `/streams/device` | The same three for the second stream, the one [a browser plays](#the-stream-for-a-browser). |
+| `GET /streams/device/<streamId>/live.m3u8` and `/<n>.ts` | The playlist and segments of that stream. 404 unless it is running and the id is its current one. |
 | `GET /clients` | Returns `{"clients": null}` or `{"clients": ["<IPv4 or CIDR>", ...]}`. |
 | `GET /buffer` | The memory for the stored video, in MB: `{"megabytes": null or a number, "inUse", "automatic", "min", "max", "automaticSeconds", "maxSeconds", "bitsPerSecond", "unlistedSeconds"}`. `megabytes` is the size that was set, `null` for Automatic. `automaticSeconds` and `maxSeconds` are the longest window with Automatic and with a set size. `bitsPerSecond` is the bit rate of the stored video without the clips of a [screen](#screens), and `unlistedSeconds` the length of the 6 stored segments that are no longer listed. Both are `null` while there is less than 20 seconds of video. See [Playlist](#playlist). |
 | `PUT /buffer` with `{"megabytes": null}` or `{"megabytes": 512}` | Sets the size, also for a running stream, and returns the same body as `GET`. 400 `{"error":"invalid_request"}` unless it is `null` or a whole number from `min` to `max`. Held in memory only, and `null` after a start. |
 | `GET /plugins` | 200 `{"plugins": [{"name", "source": "built-in" or "installed", "loaded": true or false, "error": string or null}]}`, in name order. Lists only plugins with a relay half. |
-| `POST /plugins/reload` (no body) | Reloads the installed plugins and returns the same body. 409 `{"error":"busy"}` unless the stream state is `idle` or `failed`. Reloads never overlap; a second one waits. |
+| `POST /plugins/reload` (no body) | Reloads the installed plugins and returns the same body. 409 `{"error":"busy"}` unless the state of both streams is `idle` or `failed`. Reloads never overlap; a second one waits. |
 | `PUT /clients` with `{"clients": null}` or `{"clients": ["<IPv4 or CIDR>", ...]}` | Sets the list of addresses allowed to fetch video; returns 200 with the same body. At most 64 entries, each an IPv4 address or IPv4 CIDR. 400 `{"error":"invalid_request"}` otherwise. The list is held in memory only and is `null` after a start. When it is not `null`, a playlist or segment request from an address that matches no entry gets 403 `{"error":"forbidden"}`, and that request is not logged with its path token. The API routes above are never restricted by this list. |
 
 A plugin, built in or installed, can add more authenticated routes, and it supplies the listings that `choiceId` refers to. Without one, any other path answers 404 and every `choiceId` gets 400 `unsupported_url`. See PLUGINS.md.
@@ -76,6 +78,16 @@ A plugin, built in or installed, can add more authenticated routes, and it suppl
 `state` is `idle`, `starting`, `ready`, `recovering` or `failed`. `streamId` is present in every non-idle state and stays the same through recovery. `playlistUrl` appears only when `state` is `ready`. `earlyPlaylistUrl` appears only while `state` is `starting`: it is the same playlist, for a client that wants to open its player before the stream is ready and show the [starting screen](#screens). `screen` is `starting` or `reconnecting` while that screen is in the playlist instead of the source's video, and absent otherwise. `player` appears only after a Fire TV page has reported, and clears when the stream ends or changes. It holds `peer`, `page`, `state` (`loading`, `playing`, `buffering`, `paused`, `error` or `left`), `position`, `muted`, `visible`, `fullscreen`, `recoveries` and `ageMs`. The web controller reads it; the browser never receives it.
 
 **Fire TV player page.** The relay serves the page a Fire TV opens, on its TCP listener only, at `/<token>/player`, with its script at `/<token>/player.js`, hls.js at `/<token>/hls.js`, and a report route, `POST /<token>/player/status`. The token is the stream's own link token, so these need no bearer token. The routes check in order: a client outside the allowed list gets 403, a wrong method 405, and a token that is not the live stream's 404. The report is JSON of at most 512 bytes with exactly the keys above; anything else gets 400, and a success gets 204. A report is ignored (still with 204) when the stored report comes from the same address, has a larger page load time, and arrived under 15 seconds ago, so an old tab cannot speak over the page that replaced it. Every one of the four responses has `cache-control: no-store`, `x-content-type-options: nosniff` and `referrer-policy: no-referrer`, and none has a CORS header. The page also has a `content-security-policy`.
+
+### The stream for a browser
+
+The relay runs up to two streams at once, with different sources: the one for a TV (`/streams` and `/streams/current`) and one that a browser plays through the web program (`/streams/device`). Neither changes or ends the other. They share the plugins, the address checks and the bearer token. The second one differs in this:
+
+- It has no address that works without the token, so its replies have no `playlistUrl` or `earlyPlaylistUrl`, and the list of allowed clients does not apply. Its playlist can be read as soon as it is `starting`. It is served over TCP and over the socket.
+- It ends after 45 seconds without a playlist or segment request, also while it is starting. A closed browser tab says nothing, and a paused player in a browser goes on asking.
+- It holds at most 128 MB of video, or the set buffer size if that is smaller, and lists 120 seconds. That is on top of the buffer of the TV stream, which is the only one that `GET /buffer` describes.
+- Browsers that watch it together count as one viewer for the [reconnecting screen](#screens).
+- Its log lines have `"for": "device"`, also the `hls_request` ones, where the client is the web program.
 
 Start a stream and read its state:
 
@@ -110,11 +122,11 @@ Playlist and segment responses send `access-control-allow-origin: *`, because th
 
 By default the playlist lists the newest segments that together cover at least 120 seconds, or all of them while there are fewer, and never fewer than 6 when 12 are stored. The window is this long because an Apple TV refuses to pause a live stream with a short one: measured on a real Apple TV, 60 seconds was refused and 90 seconds was accepted. The relay starts each stream with an empty playlist, so pausing on an Apple TV works only once about 90 seconds have been streamed. Players still start near the live edge, at the end of the window, also when it is 30 minutes long: checked with hls.js 1.7.5 and with Apple's player on a Mac. Google documents the same for a Chromecast load without a start time, which is what Beamos sends. It is not checked on a real Chromecast or Roku, which is why only a chosen size lists more than 120 seconds.
 
-The relay stores what the playlist lists plus 6 older segments, for a player that read the previous playlist. The stored segments of all streams together fit the buffer size:
+The relay stores what the playlist lists plus 6 older segments, for a player that read the previous playlist. The stored segments of the stream for a TV fit the buffer size (for the other one see [The stream for a browser](#the-stream-for-a-browser)):
 
 | Size | Memory | Window |
 | --- | --- | --- |
-| Automatic (the default) | One eighth of the memory the relay may use, at least 128 and at most 1024 MB: 256 MB in a 2 GB container | 120 seconds |
+| Automatic (the default) | One eighth of the memory the relay may use, at least 128 and at most 1024 MB: 384 MB in a 3 GB container | 120 seconds |
 | Set with `PUT /buffer` | 64 MB up to a quarter of that memory (or up to the Automatic size, if that is more) | As long as the memory holds, at most 30 minutes |
 
 The memory the relay may use is the container's limit or the machine's memory, whichever is smaller. The browser the relay starts shares it, hence the quarter. 1 MB is 1,048,576 bytes. The size counts the stored video only: the process itself needs about 150 MB more.
@@ -139,11 +151,11 @@ The position is a guess. It is corrected when the viewer asks for a segment that
 - Startup has a 75-second limit. Missing readiness by then gives `failed` with `startup_timeout`.
 - A ready stream with no new segment for 20 seconds becomes `recovering`. The source restarts and the playlist continues with a discontinuity marker. A viewer who runs out of video meanwhile gets the [reconnecting screen](#screens).
 - Recovery has a 45-second limit and follows the same rule, counting only segments since the restart. Anything already served, and any backlog listed before it, is dropped, so older media never follows newer. Missing readiness gives `failed` with `stream_stale`.
-- No playlist or segment requests for 3 minutes makes the stream idle. A paused player may ask for nothing, so once a viewer has opened the playlist the limit is the length of the listed window, if that is longer: up to 30 minutes with a set buffer size, still 3 minutes with Automatic.
+- No playlist or segment requests for 3 minutes makes the stream idle. A paused player may ask for nothing, so once a viewer has opened the playlist the limit is the length of the listed window, if that is longer: up to 30 minutes with a set buffer size, still 3 minutes with Automatic. For [the stream for a browser](#the-stream-for-a-browser) it is 45 seconds.
 - A stream lasts at most 3 hours.
 - The browser runs only while a stream is active.
 - Stopping a stream closes its browser at once, even while the page is still loading.
-- SIGTERM or SIGINT stops the stream and exits.
+- SIGTERM or SIGINT stops both streams and exits.
 
 ## Sources
 
@@ -206,7 +218,7 @@ Also:
 
 - run as non-root (the Chromium sandbox refuses to start as root), with a read-only root filesystem, a tmpfs at `/tmp`, and `HOME=/tmp`;
 - use `--cap-drop ALL` and `--security-opt no-new-privileges`;
-- set memory to at least 1.5 GB, plus pids and CPU limits;
+- set memory to at least 1.5 GB for one stream, or 3 GB for two at once, plus pids and CPU limits;
 - publish only TCP 18763, and only on the LAN interface.
 
 Verify from inside the running container. Connections to the host LAN IP, Home Assistant, the gateway and 169.254.169.254 must fail. A public HTTPS fetch must work. Keep that output as evidence. Plugins that open pages benefit from this isolation in default mode too.

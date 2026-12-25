@@ -183,3 +183,15 @@ test('GET /clients works over the socket and defaults to null', async t => {
   await service.listen();
   assert.deepEqual((await request({ socketPath }, 'GET', '/clients', { headers: AUTH })).json, { clients: null });
 });
+
+test('the socket serves the stream for a browser, and only with the token', async t => {
+  const socketPath = path.join(privateDir(t), 'api.sock');
+  const { service, opened } = setup(t, socketPath);
+  await service.listen();
+  const { json } = await request({ socketPath }, 'POST', '/streams/device', { headers: AUTH, body: { url: 'https://ok.example/' } });
+  for (let i = 1; i <= 3; i++) opened[0].onSegment({ bytes: ts(i), duration: 4 });
+  const media = `/streams/device/${json.streamId}/`;
+  assert.match((await request({ socketPath }, 'GET', `${media}live.m3u8`, { headers: AUTH })).text, /\n1\.ts\n/);
+  assert.equal((await request({ socketPath }, 'GET', `${media}1.ts`, { headers: AUTH })).status, 200);
+  assert.equal((await request({ socketPath }, 'GET', `${media}1.ts`)).status, 401);
+});

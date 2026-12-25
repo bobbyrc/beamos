@@ -1945,3 +1945,147 @@ test('over the socket, reload reads the installed files: changed code answers, a
   assert.equal((await socketRequest(socketPath, 'POST', '/plugins/reload')).status, 200);
   assert.equal((await socketRequest(socketPath, 'GET', '/hello')).status, 404);
 });
+
+// Starts the browser's stream and returns its source and paths, ready after `segments` of them.
+async function startDevice(h, segments = 3) {
+  const r = await h.api('POST', '/streams/device', { json: { url: 'https://ok.example/device' } });
+  assert.equal(r.status, 202);
+  const s = h.src.opened.at(-1);
+  for (let i = 1; i <= segments; i++) {
+    h.advance(1000);
+    s.onSegment(seg(100 + i));
+  }
+  const get = (name, options) => h.api('GET', `/streams/device/${r.body.streamId}/${name}`, options);
+  return { s, id: r.body.streamId, get, state: async () => (await h.api('GET', '/streams/device')).body.state };
+}
+
+test('a browser gets a second stream at the same time, with its own source, state, segments and end', () => withService(async h => {
+  const { s: tvSource, playlistPath } = await startAndReady(h);
+  const d = await startDevice(h);
+  assert.notEqual(d.s, tvSource);
+  assert.deepEqual((await h.api('GET', '/streams/device')).body, { state: 'ready', error: null, streamId: d.id }, 'no address that works without the token');
+  const playlist = await d.get('live.m3u8');
+  assert.equal(playlist.headers.get('content-type'), 'application/vnd.apple.mpegurl');
+  assert.equal(playlist.headers.get('access-control-allow-origin'), null);
+  assert.match(playlist.text, /\n3\.ts\n$/);
+  const segment = await d.get('1.ts');
+  assert.deepEqual(segment.buffer, ts(101));
+  assert.equal(segment.headers.get('access-control-allow-origin'), null);
+  assert.deepEqual((await h.api('GET', playlistPath.replace('live.m3u8', '1.ts'), { auth: false })).buffer, ts(1));
+
+  d.s.onError('source_error');
+  assert.equal(await d.state(), 'recovering');
+  assert.equal(h.service.snapshot().state, 'ready');
+  assert.equal((await h.api('DELETE', '/streams/device?streamId=wrong')).status, 409);
+  assert.deepEqual((await h.api('DELETE', `/streams/device?streamId=${d.id}`)).body, { state: 'idle', error: null });
+  assert.equal((await d.get('live.m3u8')).status, 404);
+  assert.equal(tvSource.closed, false);
+
+  const again = await startDevice(h);
+  assert.equal((await d.get('live.m3u8')).status, 404, 'the id of the last stream');
+  await h.api('DELETE', '/streams/current');
+  assert.equal(await again.state(), 'ready');
+  const mine = h.logLines.filter(line => line.for === 'device').map(line => line.event);
+  assert.ok(mine.includes('stream_requested') && mine.includes('state') && mine.includes('start_timing'));
+  assert.deepEqual(h.logLines.filter(line => line.event === 'stream_requested').map(line => line.for), [undefined, 'device', 'device']);
+}));
+
+test('the stream for a browser needs the token, a current id and the right method, and a second start gets 409', () => withService(async h => {
+  assert.deepEqual((await h.api('GET', '/streams/device')).body, { state: 'idle', error: null });
+  const d = await startDevice(h);
+  assert.equal((await d.get('live.m3u8', { auth: false })).status, 401);
+  assert.equal((await d.get('1.ts', { auth: false })).status, 401);
+  assert.equal((await d.get('9.ts')).status, 404);
+  assert.equal((await h.api('GET', `/streams/device/${'0'.repeat(24)}/live.m3u8`)).status, 404);
+  assert.equal((await h.api('POST', `/streams/device/${d.id}/live.m3u8`)).status, 405);
+  const wrong = await h.api('PUT', '/streams/device');
+  assert.deepEqual([wrong.status, wrong.headers.get('allow')], [405, 'GET, POST, DELETE']);
+  const second = await h.api('POST', '/streams/device', { json: { url: OK } });
+  assert.deepEqual([second.status, second.body.streamId], [409, d.id]);
+  assert.equal((await h.api('PUT', '/clients', { json: { clients: ['10.9.9.9'] } })).status, 200);
+  assert.equal((await d.get('live.m3u8')).status, 200, 'the list of TVs is not about this one');
+}));
+
+test('the stream for a browser ends 45 s after the last request, also during a start, and the TV stream keeps its 3 minutes', () => withService(async h => {
+  const later = ms => { h.advance(ms); h.service.tick(); };
+  let d = await startDevice(h, 0);
+  later(20000);
+  assert.match((await d.get('live.m3u8')).text, /\.ts\n$/, 'the starting screen');
+  later(45000);
+  assert.equal(await d.state(), 'starting');
+  later(1);
+  assert.equal(await d.state(), 'idle');
+  assert.equal(d.s.closed, true);
+
+  d = await startDevice(h, 0); // nobody ever asks, and it becomes ready shortly before the end
+  later(44000);
+  for (let i = 1; i <= 3; i++) d.s.onSegment(seg(100 + i));
+  assert.equal(await d.state(), 'ready');
+  later(1001);
+  assert.equal(await d.state(), 'idle');
+
+  const tv = await startAndReady(h);
+  d = await startDevice(h);
+  let n = 10;
+  const feed = () => { n++; tv.s.onSegment(seg(n)); d.s.onSegment(seg(100 + n)); };
+  for (let i = 0; i < 9; i++) { // a paused player asks for the playlist and takes no video
+    later(10000);
+    feed();
+    await d.get('live.m3u8');
+  }
+  assert.equal(await d.state(), 'ready');
+  for (let i = 0; i < 5; i++) { later(10000); feed(); }
+  assert.equal(await d.state(), 'idle');
+  assert.equal(h.service.snapshot().state, 'ready');
+}));
+
+test('the stream for a browser holds at most 128 MB or the chosen size, in 2 minutes; GET /buffer stays about the TV stream', () => withService(async h => {
+  const d = await startDevice(h, 0);
+  const pool = crypto.randomBytes(10 * MIB + 200);
+  const feed = (from, to, size, duration) => { for (let i = from; i <= to; i++) d.s.onSegment({ bytes: pool.subarray(i, i + size), duration, discontinuity: false }); };
+  const held = async () => {
+    const seqs = (await d.get('live.m3u8')).text.match(/^\d+(?=\.ts$)/gm).map(Number);
+    let oldest = seqs[0];
+    while (oldest > 1 && (await d.get(`${oldest - 1}.ts`)).status === 200) oldest--;
+    return { listed: seqs.length, stored: seqs.at(-1) - oldest + 1 };
+  };
+  feed(1, 30, 10 * MIB, 4);
+  assert.equal((await held()).stored, 12);
+  await setBuffer(h, 64);
+  assert.equal((await held()).stored, 6, 'a smaller size drops the oldest at once');
+  await setBuffer(h, 512);
+  feed(31, 60, 10 * MIB, 4);
+  assert.equal((await held()).stored, 12);
+  feed(61, 160, 1000, 4);
+  assert.equal((await held()).listed, 30);
+  const { bitsPerSecond, megabytes } = (await h.api('GET', '/buffer')).body;
+  assert.deepEqual([bitsPerSecond, megabytes], [null, 512]);
+}));
+
+test('a stream for a browser blocks a reload, and shutdown ends both streams', async () => {
+  const h = await setup();
+  const { s } = await startAndReady(h);
+  const d = await startDevice(h);
+  await h.api('DELETE', '/streams/current');
+  assert.deepEqual((await h.api('POST', '/plugins/reload')).body, { error: 'busy' });
+  const tv = await startAndReady(h);
+  await h.service.close();
+  assert.deepEqual([s.closed, d.s.closed, tv.s.closed], [true, true, true]);
+});
+
+test('a plugin route may not cover the paths of the stream for a browser', () => {
+  const plug = (name, path) => ({ name, instance: { routes: [{ method: 'GET', path, handler: () => ({ json: {} }) }] } });
+  return withService(async h => {
+    const { plugins } = (await h.api('GET', '/plugins')).body;
+    assert.deepEqual(plugins.map(p => [p.name, p.loaded]), [['a', false], ['b', false], ['c', false], ['d', false]]);
+  }, { loadInstalled: () => [plug('a', '/streams/device'), plug('b', /^\/streams\/device\/[0-9a-f]+\/live\.m3u8$/), plug('c', /\/[0-9a-f]{24}\/\d+\.ts$/), plug('d', `/streams/device/${'a'.repeat(24)}/7.ts`)] });
+});
+
+test('request logging covers the stream for a browser, without its path or the token', () => withService(async h => {
+  const d = await startDevice(h);
+  await d.get('live.m3u8');
+  await d.get('2.ts');
+  const lines = h.logLines.filter(line => line.event === 'hls_request');
+  assert.deepEqual(lines.map(line => [line.kind, line.seq, line.status, line.for]), [['playlist', undefined, 200, 'device'], ['segment', 2, 200, 'device']]);
+  assert.ok(!JSON.stringify(lines).includes(d.id) && !JSON.stringify(lines).includes(TOKEN));
+}, { hlsLog: true }));

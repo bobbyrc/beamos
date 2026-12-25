@@ -243,8 +243,8 @@ done
 # Step 5: the container settings from inspect.
 check relay-readonly-rootfs true "$(ins "$R" '{{.HostConfig.ReadonlyRootfs}}')"
 check relay-not-privileged false "$(ins "$R" '{{.HostConfig.Privileged}}')"
-check relay-memory 2147483648 "$(ins "$R" '{{.HostConfig.Memory}}')"
-check relay-memswap 2147483648 "$(ins "$R" '{{.HostConfig.MemorySwap}}')"
+check relay-memory 3221225472 "$(ins "$R" '{{.HostConfig.Memory}}')"
+check relay-memswap 3221225472 "$(ins "$R" '{{.HostConfig.MemorySwap}}')"
 check relay-cpus 2000000000 "$(ins "$R" '{{.HostConfig.NanoCpus}}')"
 check relay-pids 512 "$(ins "$R" '{{.HostConfig.PidsLimit}}')"
 check relay-shm 268435456 "$(ins "$R" '{{.HostConfig.ShmSize}}')"
@@ -261,7 +261,7 @@ if [ "$ENGINE" = docker ]; then
   relay_drop=$(norm_caps "$(ins "$R" '{{range .HostConfig.CapDrop}}{{.}} {{end}}')")
   relay_add=$(norm_caps "$(ins "$R" '{{range .HostConfig.CapAdd}}{{.}} {{end}}')")
   check relay-capdrop ALL "$relay_drop"
-  check relay-capadd "$(norm_caps 'NET_ADMIN SETUID SETGID SETPCAP SYS_CHROOT CHOWN')" "$relay_add"
+  check relay-capadd "$(norm_caps 'NET_ADMIN SETUID SETGID SETPCAP SYS_CHROOT CHOWN KILL')" "$relay_add"
 else
   skip relay-capdrop-capadd-inspect "podman expands the capability lists; step 6 checks the live capabilities"
 fi
@@ -425,6 +425,12 @@ else
     *) pass no-secret-leaks ;;
   esac
 fi
+
+# Step 13: the relay ends by itself on the stop signal. 137 means the engine had to kill it after 10 seconds.
+label=$("$ENGINE" exec "$R" cat /proc/1/attr/current 2>/dev/null | tr -d '\0' || true)
+"$ENGINE" stop -t 10 "$R" >/dev/null 2>&1 || true
+code=$(ins "$R" '{{.State.ExitCode}}')
+if [ "$code" = 0 ]; then pass relay-stops-on-sigterm; else fail relay-stops-on-sigterm "want exit 0, got: $code; AppArmor label: ${label:-none}"; fi
 
 FINISHED=1
 echo "SUMMARY: $FAILS failed"

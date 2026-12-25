@@ -107,6 +107,7 @@ Rules:
 - Core checks the link before any plugin sees it: it must be a string of at most 2048 characters, `https:`, with no credentials and no port. Only then does a plugin get it.
 - Core gates nothing on `BEAMOS_PUBLIC_HTTPS` for a plugin's own sources, choices or routes. The plugin decides, with `core.publicHttps`. The container isolation in [docs/relay.md](docs/relay.md#residual-risks-and-isolation-requirements) applies to every page or address a plugin opens.
 - Core asks plugins in the order of section 3 and uses the first source returned. The source owns the stream: its `open` is called again on recovery, with the same source. Core never calls another plugin's `open` for it.
+- Two streams can run at once, one for a TV and one for a browser. So `open` can be called while a handle from an earlier call is still in use, also with the same source. Keep the state of a stream in its own call, not in the instance.
 - The source object is passed back to `open` as is, except three optional string fields: `provider`, `event` and `server`. Core removes them before `open` and uses them for logs only. Core cuts each to 80 characters and removes anything that looks like a URL or a host.
 - `source.kind` is logged as is. It must be a short label, never a URL.
 - A throw from `parseSource` or `resolveChoice` gets `400 unsupported_url`. A throw from `open`, or a rejected promise from it, gives the stream a failure with the thrown `code` (mapped as in the error list below), or `source_error` without one.
