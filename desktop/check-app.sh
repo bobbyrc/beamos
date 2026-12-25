@@ -74,7 +74,7 @@ wait_for "and only once" opened
 kill $watcher
 wait $watcher 2>/dev/null || true
 
-osascript -e 'tell application "System Events" to keystroke "w" using command down'
+press "close button" # the browser is in front now, so not Command-W
 sleep 2
 open "$app"
 wait_for "a closed window comes back signed in" signed_in 2
