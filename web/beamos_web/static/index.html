@@ -418,6 +418,26 @@
         </form>
       </section>
 
+      <section class="card settings-section" aria-labelledby="buffer-title">
+        <h2 id="buffer-title" class="section-title">Video buffer</h2>
+        <p class="help clients-intro">How far back you can pause or rewind. A longer buffer uses more of the server's memory. A Fire TV goes back to live after a longer pause, whatever the size.</p>
+        <p id="buffer-off" class="help" hidden></p>
+        <p id="buffer-load-error" class="field-error" hidden></p>
+        <form id="buffer-form" class="stack" novalidate hidden>
+          <div class="field">
+            <label class="field-label" for="buffer-size">Memory to use</label>
+            <select id="buffer-size" aria-describedby="buffer-about buffer-error"></select>
+            <p id="buffer-about" class="help"></p>
+            <p id="buffer-error" class="field-error" hidden></p>
+          </div>
+          <div class="button-row">
+            <button id="buffer-submit" class="btn btn-primary" type="submit"><span>Save</span><span class="spinner" aria-hidden="true" hidden></span></button>
+          </div>
+          <p id="buffer-result" class="result" role="status" aria-live="polite"></p>
+          <p id="buffer-warning" class="note note-warning" role="status" hidden></p>
+        </form>
+      </section>
+
       <section class="card settings-section" aria-labelledby="password-title">
         <h2 id="password-title" class="section-title">Password</h2>
         <form id="password-form" class="stack" novalidate>

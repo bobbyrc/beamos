@@ -330,6 +330,7 @@ input[type="text"],
 input[type="url"],
 input[type="password"],
 input[type="search"],
+select,
 textarea {
   width: 100%;
   min-height: var(--control);
@@ -349,6 +350,15 @@ input[type="search"]::placeholder {
   opacity: 0.8;
 }
 
+select {
+  padding-right: var(--s6);
+  appearance: none;
+  background:
+    linear-gradient(45deg, transparent 50%, currentColor 50%) right 18px center / 6px 6px no-repeat,
+    linear-gradient(-45deg, transparent 50%, currentColor 50%) right 12px center / 6px 6px no-repeat,
+    var(--surface);
+}
+
 textarea {
   padding: var(--s2) var(--s3);
   resize: vertical;
@@ -360,6 +370,7 @@ textarea::placeholder {
 }
 
 input[aria-invalid="true"],
+select[aria-invalid="true"],
 textarea[aria-invalid="true"] {
   border-color: var(--danger);
 }
@@ -1096,11 +1107,13 @@ input.pin-input {
   margin-left: var(--s2);
 }
 
-#clients-form .result {
+#clients-form .result,
+#buffer-form .result {
   margin: 0;
 }
 
-#clients-form .note {
+#clients-form .note,
+#buffer-form .note {
   margin: 0;
 }
 

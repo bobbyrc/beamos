@@ -21,7 +21,7 @@ after(async () => {
 });
 
 // Starts the real service on 127.0.0.1 and feeds it fixture media at one second per segment.
-async function startRelay({ garbage = false, prefill = 6 } = {}) {
+async function startRelay({ garbage = false, prefill = 6, megabytes } = {}) {
   const sink = {};
   let idx = -1;
   let feeding = true;
@@ -39,8 +39,8 @@ async function startRelay({ garbage = false, prefill = 6 } = {}) {
   });
   await service.listen();
   const base = `http://127.0.0.1:${service.server.address().port}`;
-  const api = async (method, p) => {
-    const res = await fetch(base + p, { method, headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: method === 'POST' ? JSON.stringify({ url: OK }) : undefined });
+  const api = async (method, p, json) => {
+    const res = await fetch(base + p, { method, headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: method === 'POST' ? JSON.stringify({ url: OK }) : JSON.stringify(json) });
     return res;
   };
   const feedOne = () => {
@@ -54,6 +54,7 @@ async function startRelay({ garbage = false, prefill = 6 } = {}) {
   const relay = {
     service, base,
     async start() {
+      if (megabytes) assert.equal((await api('PUT', '/buffer', { megabytes })).status, 200);
       assert.equal((await api('POST', '/streams')).status, 202);
       await until(() => sink.onSegment, 5000, 'source opened');
       for (let i = 0; i < prefill; i++) feedOne();
@@ -139,11 +140,11 @@ async function openTv(relay, { url, clock = false, init, touch = false } = {}) {
 const playing = async relay => (await relay.current())?.state === 'playing' && (await relay.current()).position > 0;
 
 describe('relay-tvpage', { concurrency: 5 }, () => {
-  test('0 with a full 120 s window the page starts near the live edge, not at its start', async t => {
-    const relay = await (await startRelay({ prefill: 130 })).start();
+  for (const [seconds, options] of [[120, { prefill: 130 }], [1800, { prefill: 1830, megabytes: 128 }]]) test(`0 with a full ${seconds} s window the page starts near the live edge, not at its start`, async t => {
+    const relay = await (await startRelay(options)).start();
     t.after(() => relay.stop());
     const text = await (await fetch(relay.base + relay.service.playlistPath())).text();
-    assert.ok(text.match(/\.ts/g).length >= 120);
+    assert.ok(text.match(/\.ts/g).length >= seconds);
     const oldest = Number(text.match(/(\d+)\.ts/)[1]);
     const tv = await openTv(relay);
     t.after(() => tv.close());
@@ -152,10 +153,10 @@ describe('relay-tvpage', { concurrency: 5 }, () => {
       const v = document.querySelector('video');
       return { behind: v.seekable.end(0) - v.currentTime, window: v.seekable.end(0) - v.seekable.start(0) };
     });
-    assert.ok(at.window > 100, `window ${at.window}`);
+    assert.ok(at.window > seconds - 20, `window ${at.window}`);
     assert.ok(at.behind < 12, `behind ${at.behind}`);
     const asked = await tv.page.evaluate(() => performance.getEntriesByType('resource').flatMap(e => e.name.match(/(\d+)\.ts$/)?.[1] ?? []).map(Number));
-    assert.ok(asked.length > 0 && Math.min(...asked) > oldest + 100, `oldest listed ${oldest}, asked ${asked}`);
+    assert.ok(asked.length > 0 && Math.min(...asked) > oldest + seconds - 20, `oldest listed ${oldest}, asked ${asked}`);
   });
 
   test('1 starts muted, reports playing, position advances, video decodes, no CSP or page errors', async t => {

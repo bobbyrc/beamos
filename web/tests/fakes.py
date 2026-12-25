@@ -45,6 +45,7 @@ class SyntheticRelay:
     """Implements the service contract. Controls: ready_after, fail_with, start_status,
     replace_after, fail_polls (GET polls answered 500), next_response ((status, text) for the next call),
     clients / clients_status / clients_puts (GET and PUT /clients: the allowed-devices list),
+    buffer / buffer_status / buffer_puts (the same for /buffer; status 404 is a relay without the route),
     early (a starting stream has an earlyPlaylistUrl), screen (the `screen` of GET /streams/current),
     player (a dict the GET /streams/current body reports as `player`, None for none).
     Plugins: plugin_store (its installed/ folders with relay.cjs are the stream halves), plugin_errors
@@ -69,6 +70,10 @@ class SyntheticRelay:
         self.clients: list[str] | None = None  # the relay's allowed-devices list; None means no restriction
         self.clients_status: int | None = None  # forced status for both /clients methods
         self.clients_puts: list = []  # the clients value of each PUT /clients body
+        self.buffer: int | None = None
+        self.buffer_status: int | None = None
+        self.buffer_puts: list = []
+        self.bits_per_second: int | None = None
         self.player: dict | None = None
         self.early = False
         self.screen: str | None = None
@@ -103,6 +108,8 @@ class SyntheticRelay:
         app.router.add_delete("/streams/current", self._delete)
         app.router.add_get("/clients", self._get_clients)
         app.router.add_put("/clients", self._put_clients)
+        app.router.add_get("/buffer", self._buffer)
+        app.router.add_put("/buffer", self._buffer)
         app.router.add_get("/plugins", self._plugins)
         app.router.add_post("/plugins/reload", self._reload)
         return app
@@ -154,6 +161,20 @@ class SyntheticRelay:
             return web.json_response({"error": "forced"}, status=self.clients_status)
         self.clients = body["clients"]
         return web.json_response({"clients": self.clients})
+
+    async def _buffer(self, request: web.Request) -> web.Response:
+        if (denied := self._gate(request)) is not None:
+            return denied
+        size = (await request.json())["megabytes"] if request.method == "PUT" else self.buffer
+        if request.method == "PUT":
+            self.buffer_puts.append(size)
+        if self.buffer_status is not None:
+            return web.json_response({"error": "forced"}, status=self.buffer_status)
+        if size is not None and not 64 <= size <= 512:
+            return web.json_response({"error": "invalid_request"}, status=400)
+        self.buffer = size
+        return web.json_response({"megabytes": size, "inUse": size or 256, "automatic": 256, "min": 64, "max": 512,
+                                  "automaticSeconds": 120, "maxSeconds": 1800, "bitsPerSecond": self.bits_per_second})
 
     def _gate(self, request: web.Request) -> web.Response | None:
         if request.headers.get("Authorization") != f"Bearer {self.token}":

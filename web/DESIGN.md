@@ -455,6 +455,20 @@ firewall, configured outside the page; this setting is the inner layer.)
   since nothing was just saved. A failed read of the setting shows `Couldn't
   load this setting. Reload the page to try again.` instead of a form with made-up values.
 
+### Video buffer
+
+One select, `Memory to use`: `Automatic`, then 64 MB and its doubles up to the most this server allows. *Why a select, not a
+number field:* any value between two doubles makes no difference a person would notice, and every value offered is allowed.
+
+- The line under it says about how long the chosen size lasts, and changes with the selection before anything is saved: `About 12
+  minutes at the quality of the current stream.`, or `… for HD video at 6 Mbit/s, as nothing is playing to measure.` Automatic
+  adds `Uses up to 256 MB.` At 30 minutes: `Beamos never keeps more than that.` Under 90 seconds: `An Apple TV can't pause with so
+  little.`, because it refuses to.
+- The introduction says what the size is for, and that a Fire TV goes back to live after a longer pause.
+- Saved, saved but not told, and a failed read work as in Who can play streams. A saved size that this server no longer allows
+  shows `This server no longer allows 1 GB. Choose another size.` An older streaming service, or no place to save, shows one
+  sentence instead of the form.
+
 ### Password
 
 Three fields, `Current password`, `New password` (help: `12 to 1024 characters.`) and `Repeat new

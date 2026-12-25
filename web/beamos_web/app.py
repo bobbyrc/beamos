@@ -29,7 +29,7 @@ from beamos_web.plugin_store import PluginStore
 from beamos_web.plugins import LivePlugins, file_in, load_plugins
 from beamos_web.relay import RelayClient, RelayError
 from beamos_web.settings import MAX_TVS, Pairings, SettingsError, derive_id, public_tvs
-from beamos_web.state import LinkRefused, SavedState, StateUnavailable, valid_url
+from beamos_web.state import LinkRefused, SavedState, StateUnavailable, valid_buffer, valid_url
 
 COOKIE = "__Host-beamos"
 STATIC = Path(__file__).parent / "static"
@@ -66,6 +66,7 @@ _SETTINGS_MESSAGES = {
     "tv_in_use": "That TV is in use. Stop the cast first.",
     "last_tv": "Keep at least one TV.",
     "invalid_clients": "Use up to 32 home-network addresses or ranges, such as 192.168.1.20 or 192.168.1.0/24, each once.",
+    "invalid_buffer": "Choose Automatic or one of the listed sizes.",
     "no_networks": "Enter the address of any device on your home network first, for example 192.168.1.20.",
     "invalid_networks": ("Use up to 4 home networks. Enter an address such as 192.168.1.20 or a range such as "
                          "192.168.1.0/24."),
@@ -90,6 +91,7 @@ RELAY_STATUS = web.AppKey("relay_status", "RelayStatus")
 HTTP = web.AppKey("http", aiohttp.ClientSession)
 LOGIN_LOCK = web.AppKey("login_lock", asyncio.Lock)
 CLIENTS_LOCK = web.AppKey("clients_lock", asyncio.Lock)
+BUFFER_LOCK = web.AppKey("buffer_lock", asyncio.Lock)
 STATE = web.AppKey("state", SavedState)
 PAIRINGS = web.AppKey("pairings", Pairings)
 FINDER = web.AppKey("finder", Finder)
@@ -604,6 +606,58 @@ async def clients_put(request: web.Request) -> web.Response:
     return web.json_response({"restrict": restrict, "clients": saved, "applied": applied})
 
 
+async def _apply_buffer(app: web.Application) -> dict | RelayError:
+    """Sends the saved size; returns the relay's view of it, or why there is none."""
+    # Held across read and PUT so a slower older push cannot land after a newer one.
+    async with app[BUFFER_LOCK]:
+        try:
+            return await app[RELAY].put_buffer(app[STATE].buffer_setting)
+        except RelayError as failure:
+            log.info("buffer apply failed code=%s status=%s", failure.code, failure.status)
+            return failure
+
+
+async def _relay_buffer(app: web.Application) -> dict | RelayError:
+    try:
+        return await app[RELAY].get_buffer()
+    except RelayError as failure:
+        return failure
+
+
+def _buffer_view(app: web.Application, relay: dict | RelayError) -> dict[str, Any]:
+    known = None if isinstance(relay, RelayError) else relay
+    saved = app[STATE].buffer_setting
+    return {"megabytes": saved, "applied": known is not None and known["megabytes"] == saved, "relay": known,
+            "supported": known is not None or relay.status != 404}  # a relay older than this setting has no such route
+
+
+async def buffer_get(request: web.Request) -> web.Response:
+    require_session(request)
+    return web.json_response(_buffer_view(request.app, await _relay_buffer(request.app)))
+
+
+async def buffer_put(request: web.Request) -> web.Response:
+    session = require_session(request)
+    check_origin(request)
+    check_csrf(request, session)
+    _require_saving(request)
+    body = await read_json(request)
+    size = body.get("megabytes")
+    refused = err(400, "invalid_buffer", _SETTINGS_MESSAGES["invalid_buffer"])
+    if set(body) != {"megabytes"} or not valid_buffer(size):
+        raise _Refused(refused)
+    limits = await _relay_buffer(request.app) if size is not None else None
+    if isinstance(limits, dict) and not limits["min"] <= size <= limits["max"]:
+        raise _Refused(refused)
+    try:
+        request.app[STATE].save_buffer_setting(size)
+    except (StateUnavailable, OSError):
+        raise _Refused(err(503, "state_unavailable", _SETTINGS_MESSAGES["state_unavailable"]))
+    view = _buffer_view(request.app, await _apply_buffer(request.app))
+    log.info("buffer setting saved megabytes=%s applied=%s", size, view["applied"])
+    return web.json_response(view)
+
+
 def _pairing_entry(tv: TvConfig) -> dict[str, Any]:
     entry = {"id": tv.id, "name": tv.name, "host": tv.host}
     if tv.companion_port is not None:
@@ -1086,6 +1140,7 @@ def create_app(
     app[TV] = tv
     app[LOGIN_LOCK] = asyncio.Lock()
     app[CLIENTS_LOCK] = asyncio.Lock()
+    app[BUFFER_LOCK] = asyncio.Lock()
     def relay_call(method: str, path: str, **kwargs: Any) -> Any:
         return app[RELAY].request(method, path, **kwargs)
 
@@ -1108,6 +1163,7 @@ def create_app(
             # Put the list back before every hand-off: a restarted relay forgets it.
             if not await _apply_clients(app) and state.clients_setting[0]:
                 raise RuntimeError("clients not applied")
+            await _apply_buffer(app)  # a failure never stops a cast: the relay then uses its own default
 
         app[FINDER] = Finder(
             state, prober, in_use=lambda tv_id: app[CAST].tv_in_use(tv_id) or app[PAIRINGS].tv_id == tv_id,
@@ -1175,6 +1231,8 @@ def create_app(
     app.router.add_delete("/api/tvs/{tv_id}", tv_delete)
     app.router.add_get("/api/settings/clients", clients_get)
     app.router.add_put("/api/settings/clients", clients_put)
+    app.router.add_get("/api/settings/buffer", buffer_get)
+    app.router.add_put("/api/settings/buffer", buffer_put)
     app.router.add_get("/api/discovery", discovery_get)
     app.router.add_post("/api/discovery", discovery_start)
     app.router.add_put("/api/settings/networks", networks_put)

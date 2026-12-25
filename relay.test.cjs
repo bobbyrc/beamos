@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { makePlaylist } = require('./relay.cjs');
+const { makePlaylist, playlistStart, bufferSizes, trim, MiB } = require('./relay.cjs');
 
 const list = (durations, first = 1) => durations.map((duration, i) => ({ seq: first + i, duration }));
 const listed = segments => makePlaylist(segments, 4.096).match(/\d+(?=\.ts)/g).map(Number);
@@ -26,6 +26,35 @@ test('once segments were dropped, the 6 oldest held are not listed, but 6 always
   assert.deepEqual(listed(list(Array(15).fill(4), 8)), [14, 15, 16, 17, 18, 19, 20, 21, 22]);
   assert.deepEqual(listed(list(Array(12).fill(4), 8)), [14, 15, 16, 17, 18, 19]);
   assert.equal(listed(list(Array(8).fill(4), 8)).length, 6);
+});
+
+test('a longer window lists more, and with fewer than 12 held at least one is unlisted once segments were dropped', () => {
+  const long = list(Array(1200).fill(2), 50);
+  assert.equal(playlistStart(long, 4), 1140);
+  assert.equal(playlistStart(long, 4, 1800), 300);
+  assert.equal(playlistStart(long, 4, 5000), 6);
+  assert.deepEqual([12, 11, 8, 7, 6].map(n => playlistStart(list(Array(n).fill(4), 8), 4)), [6, 5, 2, 1, 1]);
+  assert.equal(playlistStart(list(Array(6).fill(4)), 4), 0, 'nothing was dropped yet');
+});
+
+test('the default size is an eighth of the memory from 128 to 1024 MB, and a chosen one may be a quarter', () => {
+  const sizes = mb => { const s = bufferSizes(mb * MiB); return [s.automatic, s.min, s.max]; };
+  assert.deepEqual(sizes(2048), [256, 64, 512]);
+  assert.deepEqual(sizes(512), [128, 64, 128]);
+  assert.deepEqual(sizes(1024), [128, 64, 256]);
+  assert.deepEqual(sizes(4096), [512, 64, 1024]);
+  assert.deepEqual(sizes(65536), [1024, 64, 16384]);
+  assert.deepEqual(sizes(256), [128, 64, 128], 'never below the default');
+});
+
+test('trim drops by bytes and by seconds, and keeps the 6 newest', () => {
+  const held = n => list(Array(n).fill(4)).map(s => ({ ...s, bytes: Buffer.alloc(10) }));
+  let s = held(100);
+  assert.deepEqual([trim(s, 1000, { bytes: 205, seconds: 1800 }, 4), s.length, s[0].seq], [200, 20, 81]);
+  s = held(100);
+  assert.deepEqual([trim(s, 1000, { bytes: 1e6, seconds: 120 }, 4), s.length], [360, 36]);
+  s = held(100);
+  assert.deepEqual([trim(s, 1000, { bytes: 1, seconds: 120 }, 4), s.length], [60, 6]);
 });
 
 test('per-segment durations drive EXTINF and TARGETDURATION rounds the max up', () => {

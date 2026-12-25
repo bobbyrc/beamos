@@ -896,3 +896,94 @@ describe('saved and recent links', () => {
     }
   });
 });
+
+describe('Video buffer', () => {
+  const RELAY = { megabytes: null, inUse: 256, automatic: 256, min: 64, max: 512, automaticSeconds: 120, maxSeconds: 1800, bitsPerSecond: null };
+  const about = page => page.locator('#buffer-about').textContent();
+  const settled = (page, id) => page.waitForFunction(i => { const n = document.getElementById(i); return !n.hidden && n.textContent; }, id);
+
+  // server: { canSave, view: the GET reply, put: [status, body] or a function of the body that gives it }
+  async function withBuffer(server, fn, width = 1280) {
+    const puts = [];
+    await withPage({ width, before: async page => {
+      const reply = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      await page.route('http://beamos.test/api/session', route => reply(route, 200, { authenticated: true, csrfToken: 'x', tvs: [], canSave: server.canSave !== false }));
+      await page.route('http://beamos.test/api/settings/buffer', route => {
+        if (route.request().method() === 'GET') return reply(route, 200, server.view);
+        assert.equal(route.request().headers()['x-csrf-token'], 'x');
+        puts.push(route.request().postDataJSON());
+        return reply(route, ...server.put(puts.at(-1)));
+      });
+    } }, async page => {
+      await page.locator('#nav-settings').click();
+      await page.waitForFunction(() => !document.getElementById('settings-view').hidden);
+      await fn(page, puts);
+    });
+  }
+  const view = (over = {}, relay = {}) => ({ megabytes: null, applied: true, supported: true, relay: { ...RELAY, ...relay }, ...over });
+  const saves = ({ megabytes }) => [200, view({ megabytes }, { megabytes, inUse: megabytes || 256 })];
+
+  test('Automatic or a size, each with about how long it is, and Save says so', () => withBuffer({ view: view(), put: saves }, async (page, puts) => {
+    await page.locator('#buffer-form').waitFor();
+    assert.deepEqual(await page.locator('#buffer-size option').allTextContents(), ['Automatic', '64 MB', '128 MB', '256 MB', '512 MB']);
+    assert.equal(await about(page), 'About 2 minutes for HD video at 6 Mbit/s, as nothing is playing to measure. Uses up to 256 MB.');
+    await page.getByLabel('Memory to use').selectOption('512 MB');
+    assert.equal(await about(page), 'About 12 minutes for HD video at 6 Mbit/s, as nothing is playing to measure.');
+    await page.locator('#buffer-submit').click();
+    await settled(page, 'buffer-result');
+    assert.equal(await page.locator('#buffer-result').textContent(), 'Saved.');
+    await page.getByLabel('Memory to use').selectOption('Automatic');
+    assert.equal(await page.locator('#buffer-result').textContent(), '');
+    await page.locator('#buffer-submit').click();
+    await settled(page, 'buffer-result');
+    assert.deepEqual(puts, [{ megabytes: 512 }, { megabytes: null }]);
+  }));
+
+  test('the minutes follow the current stream, stop at 30, and a short window warns about the Apple TV', async () => {
+    await withBuffer({ view: view({ megabytes: 64 }, { bitsPerSecond: 12e6 }) }, async page => {
+      await page.locator('#buffer-form').waitFor();
+      assert.equal(await about(page), "About 40 seconds at the quality of the current stream. An Apple TV can't pause with so little.");
+    });
+    await withBuffer({ view: view({ megabytes: 512 }, { bitsPerSecond: 1e6 }) }, async page => {
+      await page.locator('#buffer-form').waitFor();
+      assert.equal(await about(page), 'About 30 minutes at the quality of the current stream. Beamos never keeps more than that.');
+    });
+  });
+
+  test('saved but not told, no longer allowed, refused', async () => {
+    await withBuffer({ view: view(), put: ({ megabytes }) => [200, { megabytes, applied: false, supported: true, relay: null }] }, async page => {
+      await page.getByLabel('Memory to use').selectOption('128 MB');
+      await page.locator('#buffer-submit').click();
+      await settled(page, 'buffer-warning');
+      assert.equal(await page.locator('#buffer-warning').textContent(), "Saved, but the streaming service didn't answer. Beamos tells it before the next cast.");
+      assert.equal(await page.locator('#buffer-size').inputValue(), '128');
+    });
+    await withBuffer({ view: view({ megabytes: 1024, applied: false }), put: () => [400, { error: { code: 'invalid_buffer', message: 'Choose Automatic or one of the listed sizes.' } }] }, async page => {
+      await settled(page, 'buffer-warning');
+      assert.equal(await page.locator('#buffer-warning').textContent(), 'This server no longer allows 1 GB. Choose another size.');
+      await page.locator('#buffer-submit').click();
+      await settled(page, 'buffer-error');
+      assert.equal(await page.locator('#buffer-error').textContent(), 'Choose Automatic or one of the listed sizes.');
+    });
+  });
+
+  test('no place to save, an older relay, no answer: a sentence instead of the form', async () => {
+    for (const [server, id, text] of [
+      [{ canSave: false }, 'buffer-off', "This server has no place to save settings, so this can't be changed."],
+      [{ view: view({ supported: false, relay: null }) }, 'buffer-off', 'The streaming service is an older version without this setting. Update it to choose a size.'],
+      [{ view: view({ relay: null, applied: false }) }, 'buffer-load-error', "The streaming service didn't answer. Reload the page to try again."],
+    ]) {
+      await withBuffer(server, async page => {
+        await settled(page, id);
+        assert.equal(await page.locator(`#${id}`).textContent(), text);
+        assert.equal(await page.locator('#buffer-form').isVisible(), false);
+      });
+    }
+  });
+
+  test('320: fits, and the controls are 44 px tall', () => withBuffer({ view: view() }, async page => {
+    await page.locator('#buffer-form').waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    for (const id of ['#buffer-size', '#buffer-submit']) assert.ok((await page.locator(id).boundingBox()).height >= 44, id);
+  }, 320));
+});

@@ -125,7 +125,7 @@ the bad field (never printing values) when anything is invalid.
 
 State directory (`BEAMOS_WEB_STATE_DIR`): it must be an existing directory and holds these files,
 `password-hash` (the scrypt hash and a newline), `tvs.json` (the TVs file format, credentials
-included) and `clients.json` (the allowed devices setting, see `state.py`), all mode 0600. `networks.json` (`{"networks": [...]}`, the networks the TV search covers) and `tv-ids.json` (`{"<tv id>": {"host", "id"}}`, the TVs' device ids, see `state.py`) are mode 0600 too; a missing or damaged one is read as empty and never stops startup. `github.json` (`{"access", "refresh", "expiresAt", "login"}`, the GitHub sign-in for private plugins, see `github_login.py`) is mode 0600 the same way, and a damaged one counts as signed out. `links.json` (`{"saved": [{"id", "name", "url"}], "recent": [{"id", "url"}]}`, the stream links, see `state.py`) is mode 0600 the same way, and a missing or damaged one is read as empty lists. A missing
+included) and `clients.json` (the allowed devices setting, see `state.py`), all mode 0600. `networks.json` (`{"networks": [...]}`, the networks the TV search covers) and `tv-ids.json` (`{"<tv id>": {"host", "id"}}`, the TVs' device ids, see `state.py`) are mode 0600 too; a missing or damaged one is read as empty and never stops startup. `github.json` (`{"access", "refresh", "expiresAt", "login"}`, the GitHub sign-in for private plugins, see `github_login.py`) is mode 0600 the same way, and a damaged one counts as signed out. `links.json` (`{"saved": [{"id", "name", "url"}], "recent": [{"id", "url"}]}`, the stream links, see `state.py`) is mode 0600 the same way, and a missing or damaged one is read as empty lists. `buffer.json` (`{"megabytes": null | int}`, the video buffer size) is mode 0600 the same way, and a missing or damaged one is read as Automatic. A missing
 `clients.json` means restrict is off. Every save writes a private temp file in the same directory, fsyncs it,
 renames it over the old file, then fsyncs the directory, so a failed save leaves the old file as it was. At startup each
 file that is missing is seeded from `BEAMOS_WEB_PASSWORD_HASH` and from the TVs file. After that
@@ -180,7 +180,7 @@ def check_password_hash(value: str, where: str) -> str   # scrypt shape check; C
 
 ```python
 PASSWORD_FILE = "password-hash"; TVS_FILE = "tvs.json"; CLIENTS_FILE = "clients.json"; CAST_FILE = "cast.json"
-NETWORKS_FILE = "networks.json"; TV_IDS_FILE = "tv-ids.json"; GITHUB_FILE = "github.json"; LINKS_FILE = "links.json"
+NETWORKS_FILE = "networks.json"; TV_IDS_FILE = "tv-ids.json"; GITHUB_FILE = "github.json"; LINKS_FILE = "links.json"; BUFFER_FILE = "buffer.json"
 
 def valid_url(value: Any) -> bool           # the address check of the cast routes and of saved links
 class LinkRefused(Exception): code: str     # invalid_name, invalid_url, link_exists, link_limit, link_not_found
@@ -199,6 +199,8 @@ class SavedState:
     def save_clients_setting(self, restrict: bool, clients: Sequence[str]) -> None
         # restrict must be a bool; clients go through parse_clients; written as {"restrict", "clients"} to clients.json
         # (mode 0600, atomic like the other files); memory changes only after the write succeeds
+    buffer_setting: int | None      # property: MB from buffer.json; None is Automatic
+    def save_buffer_setting(self, megabytes: int | None) -> None   # valid_buffer first (ConfigError); memory changes only after the write
     saved_cast: tuple[str, str] | None    # property: (tv_id, stream_id) from cast.json, read once in __init__;
                                           # a malformed or unreadable file gives None (never fails startup)
     def save_cast(self, cast: tuple[str, str] | None) -> None
@@ -280,6 +282,8 @@ class RelayClient:
     async def get_clients(self) -> list[str] | None     # GET /clients; 200 {"clients": null | [str]}; 401/403 → relay_auth;
                                                         # other statuses or a bad body → relay_bad_response
     async def put_clients(self, clients: list[str] | None) -> None   # PUT /clients {"clients": ...}; 200 required, same errors
+    async def get_buffer(self) -> dict          # GET /buffer; the relay's limits, size and bit rate, validated
+    async def put_buffer(self, megabytes: int | None) -> dict   # PUT /buffer; the same body; 400 → relay_rejected
     async def stop(self, stream_id: str) -> dict  # DELETE /streams/current?streamId=<quoted>; 200 → body;
                                                 # 409 → stream_changed
     async def plugins(self) -> list[dict]        # GET /plugins; each {"name", "source": "built-in"|"installed", "loaded", "error"}
@@ -1186,6 +1190,7 @@ authenticated routes; login has no session and checks Origin only).
 | `POST /api/discovery` `{}` | session+CSRF | `202` with the view; the search runs in the background, and a POST during a search joins it. `400 no_networks` when no network is known; `503 state_unavailable` |
 | `PUT /api/settings/networks` `{"networks": [...]}` | session+CSRF | `200` with the view. Replaces the user's whole list, each entry an IPv4 address or a /24 range; the networks of saved TVs count toward the 4. The body has only `networks`. `400 invalid_networks`; `503 state_unavailable`. The route only saves and returns the view; the page starts the search itself with `POST /api/discovery` |
 | `GET /api/settings/clients` | session | `200 {"restrict", "clients", "applied"}`, see Allowed devices list below |
+| `GET /api/settings/buffer`, `PUT /api/settings/buffer` `{"megabytes": null \| int}` | session, +CSRF for `PUT` | `200`, see Video buffer below; `400 invalid_buffer`; `503 state_unavailable` |
 | `PUT /api/settings/clients` `{"restrict": bool, "clients": [...]}` | session+CSRF | `200` with the same shape; `400 invalid_clients`; `503 state_unavailable` |
 | `POST /api/cast` `{"tv", "url"}` or `{"tv", "choiceId"}` | session+CSRF | `202 {"cast": snapshot}`; `400 invalid_url` / `unknown_tv`; `409 cast_in_progress`. With `"remember": true`, which only the page's stream link form and its lists send, an accepted `url` is also put in the recent links |
 | `GET /api/links` | session | `200 {"saved": [{"id","name","url"}], "recent": [{"id","url"}]}`; both empty without a state directory |
@@ -1255,7 +1260,7 @@ tv=<id>`, `tv paired tv=<id>`, `tv paired tv=<id> protocol=adb` for a Fire TV, `
 ### Settings routes
 
 Saving needs a state directory (see Configuration). `POST /api/password`, `POST /api/pairing`,
-`POST /api/tvs`, `DELETE /api/tvs/{id}`, `PUT /api/settings/clients`, `POST /api/discovery`, `PUT /api/settings/networks` and every change under `/api/links` run the session, Origin and CSRF
+`POST /api/tvs`, `DELETE /api/tvs/{id}`, `PUT /api/settings/clients`, `PUT /api/settings/buffer`, `POST /api/discovery`, `PUT /api/settings/networks` and every change under `/api/links` run the session, Origin and CSRF
 checks first, then answer `503 state_unavailable` when `canSave` is false. The TV list is
 replaceable at runtime: after a save, `/api/session`, `/api/tvs`, `/api/cast`, `/api/cast/move`,
 `/api/v1/tvs` and `/api/v1/casts` see the new list at once, with no restart. A running cast keeps the
@@ -1291,6 +1296,7 @@ Error messages for the settings routes (exact copy; where one code has two messa
 | `pairing_not_found` | approval | This pairing has expired. Start again. |
 | `no_networks` | discovery | Enter the address of any device on your home network first, for example 192.168.1.20. |
 | `invalid_networks` | networks | Use up to 4 home networks. Enter an address such as 192.168.1.20 or a range such as 192.168.1.0/24. |
+| `invalid_buffer` | video buffer | Choose Automatic or one of the listed sizes. |
 | `invalid_clients` | allowed devices | Use up to 32 home-network addresses or ranges, such as 192.168.1.20 or 192.168.1.0/24, each once. |
 | `bad_pin` | pin | Enter the 4 digits shown on the TV. |
 | `pairing_failed` | pin | The TV didn't accept the pairing. Start again. |
@@ -1341,6 +1347,19 @@ restricted by the list, so Home Assistant and other API clients are not locked o
 
 The project API (`/api/v1`) reads the live TV list: `GET /api/v1/tvs` shows changes at once, and each TV has `kind`. A
 project cast to a Chromecast uses the same routes and error codes, including `clients_not_applied`.
+
+### Video buffer
+
+The memory for the video the relay keeps (see `docs/relay.md`, Playlist). `GET /api/settings/buffer` (session) and
+`PUT /api/settings/buffer` `{"megabytes": null | int}` (session+CSRF) answer `200 {"megabytes", "applied", "supported", "relay"}`:
+
+- `megabytes` is the saved size, `null` for Automatic. `relay` is the relay's `GET /buffer` body, or `null` if it gave none.
+  `applied`: the relay holds the saved size. `supported` is `false` only when the relay answers 404, so it is older than the setting.
+- `PUT` first asks the relay for its limits. A size outside them, or a body that is not exactly `megabytes` with `null` or a
+  positive whole number, gets `400 invalid_buffer`, and nothing is saved or sent. A failed save gets `503 state_unavailable`, and
+  nothing is sent. With no answer from the relay the size is saved and `applied` is `false`.
+- The relay forgets the size when it restarts, so it is sent again before every hand-off, after the allowed devices list. A
+  failure there is logged (`buffer apply failed code=… status=…`) and never stops the cast. Pushes go one at a time.
 
 ## Screen
 
