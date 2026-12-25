@@ -104,6 +104,7 @@ JSON. Home Assistant keeps using TCP, and so does the Apple TV, which fetches th
 | `BEAMOS_API_KEYS_FILE` | no, default `/run/secrets/beamos-api-keys` | Project API key hashes; absent = API disabled |
 | `BEAMOS_WEB_HOST` | no, default `0.0.0.0` | Bind address inside the container |
 | `BEAMOS_WEB_PORT` | no, default `18764` | Bind port |
+| `BEAMOS_ALLOW_NO_TVS` | no | Only `1` allows an empty TV list, in the TVs file and in `tvs.json`. `GET /api/session` then also has `"allowNoTvs": true`, and deleting the last TV succeeds. |
 | `BEAMOS_WEB_STATE_DIR` | no, absolute path | Directory for settings saved in the browser (password hash, TV list, allowed devices list, GitHub sign-in in `github.json`). Unset: saving is refused, and sign-in is not offered |
 
 TVs file: a JSON array of 1 to 8 objects, order kept for display:
@@ -1265,7 +1266,7 @@ checks first, then answer `503 state_unavailable` when `canSave` is false. The T
 replaceable at runtime: after a save, `/api/session`, `/api/tvs`, `/api/cast`, `/api/cast/move`,
 `/api/v1/tvs` and `/api/v1/casts` see the new list at once, with no restart. A running cast keeps the
 TV it started on. Deleting a TV is refused with `409 tv_in_use` when it is the target of a move, or it
-is the TV of an active, playing or paused cast. The last TV cannot be deleted (`409 last_tv`), and
+is the TV of an active, playing or paused cast. The last TV cannot be deleted (`409 last_tv`) unless `BEAMOS_ALLOW_NO_TVS=1`, and
 the list holds at most 8 TVs (`409 tv_limit` when adding a ninth).
 
 Error messages for the settings routes (exact copy; where one code has two messages, the route is named):

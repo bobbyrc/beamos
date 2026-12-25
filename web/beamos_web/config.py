@@ -54,6 +54,7 @@ class Config:
     state_dir: str | None = None
     github_client_id: str = ""
     github_app_slug: str = ""
+    allow_no_tvs: bool = False
 
 
 def _airplay_credentials(item: dict, where: str) -> str | None:
@@ -124,14 +125,14 @@ def _parse_tv(index: int, item: object) -> TvConfig:
     )
 
 
-def parse_tvs(text: str) -> tuple[TvConfig, ...]:
+def parse_tvs(text: str, *, allow_none: bool = False) -> tuple[TvConfig, ...]:
     try:
         data = json.loads(text)
     except ValueError:
         raise ConfigError("TVs file is not valid JSON") from None
     if not isinstance(data, list):
         raise ConfigError("TVs file must be a JSON array")
-    if not 1 <= len(data) <= 8:
+    if len(data) > 8 or not (data or allow_none):
         raise ConfigError("TVs file must list 1 to 8 TVs")
 
     tvs = tuple(_parse_tv(i, item) for i, item in enumerate(data, start=1))
@@ -329,6 +330,7 @@ def load_config(env: Mapping[str, str]) -> Config:
     password_hash = check_password_hash(
         _require(env, "BEAMOS_WEB_PASSWORD_HASH"), "BEAMOS_WEB_PASSWORD_HASH")
 
+    allow_no_tvs = env.get("BEAMOS_ALLOW_NO_TVS") == "1"
     tvs_path = env.get("BEAMOS_TVS_FILE") or DEFAULT_TVS_FILE
     try:
         with open(tvs_path, encoding="utf-8") as handle:
@@ -342,7 +344,7 @@ def load_config(env: Mapping[str, str]) -> Config:
         token=token,
         origin=origin,
         password_hash=password_hash,
-        tvs=parse_tvs(text),
+        tvs=parse_tvs(text, allow_none=allow_no_tvs),
         host=env.get("BEAMOS_WEB_HOST") or DEFAULT_HOST,
         port=_parse_port(env.get("BEAMOS_WEB_PORT") or str(DEFAULT_PORT)),
         api_socket=api_socket,
@@ -350,4 +352,5 @@ def load_config(env: Mapping[str, str]) -> Config:
         state_dir=_parse_state_dir(env.get("BEAMOS_WEB_STATE_DIR") or None),
         github_client_id=github_client_id,
         github_app_slug=github_app_slug,
+        allow_no_tvs=allow_no_tvs,
     )

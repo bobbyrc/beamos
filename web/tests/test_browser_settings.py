@@ -9,7 +9,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from beamos_web import auth
 from beamos_web.app import CAST, STATIC, create_app
-from beamos_web.config import Config, TvConfig, parse_tvs, tvs_to_json
+from beamos_web.config import Config, ConfigError, TvConfig, parse_tvs, tvs_to_json
 from beamos_web.tv import TvState
 from tests import fakes
 from tests import test_app as ta
@@ -35,16 +35,17 @@ UNSAFE_ROUTES = [
 ]
 
 
-def make_config(api_url: str, state_dir: str | None = None) -> Config:
+def make_config(api_url: str, state_dir: str | None = None, tvs=TVS, **more) -> Config:
     return Config(
         api_url=api_url,
         token=fakes.TOKEN,
         origin=ORIGIN,
         password_hash=auth.hash_password(PASSWORD),
-        tvs=TVS,
+        tvs=tvs,
         host="127.0.0.1",
         port=8080,
         state_dir=state_dir,
+        **more,
     )
 
 
@@ -62,7 +63,7 @@ class BrowserSettingsTests(IsolatedAsyncioTestCase):
     status = ta.AppTests.status
     wait_status = ta.AppTests.wait_status
 
-    async def start(self, tv, *, state_dir=None, api_url=None, pairing_ttl=120.0):
+    async def start(self, tv, *, state_dir=None, api_url=None, pairing_ttl=120.0, **config):
         self.relay = SyntheticRelay()
         relay_server = TestServer(self.relay.app())
         await relay_server.start_server()
@@ -71,7 +72,7 @@ class BrowserSettingsTests(IsolatedAsyncioTestCase):
         relay_session = aiohttp.ClientSession()
         self.addAsyncCleanup(relay_session.close)
         app = create_app(
-            make_config(api_url or self.relay_url, state_dir), tv, relay_session=relay_session,
+            make_config(api_url or self.relay_url, state_dir, **config), tv, relay_session=relay_session,
             ready_timeout=0.5, poll_interval=0.01, pairing_ttl=pairing_ttl,
         )
         client = TestClient(TestServer(app))
@@ -391,6 +392,23 @@ class BrowserSettingsTests(IsolatedAsyncioTestCase):
         self.assertEqual(session["tvs"], [{"id": "living-room", "name": "Living Room", "kind": "appletv"}])
         resp = await client.delete("/api/tvs/living-room", headers=headers)
         self.assertEqual((resp.status, (await resp.json())["error"]["code"]), (409, "last_tv"))
+
+    async def test_an_empty_list_when_allowed_survives_a_restart_and_takes_a_first_tv(self):
+        directory = self.state_dir()
+        client = await self.start(FakeTv([TvState.IDLE]), state_dir=directory, tvs=(), allow_no_tvs=True)
+        cookie, csrf = await self.login(client)
+        session = await (await client.get("/api/session", headers={"Cookie": cookie})).json()
+        self.assertEqual((session["tvs"], session["allowNoTvs"]), ([], True))
+        write_tvs(directory, TVS[:1])
+        client = await self.start(FakeTv([TvState.IDLE]), state_dir=directory, tvs=(), allow_no_tvs=True)
+        cookie, csrf = await self.login(client)
+        resp = await client.delete(f"/api/tvs/{TVS[0].id}", headers=self.auth(cookie, csrf))
+        self.assertEqual((resp.status, await resp.json()), (200, {"tvs": []}))
+        self.assertEqual(Path(directory, "tvs.json").read_text(encoding="utf-8").strip(), "[]")
+        resp = await client.post("/api/cast", json={"tv": TVS[0].id, "url": "https://example.com/show"}, headers=self.auth(cookie, csrf))
+        self.assertEqual(resp.status, 400)
+        with self.assertRaises(ConfigError):  # the same folder without the setting
+            await self.start(FakeTv([TvState.IDLE]), state_dir=directory)
 
     async def test_delete_tv_right_after_stop_is_not_blocked_by_ended_cast(self):
         client = await self.start(FakeTv([TvState.IDLE]), state_dir=self.state_dir())

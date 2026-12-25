@@ -53,6 +53,15 @@ class ConfigTestCase(unittest.TestCase):
 
 
 class LoadConfigTests(ConfigTestCase):
+    def test_no_tvs_only_with_the_setting(self):
+        none = self.write_tvs([])
+        config = load_config(self.env(BEAMOS_TVS_FILE=none, BEAMOS_ALLOW_NO_TVS="1"))
+        self.assertEqual((config.tvs, config.allow_no_tvs), ((), True))
+        self.assertFalse(load_config(self.env()).allow_no_tvs)
+        for value in (None, "", "0", "true"):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "1 to 8"):
+                load_config(self.env(BEAMOS_TVS_FILE=none, BEAMOS_ALLOW_NO_TVS=value))
+
     def test_valid_round_trip_with_defaults(self):
         tvs_path = self.write_tvs([TV_A, TV_B])
         env = self.env(BEAMOS_TVS_FILE=tvs_path)
@@ -189,6 +198,9 @@ class ParseTvsTests(ConfigTestCase):
         self.assert_tv_error("[]", "1 to 8")
         nine = [{**TV_A, "id": f"tv-{i}"} for i in range(9)]
         self.assert_tv_error(nine, "1 to 8")
+        self.assertEqual(parse_tvs("[]", allow_none=True), ())
+        with self.assertRaisesRegex(ConfigError, "1 to 8"):
+            parse_tvs(json.dumps(nine), allow_none=True)
 
     def test_not_json_or_not_array(self):
         self.assert_tv_error("{not json CREDS-SHOULD-NOT-APPEAR", "not valid JSON")

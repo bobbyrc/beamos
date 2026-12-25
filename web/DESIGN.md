@@ -403,7 +403,8 @@ inline confirmation, `Remove Office? You will need to pair it again to cast to i
 Chromecast, `…add it again…`; a Roku and a Fire TV get the Apple TV wording) with `Remove` (danger) and `Keep`. No dialog: the confirmation
 sits where the person tapped and names the TV. The server refuses to remove a TV that is in use
 (`Stop the cast on Office first.`) or the last TV; with one TV, the row shows `The only TV can't
-be removed.` instead of the button.
+be removed.` instead of the button. Where an empty list is allowed (`BEAMOS_ALLOW_NO_TVS`), the last TV has the
+button too, and Watch then says `Add your TV` and where to do it; `Cast` answers `Add a TV in Settings first.`
 
 **Fire TV** is a two-step panel, `Add Fire TV`, in the style of the Apple TV panel. Its icon is the Amazon logo, and its kind is always written out beside it. The TV needs a setting turned on before it can be added, so step 1 explains that setting before it asks for any field:
 

@@ -225,7 +225,8 @@ async def session_info(request: web.Request) -> web.Response:
     if session is None:
         return web.json_response({"authenticated": False})
     tvs = [{"id": tv.id, "name": tv.name, "kind": tv.kind} for tv in request.app[STATE].tvs]
-    return web.json_response({"authenticated": True, "csrfToken": session.csrf, "tvs": tvs, "canSave": request.app[STATE].can_save})
+    return web.json_response({"authenticated": True, "csrfToken": session.csrf, "tvs": tvs, "canSave": request.app[STATE].can_save,
+                              **({"allowNoTvs": True} if request.app[STATE].allow_no_tvs else {})})
 
 
 async def login(request: web.Request) -> web.Response:
@@ -788,7 +789,7 @@ async def tv_delete(request: web.Request) -> web.Response:
         raise _Refused(err(404, "unknown_tv", "That TV isn't in the list."))
     if request.app[CAST].tv_in_use(tv_id) or request.app[PAIRINGS].tv_id == tv_id:
         raise _Refused(err(409, "tv_in_use", _SETTINGS_MESSAGES["tv_in_use"]))
-    if len(state.tvs) == 1:
+    if len(state.tvs) == 1 and not state.allow_no_tvs:
         raise _Refused(err(409, "last_tv", _SETTINGS_MESSAGES["last_tv"]))
     _save_tvs(request.app, [t for t in state.tvs if t.id != tv_id])
     await _apply_clients(request.app)
@@ -1132,7 +1133,7 @@ def create_app(
     check_ttl: float = CHECK_TTL,
     plugin_store: Path | None = None,
 ) -> web.Application:
-    state = SavedState(config.state_dir, config.password_hash, config.tvs)  # ConfigError propagates to serve()
+    state = SavedState(config.state_dir, config.password_hash, config.tvs, allow_no_tvs=config.allow_no_tvs)  # ConfigError propagates to serve()
     app = web.Application(client_max_size=16 * 1024, middlewares=[security_headers, plugin_routes])
     app[CONFIG] = config
     app[STATE] = state
