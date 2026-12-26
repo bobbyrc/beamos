@@ -47,6 +47,7 @@ public class MainActivity extends Activity implements Orders.Screen, Orders.Stor
     private static final int SURFACE = 0xff1f2633;
     private static final long UNUSED_MS = 30_000;
     private static final long CONNECTED_MS = 4_000;
+    private static final long CONTACT_MS = 15_000;
     private static final long LEAVE_MS = 1_000; // an order to play something else may follow a stop at once
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -60,6 +61,7 @@ public class MainActivity extends Activity implements Orders.Screen, Orders.Stor
     private Server server;
     private TextView codeText;
     private Runnable back; // what the Back key does on this screen, or null to leave
+    private Contact contact;
     private long video; // the number of the play whose page is shown, or 0
 
     @Override
@@ -131,6 +133,11 @@ public class MainActivity extends Activity implements Orders.Screen, Orders.Stor
             video = number;
             web.requestFocus();
             web.loadUrl(url);
+            if (contact != null) contact.interrupt();
+            contact = new Contact(url, CONTACT_MS, SystemClock::elapsedRealtime, () -> ui.post(() -> {
+                if (video == number) closeVideo();
+            }));
+            contact.start();
         });
     }
 
@@ -370,6 +377,7 @@ public class MainActivity extends Activity implements Orders.Screen, Orders.Stor
     @Override
     protected void onDestroy() {
         ui.removeCallbacksAndMessages(null);
+        if (contact != null) contact.interrupt();
         pairing.close();
         if (server != null) server.close();
         web.destroy();

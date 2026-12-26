@@ -6,5 +6,5 @@ cd "$(dirname "$0")"
 export JAVA="$JAVA_HOME/bin/java" CLASSES
 CLASSES=$(mktemp -d)
 trap 'rm -r "${CLASSES:?}"' EXIT
-"$JAVA_HOME/bin/javac" -Xlint:all,-serial -Werror --release 11 -encoding UTF-8 -d "$CLASSES" src/io/github/bobbyrc/beamos/tv/{Wire,Keys,Pairing,Orders,Server}.java test/TestTv.java
+"$JAVA_HOME/bin/javac" -Xlint:all,-serial -Werror --release 11 -encoding UTF-8 -d "$CLASSES" src/io/github/bobbyrc/beamos/tv/{Wire,Keys,Pairing,Orders,Server,Contact}.java test/TestTv.java
 PYTHONPATH=../web "${PYTHON:-python3}" test/test_app.py "$@"

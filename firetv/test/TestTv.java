@@ -65,6 +65,9 @@ final class TestTv {
             } else if (line.startsWith("ended ")) { // the video before the current one: "ended -1"
                 orders.ended(playing + Long.parseLong(line.substring(6)));
                 System.out.println("ok");
+            } else if (line.startsWith("watch ")) {
+                new Contact(line.substring(6), 20, TestTv::now, () -> shown = "gone").start();
+                System.out.println("ok");
             } else if (line.equals("names")) {
                 System.out.println(orders.names().values());
             } else if (line.equals("remove first")) {
