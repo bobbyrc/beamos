@@ -48,7 +48,7 @@ function fakeChromium({ launchReject = false, launchHold = null, handlerWorks = 
       await onGoto(page);
     },
     async close() { page.closed = true; },
-    async waitForRequest() { if (!handlerWorks) throw new Error('timeout'); },
+    async waitForEvent() { if (!handlerWorks) throw new Error('timeout'); },
     async evaluate(_fn, link) { state.opened.push(link); },
   });
   const chromium = {
@@ -567,6 +567,29 @@ const page = async (g, html) => {
     : route.fulfill({ contentType: 'text/html', body: html })));
   await g.page.goto('https://page.example/');
 };
+
+test('real complete chromium: nothing of the proof is left when the browser is handed over', { skip: !complete() }, async () => {
+  const { chromium } = require('playwright');
+  const slow = {
+    executablePath: () => chromium.executablePath(),
+    launchPersistentContext: async (...args) => {
+      const context = await chromium.launchPersistentContext(...args), route = context.route.bind(context);
+      context.route = (pattern, handler) => route(pattern, r => {
+        const fulfill = r.fulfill.bind(r);
+        r.fulfill = async answer => { await new Promise(resolve => setTimeout(resolve, 200)); return fulfill(answer); };
+        return handler(r);
+      });
+      return context;
+    },
+  };
+  const g = await launchGuarded({ chromium: slow, resolve: async () => true });
+  try {
+    const seen = [];
+    for (const event of ['request', 'requestfailed', 'requestfinished']) g.context.on(event, r => seen.push([event, r.url()]));
+    await new Promise(resolve => setTimeout(resolve, 600));
+    assert.deepEqual(seen, []);
+  } finally { await g.close(); }
+});
 
 test('real chromium: a page that needs a PDF viewer finds one in the complete browser and not in the shell', { skip: !hasBrowser() }, async () => {
   const g = await launchGuarded({ chromium: require('playwright').chromium, resolve: async () => true });
