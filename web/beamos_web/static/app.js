@@ -31,6 +31,10 @@
     loginForm: byId("login-form"),
     loginApp: byId("login-app"),
     appNotice: byId("app-notice"),
+    updated: byId("updated"),
+    updatedText: byId("updated-text"),
+    updatedPlays: byId("updated-plays"),
+    updatedReload: byId("updated-reload"),
     password: byId("password"),
     loginError: byId("login-error"),
     loginSubmit: byId("login-submit"),
@@ -954,6 +958,21 @@
     }
   }
 
+  // The server has other page files than the ones this tab loaded. It never reloads by itself: something may play here.
+  function showUpdated(page) {
+    var loaded = document.documentElement.getAttribute("data-page");
+    var old = !!(loaded && page && page !== loaded);
+    setHiddenIfChanged(el.updated, !old);
+    setTimeout(function () { // a screen reader reads a text only when it comes after the place that shows it
+      setTextIfChanged(el.updatedText, old ? "Beamos was updated." : "");
+    }, 100);
+    setTextIfChanged(el.updatedPlays, BW.player.shown() ? "Reloading stops what plays on this device." : "");
+  }
+
+  el.updatedReload.addEventListener("click", function () {
+    location.reload();
+  });
+
   async function poll() {
     if (!appShown || pollInFlight) {
       return;
@@ -981,6 +1000,7 @@
       lastOk = Date.now();
       setFailing(false);
       render(res.data);
+      showUpdated(res.data.page);
     } catch (err) {
       if (appShown && gen === generation) {
         setFailing(true);
