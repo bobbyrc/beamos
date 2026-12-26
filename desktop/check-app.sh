@@ -84,5 +84,40 @@ sleep 2
 open "$app"
 wait_for "a closed window comes back signed in" signed_in 2
 
+# The menu opens only for a real click, so this moves the pointer.
+from_menu() {
+  osascript -l JavaScript - "$1" <<'JS'
+ObjC.import('CoreGraphics')
+function run([entry]) {
+  const app = Application('System Events').processes.whose({ bundleIdentifier: 'io.github.bobbyrc.beamos' })[0]
+  const icon = app.menuBars[1].menuBarItems[0], [x, y] = icon.position(), [width, height] = icon.size()
+  for (const type of [$.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp]) {
+    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, type, $.CGPointMake(x + width / 2, y + height / 2), $.kCGMouseButtonLeft))
+    delay(0.1)
+  }
+  delay(0.5)
+  $.CGWarpMouseCursorPosition($.CGPointMake(300, 300)) // on the icon it brings up a tooltip, which counts as a window
+  icon.menus[0].menuItems.byName(entry).click()
+}
+JS
+}
+in_front() {
+  [ "$(osascript -e 'tell application "System Events" to tell (first process whose frontmost is true) to get {bundle identifier, value of attribute "AXMinimized" of (value of attribute "AXFocusedWindow")}')" = "io.github.bobbyrc.beamos, false" ]
+}
+other_app() { osascript -e 'tell application "Finder" to activate'; sleep 2; ! in_front; }
+wait_for "another app is in front" other_app
+from_menu "Open Beamos"
+wait_for "the menu brings the window to the front" in_front
+osascript -e 'tell application "System Events" to tell (first process whose bundle identifier is "io.github.bobbyrc.beamos") to set value of attribute "AXMinimized" of window 1 to true'
+wait_for "another app is in front" other_app
+from_menu "Open Beamos"
+wait_for "and a minimised one" in_front
+sleep 2 # until it is out of the Dock
+press "close button"
+wait_for "another app is in front" other_app
+from_menu "Open Beamos"
+wait_for "and a closed one" in_front
+wait_for "which is signed in" signed_in 3
+
 osascript -e 'quit app id "io.github.bobbyrc.beamos"'
 wait_for "quitting leaves no process" gone
