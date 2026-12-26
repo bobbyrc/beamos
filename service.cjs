@@ -884,6 +884,7 @@ if (require.main === module) {
     await service.close();
     process.exit(0);
   };
+  require('./relay-browser.cjs').removeLeftProfiles();
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
   service.listen().then(
