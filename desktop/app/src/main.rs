@@ -16,6 +16,8 @@ use std::{
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 #[cfg(target_os = "macos")]
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+#[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
 use tauri::{
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder,
@@ -128,8 +130,10 @@ fn show(app: &AppHandle, url: Url) {
             }
             NewWindowResponse::Deny
         });
-    if window.build().is_err() {
-        eprintln!("cannot open the window"); // without the error, which could hold the address
+    match window.build() {
+        // The app was only an icon until now, so macOS leaves the window behind the app in use.
+        Ok(window) => drop(window.set_focus()),
+        Err(_) => eprintln!("cannot open the window"), // without the error, which could hold the address
     }
 }
 
@@ -165,6 +169,9 @@ fn open(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.set_focus();
+        #[cfg(target_os = "macos")] // set_focus does nothing while the window still comes out of the Dock
+        #[allow(deprecated)] // macOS 13 needs this option, later ones ignore it
+        NSRunningApplication::currentApplication().activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
         return;
     }
     if !app.state::<Starter>().send("open") {
@@ -204,8 +211,13 @@ fn main() {
                 .item(&MenuItemBuilder::with_id("updates", "Check for Updates").build(app)?)
                 .item(&MenuItemBuilder::with_id("quit", "Quit Beamos").build(app)?)
                 .build()?;
+            // macOS uses only the shape of this one, and colours it for the menu bar. Windows shows its own as it is.
+            #[cfg(target_os = "macos")]
+            let icon = include_bytes!("../icons/tray-template.png");
+            #[cfg(windows)]
+            let icon = include_bytes!("../icons/tray.png");
             TrayIconBuilder::new()
-                .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+                .icon_templated(Image::from_bytes(icon)?)
                 .tooltip("Beamos")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {

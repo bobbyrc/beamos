@@ -22,6 +22,7 @@ The files below are derived from the originals. Some are used by the app.
 | `web/beamos_web/static/favicon.ico` | `favicon/favicon.ico` | Copied byte for byte. Contains 16, 32 and 48 pixel sizes. |
 | `web/beamos_web/static/android-chrome-192x192.png`, `web/beamos_web/static/android-chrome-512x512.png` | `favicon/` of the same names | Copied byte for byte. |
 | `web/beamos_web/static/beamos-icon-top.svg` | `svg/beamos-icon-top.svg` | Copied byte for byte. |
+| `desktop/app/icons/tray-template.png` | The shapes of `svg/beamos-icon-top.svg`, all in black, without the background | 44 by 44, transparent, with the viewBox `40 20 471 471`. macOS uses only its shape for the menu bar icon and chooses the colour. |
 
 ## Fonts
 
