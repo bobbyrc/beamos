@@ -121,6 +121,11 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.code, "wrong_code")
         self.assertEqual((self.tv.wrong, self.tv.keys), (1, {}))
 
+    async def test_a_name_that_the_tv_would_refuse(self):
+        for name in ("", "x" * 41, "a\nb", "\ud800"):
+            with self.assertRaisesRegex(PairError, "name of this Beamos"):
+                await self.pair(name=name)
+
     async def test_no_code_on_the_screen(self):
         self.tv.code = None
         with self.assertRaises(ApprovalError) as caught:

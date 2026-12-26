@@ -8,14 +8,14 @@ Version 1. How a Beamos server pairs with the app on a TV and gives it orders. N
 
 - `fields(a, b, …)`: each part as its length in 4 bytes, big endian, followed by the part.
 - `HMAC(key, data)`: HMAC-SHA256. `random(n)`: n bytes from the system's secure random source.
-- Texts are UTF-8. Bytes in a body or header are lowercase hex; capital letters are refused.
+- Texts are UTF-8. Keys, ids, numbers and proofs in a body or header are written as lowercase hex; capital letters are refused.
 - A name is 1 to 40 Unicode code points, not trimmed or normalised, without unpaired surrogates, without control characters (U+0000–001F, U+007F–009F) and without characters that change the writing direction (U+202A–202E, U+2066–2069).
 
 ## Transport
 
 Plain HTTP/1.1 on TCP port 18790, open only while the app is open. One request per connection. A `POST` has a `Content-Length`; chunked bodies are refused.
 
-Bodies, in both directions, are `application/x-www-form-urlencoded`: empty, or 1 to 16 `name=value` pairs joined by `&`. Letters, digits and `*-._~` stand for themselves, `+` for a space, and every other byte is `%` with two hex digits. Anything else, a name that appears twice, or bytes that are not UTF-8 make the body invalid. Unknown names are ignored, and so is `Content-Type`.
+Bodies, in both directions, are `application/x-www-form-urlencoded`: empty, or 1 to 16 `name=value` pairs joined by `&`. Letters, digits and `*-._~` stand for themselves, `+` for a space, and every other byte is `%` with two hex digits, capital or small. An escape that was not needed, such as `%41`, is accepted. Anything else, an empty name, a name that appears twice, or bytes that are not UTF-8 make the body invalid. Unknown names are ignored, and so is `Content-Type`.
 
 The TV checks every request in this order:
 
@@ -47,7 +47,7 @@ Beamos starts only when it has the code, so both messages follow each other at o
 
 1. `POST /v1/pair/start` with `key`, a fresh P-256 public key B (65 bytes, uncompressed), and `name`, the name of this Beamos.
 2. The TV answers 200 with `key`, its own fresh public key T for this attempt, `tv`, `attempt` = `random(16)`, and `name`.
-3. `POST /v1/pair/finish` with `attempt` and `proof` = `HMAC(k1, H)`. The TV checks it and answers 200.
+3. `POST /v1/pair/finish`, from the same address, with `attempt` and `proof` = `HMAC(k1, H)`. The TV checks it and answers 200.
 4. Beamos sends a `state` [order](#orders) with the new keys. The right proof on the order makes the TV save the pairing, and the right proof on the answer makes Beamos save it.
 
 Each side refuses a public key that is not a point on the curve. Both compute:
@@ -71,7 +71,7 @@ Somebody who plays the TV towards Beamos receives message 3 and can test guesses
 
 **Life of a code.** 5 minutes, or until a pairing is saved. While the app still shows the pairing screen, a new code follows. A code does not end after wrong proofs: the limit per address and PBKDF2, one at a time, allow far too few guesses, and otherwise anybody could change the code while a person types it.
 
-**Life of an attempt.** It belongs to the code that was shown at `start` and ends with it. It waits 30 seconds for `finish`, counted until that request has arrived, and takes one valid `finish`, right or wrong. After a right one it no longer depends on the code, and waits 60 seconds for the first proved order, still not saved. It pushes out no saved pairing before that. A pairing that fails, or that either side abandons, leaves nothing stored.
+**Life of an attempt.** It belongs to the code that was shown at `start` and ends with it. It waits 30 seconds for `finish`, and the code must still be alive then; both count when that request has arrived. It takes one valid `finish`, right or wrong. After a right one it waits 60 seconds for the first proved order, still not saved. It pushes out no saved pairing before that. A pairing that fails, or that either side abandons, leaves nothing stored. One exception cannot be avoided: when the answer to the first order is lost, the TV can keep a pairing that Beamos does not have. The person can remove it there.
 
 Beamos sends the `state` order also when no answer to `finish` arrives.
 
@@ -97,8 +97,8 @@ The method and the path are ASCII, exactly as sent. The path has no query. The p
 
 The TV carries out orders one after another. Steps 2 to 5 of one order are finished before another order begins them.
 
-1. A header is missing or not valid: 400. It takes the pairing id only to find the keys. Unknown id or wrong proof: 401. Neither has a proof. Nothing else of the request is read before this.
-2. The proof equals that of the last order it carried out for this pairing: it sends the same answer again and does nothing. So a repeated copy never looks like an order that was refused.
+1. A header is missing or not valid: 400. It takes the pairing id only to find the keys. Unknown id or wrong proof: 401. Neither has a proof. Nothing else of the request is read before this. If the keys belong to an attempt with a right `finish`, the TV saves the pairing now, whatever the later steps answer.
+2. The proof equals that of the last order of this pairing that reached step 4, also one answered with an error: it sends the same answer again and does nothing. So a repeated copy never looks like an order that was refused.
 3. The number is not valid: 409 with `error=number` and the current `number`.
 4. It makes all numbers void.
 5. It carries out the order. A body or field that is not valid: 400 with `error=form`.
@@ -107,7 +107,7 @@ Every answer from step 2 on has the header `X-Beamos-Proof` = `HMAC(answer key, 
 
 Beamos sends one order at a time to a TV. After a proved `error=number` it sends the order again with the new number and a new nonce, at most 3 times in all. A 401 makes Beamos say that the TV needs pairing; somebody in the network can cause that message, and nothing more.
 
-**One-time number.** `random(16)`, valid for less than 20 seconds from the moment it was made, by a clock that also runs while the TV sleeps. When the newest number is 10 seconds old or older and one is needed for an answer, the TV makes a new one; the one before stays valid for the rest of its 20 seconds. Making numbers void (step 4) covers both. So an order that somebody holds back is worthless after 20 seconds.
+**One-time number.** `random(16)`, valid for less than 20 seconds from the moment it was made, by a clock that also runs while the TV sleeps. When one is needed for an answer, and there is none or the newest is 10 seconds old or older, the TV makes a new one; the one before stays valid for the rest of its 20 seconds. Making all void (step 4) leaves none. So an order that somebody holds back is worthless after 20 seconds.
 
 | Path | Body | Answer |
 |---|---|---|
@@ -120,7 +120,7 @@ Beamos sends one order at a time to a TV. After a proved `error=number` it sends
 
 ## Pairings on the TV
 
-The TV keeps the 8 pairings that were used last. It shows their names, and the person can remove each. The keys are in the app's private storage and are left out of backups.
+The TV keeps the 8 pairings that were used last. Used means saved, or an order that reached step 4. It shows their names, and the person can remove each. The keys are in the app's private storage and are left out of backups.
 
 ## Limits
 
@@ -134,9 +134,9 @@ A client that sends nothing, or too much, must not keep out another one.
 | Open connections of one address | 4; the next one is closed at once |
 | Open connections in all | 32; the one that has waited longest for its request is closed, or the new one if all have sent theirs |
 | Attempts before `finish` | 1 per address, a new one replaces it; 8 in all, the oldest goes |
-| Tries of one address | 5 valid `finish` in a minute, counted from the first and when the request arrives, then 429 for `start` and `finish`. A right proof is taken off again |
+| Tries of one address | 5 `finish` for an open attempt in a minute, counted from the first and when the request arrives, then 429 for `start` and `finish`. A right proof is taken off again |
 | `finish` that wait for PBKDF2 | 1 per address, 8 in all, then 429 |
-| PBKDF2 | one at a time, only for an open attempt |
+| PBKDF2 | one at a time, only for an open attempt. It must take less than 2 seconds on the slowest TV, so that 8 waiting ones fit in Beamos' 20 seconds |
 | Attempts with a right proof | 8, the oldest goes |
 | Beamos waits for an answer | 5 seconds, for `finish` 20 seconds |
 

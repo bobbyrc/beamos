@@ -145,7 +145,11 @@ async def hello(host: str, port: int = PORT) -> Hello:
 async def pair(host: str, code: str, name: str, port: int = PORT) -> tuple[str, Keys]:
     """Pairs with the TV that shows the code; returns the TV's name and the keys. ApprovalError: the TV refused."""
     code = read_code(code)
-    read_name({"name": name})
+    try:
+        read_name({"name": name})
+        name.encode()
+    except ValueError:
+        raise PairError("The name of this Beamos is not valid.") from None
     own = ec.generate_private_key(_CURVE)
     public = public_bytes(own)
     status, _, body = await _send(host, port, "POST", "/v1/pair/start", {"key": public.hex(), "name": name})
