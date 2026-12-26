@@ -28,6 +28,7 @@ Devices import only the leaf modules `tv`, `files` and `relay`, and each other (
 | `pairing` | `PairStep`s that pair the TV, in order. | `()` |
 | `add_timeout` | Seconds `identify` may take when adding the TV with no key. `None`: the kind is paired, not added. | `None` |
 | `early_launch` | `True`: the player is opened while the stream still starts, and shows the "Starting stream" screen until then. `False` turns this off for the kind: the player is opened when the stream is ready. | `True` |
+| `resume_wakes` | `True`: "asleep" can also mean that our app is closed, so a resume may wake the TV too. | `False` |
 | `messages` | Error texts that differ for this kind while a pairing starts or waits for approval, by error code. Adding by address and PIN errors use the shared texts. | `{}` |
 | `cast_messages` | Cast error texts only this kind can cause, by error code. | `{}` |
 | `hooks` | Optional controller methods this kind has (see below). | `()` |
@@ -49,6 +50,18 @@ Devices import only the leaf modules `tv`, `files` and `relay`, and each other (
 - `approval`: `False` (default): the viewer types the PIN shown on the TV. `True`: the viewer chooses Allow on the TV.
 - `ttl`: seconds the TV waits. `None` (default): the server's PIN limit.
 - `next`: the protocol of the step that follows, or `None`.
+
+## What a cast may interrupt
+
+A cast never takes the screen from something else: `check` and `launch_if_idle` report a busy TV, and nothing is sent to it.
+
+The exception is a Fire TV with the Beamos app (`firetvapp`). A cast to it takes over the screen at once, also when another
+app plays something there. Only a cast or a move that a person starts does this. An API client that starts or resumes a cast
+counts as a person. A retry, a recovery or an automatic restart of a stream never opens the app over something else.
+
+How the code keeps this: the controller reports a closed app as asleep, and `wake` opens it. Only a new cast, a move or a
+resume calls `check` and `wake`. A recovery calls `launch_if_idle` and `replay`, which find the app closed and stop there. When
+the app is open and shows another Beamos' video, only the first launch after a `check` takes over.
 
 ## Optional controller hooks
 

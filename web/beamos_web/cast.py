@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Sequence
 from beamos_web import devices
 from beamos_web.config import needs_airplay
 from beamos_web.relay import RelayClient, RelayError
-from beamos_web.tv import TvCheck, TvCommandFailed, TvNeedsPairing, TvState, TvUnreachable, TvWakeRefused
+from beamos_web.tv import TvAppClosed, TvCheck, TvCommandFailed, TvNeedsPairing, TvState, TvUnreachable, TvWakeRefused
 
 if TYPE_CHECKING:
     from beamos_web.config import TvConfig
@@ -862,7 +862,7 @@ class CastManager:
             self._saved(st)
         check = await self._tv_call(st, self._launch(tv, playlist), "launch_failed")
         if check.state is TvState.ASLEEP:
-            if st["resume"]:
+            if st["resume"] and not devices.of(tv).resume_wakes:
                 raise self._tv_failure(st, "tv_asleep")
             await self._wake(st, tv)
             st["phase"] = "launching"
@@ -882,7 +882,7 @@ class CastManager:
             tv = found
             check = await self._tv_call(st, self._check_tv(tv), "tv_unknown")
         if check.state is TvState.ASLEEP:
-            if st["resume"]:
+            if st["resume"] and not devices.of(tv).resume_wakes:
                 raise self._tv_failure(st, "tv_asleep")
             self._mark(st, "tv_checked")
             await self._wake(st, tv)
@@ -976,6 +976,8 @@ class CastManager:
             raise self._tv_failure(st, "tv_unreachable")
         except TvWakeRefused:
             raise self._tv_failure(st, "tv_wake_refused")
+        except TvAppClosed:
+            raise self._tv_failure(st, "tv_app_closed")
         except TvCommandFailed:
             raise self._tv_failure(st, command_code)
 
@@ -1098,6 +1100,8 @@ class CastManager:
             raise _MoveFailed("tv_unreachable")
         except TvWakeRefused:
             raise _MoveFailed("tv_wake_refused")
+        except TvAppClosed:
+            raise _MoveFailed("tv_app_closed")
         except TvCommandFailed:
             raise _MoveFailed(command_code)
 

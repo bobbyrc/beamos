@@ -788,6 +788,24 @@ Pairing:
   dropped. An already accepted key succeeds the same way without a prompt. `approved()` never blocks for more than a moment.
 - `close()` cancels the tasks and closes the sessions, and never raises.
 
+### `devices/firetvapp.py`
+
+A Fire TV with the Beamos app, `kind` `firetvapp`. Orders follow `firetv/PROTOCOL.md` (`devices/firetvlink.py`), one at a time
+for each TV. It is not in `DEVICES` yet: that comes with its panel in Settings.
+
+- The TVs file has the TV's id as `identifier` and the three keys, in hex, as `credentials`.
+- The app closes after each video. **Closed** means: the TV answers `GET :8009/apps/Beamos` (DIAL, the TV's way to open an app by
+  name) and the app does not answer twice. No answer from either is `TvUnreachable`.
+- `check`: closed is `ASLEEP`; open is `IDLE`, whatever it plays. See "What a cast may interrupt" in `DEVICES.md`.
+- `wake`: `POST :8009/apps/Beamos` without data, then waits up to 20 s for the app. Otherwise `TvAppClosed` (`tv_app_closed`).
+- `launch_if_idle`: a `play` order, then waits up to 15 s for the page's first report to the relay. The app closes when the page
+  does not load: `launch_failed`. A closed app is `ASLEEP`; another Beamos' video is `BUSY` unless a person started this.
+- `playback`: the app says whether it plays this Beamos' video. If not, or closed, or no longer paired: `stopped`. If so, the
+  page's report decides; none for 15 s is `buffering`.
+- `end`, `home`: a `stop` order. It ends only this Beamos' video.
+
+Tests: `tests/test_firetvapp.py`, whole casts against `tests/fake_firetvapp.py`.
+
 ### `devices/roku.py`
 
 `RokuController` implements `TvController` for `kind` `roku`. Control is ECP, the External Control Protocol: Roku's HTTP control on TCP 8060, which needs no key. Playback is `AirPlayController` (`devices/airplay.py`) with the Apple TV config. Ports 7000 and 8060 keep answering in standby.
@@ -1045,6 +1063,7 @@ Error messages (exact copy, `<TV>` is the TV name):
 | `tv_needs_pairing` | `<TV> needs to be paired again before it can play. Open Settings and choose Pair again.` (raised at once for an Apple TV without `airplay_credentials`; nothing is started, woken or sent) |
 | `tv_lost` | `Lost the connection to <TV> and couldn't get the video back on it.` (recovery gave up; the relay stream is stopped) |
 | `tv_wake_refused` | `<TV> didn't wake up. Turn it on with its remote, then try again. To let Beamos turn it on, allow Network access on the Roku in Settings › System › Advanced system settings › Control by mobile apps.` (a Roku not on 8 s after the first AirPlay launch; its session is closed; see `roku.py`) |
+| `tv_app_closed` | `Open Beamos on <TV>, then cast again.` (a Fire TV on which the Beamos app did not open within 20 s; see `firetvapp.py`) |
 
 ### `discovery.py` (the address search; knows nothing about saved TVs)
 
@@ -1552,7 +1571,8 @@ closes the player and a resume starts it again; on a Fire TV it sends Home, whic
 - **Resume** (owned cast in `paused` only): a new job under the same `castId`: relay precheck, TV
   check, a fresh `POST /streams` with the kept URL (a fresh extraction, a new `streamId`, starting
   at the current live edge; missed content is skipped, nothing is replayed), wait for ready, then
-  `launch_if_idle`. No wake: an asleep TV fails `tv_asleep`. Any failure (busy, unknown, asleep,
+  `launch_if_idle`. No wake: an asleep TV fails `tv_asleep`. Only a kind with `resume_wakes` is woken, because the pause
+  closed its app. Any failure (busy, unknown, asleep,
   relay busy, stream failure, timeout) stops the job's own new stream (scoped) and returns the cast
   to `paused` with `error` set, so the client may retry. Starting playback again can take as long
   as a first cast.
