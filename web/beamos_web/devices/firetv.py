@@ -257,7 +257,7 @@ class _Report:
     received: float  # controller clock when the page sent it
 
 
-def _parse_report(player: Any, now: float) -> _Report | None:
+def parse_report(player: Any, now: float) -> _Report | None:
     if not isinstance(player, dict):
         return None
 
@@ -433,7 +433,7 @@ class FireTvController:
 
     async def _report(self, tv: Any, playlist: str | None) -> _Report | None:
         body = await self._body()
-        rep = _parse_report(body.get("player"), self._clock())
+        rep = parse_report(body.get("player"), self._clock())
         if rep is not None and rep.peer != tv.host:
             if tv.id not in self._other_logged:
                 self._other_logged.add(tv.id)
@@ -449,7 +449,7 @@ class FireTvController:
         return self._seen.get(tv.id)
 
     async def _newest_page(self, tv: Any) -> float:
-        rep = _parse_report((await self._body()).get("player"), self._clock())
+        rep = parse_report((await self._body()).get("player"), self._clock())
         return rep.page if rep is not None and rep.peer == tv.host else 0
 
     async def _baseline_for(self, tv: Any) -> float:

@@ -207,7 +207,8 @@ paths:
         under the same `castId`: relay check, TV check, a fresh stream from the kept link (new
         `streamId`, starting at the current live edge, so missed content is skipped), then
         the TV is handed the stream (a new AirPlay session) only if it is idle. Resume never wakes the TV. An
-        asleep TV fails with `tv_asleep`. Starting playback can take as long as a first cast.
+        asleep TV fails with `tv_asleep`. A Fire TV with the Beamos app is the exception: the pause closed
+        the app, so a resume opens it again. Starting playback can take as long as a first cast.
 
         Any failure (busy, unknown, asleep, relay busy, stream failure, timeout) stops the
         job's own new stream and returns the cast to `paused` with `error` set, so the client
@@ -339,6 +340,7 @@ components:
         - tv_wake_failed
         - tv_asleep
         - tv_wake_refused  # a Roku was not on 8 s after the first AirPlay launch; the cast fails and nothing more is sent
+        - tv_app_closed  # the Beamos app on a Fire TV did not open; nothing more is sent
         - tv_needs_pairing  # the Apple TV has no AirPlay pairing; nothing is started or sent
         - tv_lost  # the AirPlay session could not be recovered within 2 minutes; the stream is stopped
         - launch_failed

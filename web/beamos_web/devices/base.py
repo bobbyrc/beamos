@@ -53,6 +53,9 @@ class Device:
     # False: this kind opens it only when the stream is ready.
     early_launch = True
 
+    # True: "asleep" can also mean that our app is closed, which a pause does, so a resume may wake the TV too.
+    resume_wakes = False
+
     messages: Mapping[str, str] = {}  # texts that differ while a pairing starts or waits for approval, by error code
     cast_messages: Mapping[str, str] = {}  # cast error texts only this kind can cause, by error code
 

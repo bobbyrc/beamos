@@ -74,6 +74,10 @@ class TvWakeRefused(TvCommandFailed):
     """The TV is asleep, refused the wake command, and AirPlay did not wake it either."""
 
 
+class TvAppClosed(TvCommandFailed):
+    """The Beamos app on the TV is closed and did not open."""
+
+
 class PairError(Exception):
     """A pairing step failed; the message never contains secrets."""
 
