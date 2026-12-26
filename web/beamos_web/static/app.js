@@ -755,7 +755,7 @@
         detail = "It didn't answer at its usual address.";
       } else if (cast.waitingFor === "browser") {
         title = "Getting a browser for this page\u2026";
-        detail = "This happens once. The video then starts on " + tv + " by itself. You can close this page.";
+        detail = "This happens once. " + ((BW.device(cast.tv && cast.tv.kind) || BW.devices[0]).afterWait || "The video then starts on " + tv + " by itself.") + " You can close this page.";
       } else if (phase === "checking_tv") {
         title = "Checking " + tv + "\u2026";
         detail = "Making sure nothing is playing.";

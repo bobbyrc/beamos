@@ -304,9 +304,9 @@ test('the steps of a starting cast only move forward', () => withPage({}, async 
 }));
 
 test('a cast that waits for a browser says so, also while its TV is checked', () => withPage({}, async page => {
-  let phase = 'checking_tv', waitingFor = 'browser';
+  let phase = 'checking_tv', waitingFor = 'browser', kind = 'appletv';
   await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-    cast: { phase, tv: { id: 'a', name: 'Den', kind: 'appletv' }, streamId: 's1', error: null, waitedSeconds: 0, screen: null, waitingFor },
+    cast: { phase, tv: { id: 'a', name: 'Den', kind }, streamId: 's1', error: null, waitedSeconds: 0, screen: null, waitingFor },
     relay: { reachable: true, state: 'starting', streamId: 's1', error: null } }) }));
   for (phase of ['checking_tv', 'waiting_for_stream']) {
     await page.waitForFunction(() => document.getElementById('status-title').textContent === 'Getting a browser for this page…');
@@ -314,6 +314,8 @@ test('a cast that waits for a browser says so, also while its TV is checked', ()
     assert.equal(await page.locator('#status-seconds').textContent(), '');
     assert.equal(await page.locator('#stop').isVisible(), true);
   }
+  kind = 'firetvapp';
+  await page.waitForFunction(() => document.getElementById('status-detail').textContent === "This happens once. If the video doesn't start by itself then, cast again. You can close this page.");
   waitingFor = null;
   await page.waitForFunction(() => document.getElementById('status-title').textContent === 'Waiting for the stream…');
 }));

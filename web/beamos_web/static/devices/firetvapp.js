@@ -10,6 +10,7 @@
     label: "Fire TV",
     icon: "firetv",
     playing: "Playing in the Beamos app on the TV.",
+    afterWait: "If the video doesn't start by itself then, cast again.", // the app closes when it has nothing to play
     setup: function (ui) {
       return ui.pinPanel({
         title: "Add Fire TV",

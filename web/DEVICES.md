@@ -107,6 +107,7 @@ BW.registerDevice({ kind, label, icon, playing, setup })
 - `label`: the shown name.
 - `icon`: the symbol id in `index.html` without the `i-` prefix.
 - `playing`: the sentence shown while the TV plays.
+- `afterWait` (optional): replaces "The video then starts on <TV> by itself." while the desktop app downloads a browser.
 - `setup(ui)`: called once by `settings.js`. It returns the panel `{ el, open(found), resume(), clear(), reset() }`.
   Without `resume`, the kind is added, not paired (Chromecast is added by address).
 - `ui.pinPanel({ title, steps, hostHelp, note, body, unreachable, code })` builds the PIN panel that Apple TV, Roku and the Fire TV app share.

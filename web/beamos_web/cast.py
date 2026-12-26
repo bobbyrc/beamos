@@ -663,16 +663,17 @@ class CastManager:
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
-    async def _end_quietly(self, tv: TvConfig, st: dict) -> None:
+    async def _end_quietly(self, tv: TvConfig, st: dict) -> bool:
         try:
             left = await asyncio.wait_for(self._tv.end(tv), self._tv_timeout)
         except Exception:
             log.warning("cast tv=%s end_failed", tv.id)
             st["closed"] = None  # a later stop may try again
-            return
+            return False
         if left is None or st["phase"] == "paused":  # nothing ended here, or paused: an earlier answer stands
-            return
+            return True
         st["leftOpen"] = tv.name if left is True else None  # this cast's own state, never a newer cast's
+        return True
 
     async def _clients_applied(self) -> bool:
         """Runs the before-launch hook; False means the relay's allowed-devices list is not in place."""
@@ -928,12 +929,13 @@ class CastManager:
         accepted = self._clock()
         deadline = accepted + self._ready_timeout
         leaving: asyncio.Task | None = None
-        read_at = accepted
+        read_at = close_at = accepted
+        waits = False  # whether the last reading said so: time without an answer from the relay counts
         try:
             while True:
                 if st["resume"]:
                     self._check_lifetime(st)
-                if st["waitingFor"]:  # the relay ends this wait after 10 minutes, and its time does not count
+                if waits:  # the relay ends this wait after 10 minutes, and its time does not count
                     accepted += self._clock() - read_at
                     deadline += self._clock() - read_at
                 read_at = self._clock()
@@ -945,7 +947,10 @@ class CastManager:
                         leaving = asyncio.get_running_loop().create_task(self._until_viewer_leaves(st, tv))
                 if leaving is not None and leaving.done():
                     leaving.result()
-                    raise _ViewerLeft()
+                    if not st["waitingFor"]:
+                        raise _ViewerLeft()
+                    st["launched"], leaving = False, None  # our own close, although the TV's answer to it was lost
+                    self._saved(st)
                 try:
                     body = await self._relay.current()
                 except RelayError:
@@ -957,15 +962,17 @@ class CastManager:
                     raise _Failed("stream_replaced")
                 if state == "failed":
                     raise _Failed("stream_failed", body.get("error"))
+                waits = body is not None and body.get("waitingFor") == "browser"
                 if body is not None:
-                    st["waitingFor"] = "browser" if body.get("waitingFor") == "browser" else None
-                if st["waitingFor"]:
+                    st["waitingFor"] = "browser" if waits else None
+                if waits:
                     st["late"] = True
-                    if tv is not None and st["launched"]:  # the starting screen would stay for minutes
-                        leaving.cancel()
-                        await asyncio.gather(leaving, return_exceptions=True)
-                        leaving = None
-                        await self._close_for_wait(st, tv)
+                    if leaving is not None and self._clock() >= close_at:  # the starting screen would stay for minutes
+                        close_at = self._clock() + self._monitor_interval
+                        if await self._close_for_wait(st, tv):
+                            leaving.cancel()
+                            await asyncio.gather(leaving, return_exceptions=True)
+                            leaving = None
                 if state == "ready":
                     if tv is not None:
                         return tv, body.get("playlistUrl")
@@ -981,11 +988,14 @@ class CastManager:
                 leaving.cancel()
                 await asyncio.gather(leaving, return_exceptions=True)
 
-    async def _close_for_wait(self, st: dict, tv: TvConfig) -> None:
-        """Takes the starting screen off the TV. Awaited, so that it cannot end what a later launch opens."""
-        await self._end_quietly(tv, st)
-        st["launched"], st["leftOpen"], st["closed"] = False, None, None
+    async def _close_for_wait(self, st: dict, tv: TvConfig) -> bool:
+        """Takes the starting screen off the TV. Awaited, so that it cannot end what a later launch opens.
+        False: the TV did not do it, so its player is still ours and goes on when the stream is ready."""
+        if not await self._end_quietly(tv, st):
+            return False
+        st["launched"], st["leftOpen"] = False, None
         self._saved(st)
+        return True
 
     def _check_lifetime(self, st: dict) -> None:
         """A resume past the cast's lifetime stops before any new stream or launch, releasing its own stream."""

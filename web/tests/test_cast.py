@@ -2484,6 +2484,43 @@ class CastTests(IsolatedAsyncioTestCase):
         m.release_tv(m.stream_id)
         await self._until(lambda: len(tv.ended) == 2)  # a stop still ends the second one
 
+    async def test_a_screen_that_cannot_be_closed_goes_on_when_the_stream_is_ready(self):
+        tv = FakeTv([TvState.IDLE])
+        m = await self.launched_early(tv)
+        tries = []
+
+        async def end(_):
+            tries.append(1)
+            raise TvUnreachable("busy")
+
+        with mock.patch.object(tv, "end", end):
+            self.relay.waiting = True
+            await self._until(lambda: len(tries) > 1)  # tried again
+            self.arrives()
+            self.assertEqual((await settle(m))["phase"], "playing")
+        self.assertEqual(tv.launch_calls, 1)
+
+    async def test_a_close_whose_answer_was_lost_is_not_a_viewer_who_left(self):
+        tv = FakeTv([TvState.IDLE])
+        m = await self.launched_early(tv)
+
+        async def end(_):
+            tv.playbacks = [Playback("stopped")]
+            raise TvUnreachable("no answer")
+
+        with mock.patch.object(tv, "end", end):
+            self.relay.waiting = True
+            await self._until(lambda: not m._state["launched"])
+        tv.playbacks = []
+        self.arrives()
+        self.assertEqual((await settle(m))["phase"], "playing")
+        self.assertEqual(tv.launch_calls, 2)
+
+    async def test_a_relay_that_no_longer_answers_ends_the_wait(self):
+        m = await self.waiting(FakeTv([TvState.IDLE]))
+        with mock.patch.object(m._relay, "current", side_effect=RelayError("relay_unreachable")):
+            self.assertEqual((await settle(m))["error"]["code"], "stream_timeout")
+
     async def test_a_browser_that_cannot_be_downloaded(self):
         m = await self.waiting(FakeTv([TvState.IDLE]))
         self.relay.waiting, self.relay.fail_with = False, "browser_missing"
