@@ -10,6 +10,8 @@ This folder makes the app that runs Beamos on one computer, without a server or 
 
 The relay opens web pages in a hidden Chromium, the complete one. The app downloads it with Playwright when it starts for the first time, or after an update that needs another version: about 200 MB, and 400 MB on the disk of a Mac. The page shows the progress. Earlier versions of the app used the smaller headless shell. The app removes it once the complete Chromium is there and nothing plays.
 
+Some pages need Firefox. The app downloads Playwright's Firefox when a page first needs it: about 115 MB on a Mac and 135 MB on Windows, and 305 MB on the disk of a Mac. The relay asks for it with the empty file `wanted-firefox` in the browser folder. The file stays, so an update of the app that needs another version of Firefox downloads that at its start.
+
 The app keeps settings, plugins and that browser in `~/Library/Application Support/io.github.bobbyrc.beamos` and its log in `~/Library/Logs/io.github.bobbyrc.beamos`. On Windows both are in `%LOCALAPPDATA%\io.github.bobbyrc.beamos`. The installer there needs no administrator, and it is not signed.
 
 ## Updates

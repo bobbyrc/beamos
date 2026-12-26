@@ -80,6 +80,7 @@ script:
         not_live: the source is not live
         blocked_address: the URL points to a blocked address
         browser_unavailable: the relay's browser could not start
+        browser_missing: the browser that this page needs could not be downloaded
     sequence:
       - if: "{{ player not in allowed_players }}"
         then:

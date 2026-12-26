@@ -248,7 +248,8 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
             await asyncio.to_thread(until, lambda: "30%" in browser.notice)
             (self.dir / "works").touch()
             (self.dir / "go").touch()
-            await job
+            await asyncio.to_thread(until, lambda: not shell.exists())
+            job.cancel()  # it now waits for a page that needs Firefox
 
         sleep = asyncio.sleep
         with mock.patch.object(starter, "NODE", str(self.node)), mock.patch.object(starter.asyncio, "sleep", lambda s: sleep(min(s, 0.5))):
@@ -256,6 +257,41 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
         self.assertIsNone(browser.notice)
         self.assertEqual(casts, [])
         self.assertEqual([p.name for p in (self.dir / "browser").iterdir()], ["chromium-1"])
+
+    def test_firefox_is_downloaded_only_when_a_page_needs_it_and_after_the_first_browser(self):
+        executable(self.node, f"""#!{sys.executable}
+import os, sys
+here = os.path.dirname(sys.argv[0])
+with open(here + "/asked", "a") as f:
+    f.write(" ".join(sys.argv[2:]) + "\\n")
+if sys.argv[-1] == "firefox":
+    print("|===        |  30% of 115 MiB", flush=True)
+    sys.exit(0 if os.path.exists(here + "/works") else 1)
+""")
+        asked = lambda: (self.dir / "asked").read_text().splitlines() if (self.dir / "asked").exists() else []
+        (self.dir / "browser").mkdir()
+        browser = starter.Browser(self.dir / "browser")
+        notices = set()
+
+        async def scenario():
+            job = asyncio.create_task(browser.run(wait=0.1))
+            await asyncio.to_thread(until, asked)
+            await asyncio.sleep(1)
+            self.assertEqual(asked(), ["install --no-shell chromium"])
+            browser.wanted.touch()
+            await asyncio.to_thread(until, lambda: notices.add(browser.notice) or len(asked()) > 2)
+            (self.dir / "works").touch()
+            await job
+
+        with mock.patch.object(starter, "NODE", str(self.node)):
+            asyncio.run(scenario())
+        self.assertEqual(set(asked()[1:]), {"install firefox"})
+        self.assertIn("Beamos could not download the second browser, which some web pages need. It will try again by itself.", notices)
+        self.assertIsNone(browser.notice)
+        (self.dir / "asked").unlink()  # the next start of the app
+        with mock.patch.object(starter, "NODE", str(self.node)):
+            asyncio.run(starter.Browser(self.dir / "browser").run())
+        self.assertEqual(asked(), ["install --no-shell chromium", "install firefox"])
 
     def test_the_window_hears_what_plays_before_it_is_asked_to_install_and_while_it_waits(self):
         updates = starter.Updates()

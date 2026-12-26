@@ -22,8 +22,28 @@ function browserChannel(env = process.env) {
 }
 
 // Playwright writes the marker after it has unpacked everything.
-function unpacked(chromium) {
-  return fs.existsSync(chromium.executablePath().replace(/([\\/]chromium-\d+)[\\/].*/, '$1/INSTALLATION_COMPLETE'));
+function unpacked(browserType) {
+  return fs.existsSync(browserType.executablePath().replace(/([\\/](chromium|firefox)-\d+)[\\/].*/, '$1/INSTALLATION_COMPLETE'));
+}
+
+// The desktop app downloads Firefox when a page first needs it. The file BEAMOS_BROWSER_WANTED asks the app for it, also after a restart.
+async function waitForFirefox(firefox, { signal, diag, wanted = process.env.BEAMOS_BROWSER_WANTED, limitMs = 600000, everyMs = 500 }) {
+  if (unpacked(firefox)) return;
+  if (!wanted) throw coded('browser_unavailable');
+  try {
+    fs.writeFileSync(wanted, '');
+  } catch {
+    throw coded('browser_unavailable');
+  }
+  const over = diag?.wait?.('browser');
+  try {
+    for (const end = Date.now() + limitMs; !unpacked(firefox); await new Promise(resolve => setTimeout(resolve, everyMs))) {
+      if (signal?.aborted) throw coded('source_error');
+      if (Date.now() > end) throw coded('browser_missing');
+    }
+  } finally {
+    over?.();
+  }
 }
 
 // What a page can use to put a window of the operating system on the screen, although the browser itself is headless.
@@ -171,7 +191,12 @@ async function allowRequest(url, { mainNavigation = false, navigateHosts, resolv
   }
 }
 
-async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resolvesPublic, signal, diag, filter = browserFilter() }) {
+async function launchGuarded({ browser: name, chromium, firefox, navigateHosts, resolve = resolvesPublic, signal, diag, filter = browserFilter() }) {
+  if (name !== undefined) {
+    if (name !== 'firefox') throw coded('browser_unavailable');
+    firefox ??= require('playwright').firefox;
+    await waitForFirefox(firefox, { signal, diag });
+  }
   const pendingLookups = new Map();
   const resolvePending = hostname => {
     let pending = pendingLookups.get(hostname);
@@ -511,4 +536,4 @@ async function discoverHls(opts) {
   return (await discoverCandidates(opts))[0] ?? null;
 }
 
-module.exports = { FIREFOX_PREFS, removeLeftProfiles, allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo };
+module.exports = { FIREFOX_PREFS, waitForFirefox, removeLeftProfiles, allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo };
