@@ -63,7 +63,8 @@ async function launchComplete(chromium, options) {
 // The harmless scheme goes first: without the handler, trying mailto: would itself open the mail program.
 async function proveHandler(page) {
   for (const link of ['web+beamos:x', 'mailto:x']) {
-    const caught = page.waitForRequest(request => request.url() === `${NOWHERE}?u=${encodeURIComponent(link)}`, { timeout: 15000 });
+    // The answer 204 ends the request as failed. Before that it is not over, and whoever gets the page would still see it end.
+    const caught = page.waitForEvent('requestfailed', { predicate: request => request.url() === `${NOWHERE}?u=${encodeURIComponent(link)}`, timeout: 15000 });
     await Promise.all([caught, page.evaluate(url => { location.href = url; }, link)]);
   }
 }
