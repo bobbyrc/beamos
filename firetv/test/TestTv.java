@@ -71,7 +71,7 @@ final class TestTv {
                 orders.remove(orders.names().keySet().iterator().next());
                 System.out.println("ok");
             } else if (line.equals("stored")) {
-                System.out.println(stored == null ? 0 : stored.split("\n", -1).length - 1);
+                System.out.println(stored == null || stored.isEmpty() ? 0 : stored.split("\n").length);
             }
         }
         server.close();
@@ -101,7 +101,7 @@ final class TestTv {
         }, new Orders.Store() {
             @Override
             public String load() {
-                return stored;
+                return stored != null && stored.endsWith("\n") ? stored + "    " : stored; // Android's preferences file does this
             }
 
             @Override
