@@ -1328,6 +1328,38 @@ describe('this device', () => {
     assert.deepEqual(server.stops, ['s1']);
   }));
 
+  test('the position stays at the end while live, and never goes back while it plays behind live', () => withDevice({}, async page => {
+    await choose(page);
+    await play(page);
+    await moving(page);
+    const watch = () => page.evaluate(() => new Promise(done => {
+      const video = document.getElementById('player-video'), at = document.getElementById('player-position'), seen = [];
+      const note = () => setTimeout(() => seen.push([at.value / at.max, document.getElementById('player-behind').textContent]));
+      video.addEventListener('timeupdate', note);
+      setTimeout(() => { video.removeEventListener('timeupdate', note); done(seen); }, 6000);
+    }));
+    const shown = () => page.evaluate(() => { const at = document.getElementById('player-position'); return [at.max - at.value, document.getElementById('player-behind').textContent, at.getAttribute('aria-valuetext')]; });
+    const live = await watch();
+    assert.ok(live.length > 10);
+    assert.ok(live.every(([at, text]) => at === 1 && text === ''), JSON.stringify(live));
+
+    await page.locator('#player-position').focus();
+    const before = await page.evaluate(() => document.getElementById('player-video').currentTime);
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+    assert.deepEqual(await shown(), [3, '\u22120:03', '0:03 behind live']);
+    assert.ok(await page.evaluate(() => document.getElementById('player-video').currentTime) < before - 1.5);
+    const behind = await watch();
+    assert.ok(behind.length > 10);
+    assert.ok(behind.every(([at, text], i) => text === '\u22120:03' && (!i || at >= behind[i - 1][0])), JSON.stringify(behind));
+
+    await page.keyboard.press('End');
+    assert.deepEqual(await shown(), [0, '', 'Live']);
+    await page.locator('#player-back').click();
+    assert.match((await shown())[2], /^0:\d\d behind live$/);
+    await page.locator('#player-live').click();
+    assert.deepEqual(await shown(), [0, '', 'Live']);
+  }));
+
   test('in the app the screen stays on while it plays, and only then', async () => {
     const init = () => {
       window.locks = 0;
