@@ -84,8 +84,10 @@ class FireTvAppController:
             return True
         return False
 
-    async def _order(self, tv: TvConfig, path: str, form: Mapping[str, str] | None = None) -> tuple[int, dict[str, str]] | None:
-        """The TV's proved answer; None when the app is not open."""
+    async def _order(self, tv: TvConfig, path: str, form: Mapping[str, str] | None = None,
+                     quick: bool = False) -> tuple[int, dict[str, str]] | None:
+        """The TV's proved answer; None when the app is not open. quick: one lost answer is enough to say so, because
+        Windows needs seconds to find a port closed."""
         host, port = self._dial(tv.host, link.PORT)
         try:
             async with self._locks.setdefault(tv.id, asyncio.Lock()):
@@ -93,16 +95,17 @@ class FireTvAppController:
         except TvNeedsPairing:
             self._refused[tv.id] = tv.credentials
             raise
-        except TvUnreachable:
-            if await self._closed(tv.host):
+        except TvUnreachable as failure:
+            quick = quick and isinstance(failure, link.NoAnswer)
+            if await (self._opens(tv.host, "GET") if quick else self._closed(tv.host)):
                 return None
             raise
         self._refused.pop(tv.id, None)
         return answer
 
-    async def _playing(self, tv: TvConfig) -> str | None:
+    async def _playing(self, tv: TvConfig, quick: bool = False) -> str | None:
         """What the app plays: none, yours or other. None when the app is not open."""
-        answer = await self._order(tv, "/v1/state")
+        answer = await self._order(tv, "/v1/state", quick=quick)
         if answer is None:
             return None
         if answer[1].get("playing") not in ("none", "yours", "other"):
@@ -112,7 +115,7 @@ class FireTvAppController:
     async def check(self, tv: TvConfig) -> TvCheck:
         """A closed app counts as asleep, so that what may wake a TV, a person's cast or move, is also what opens the app."""
         self._asked.add(tv.id)
-        playing = await self._playing(tv)
+        playing = await self._playing(tv, quick=True)  # a mistake only opens an app that is open already
         log.info("tv=%s app=%s", tv.id, playing or "closed")
         return TvCheck(TvState.ASLEEP, "unknown", None) if playing is None else TvCheck(TvState.IDLE, "on", None)
 

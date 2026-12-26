@@ -3,7 +3,6 @@ launcher and the synthetic relay."""
 
 import asyncio
 import dataclasses
-import socket
 import time
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
@@ -71,9 +70,10 @@ class FireTvAppTests(IsolatedAsyncioTestCase):
         self.app = App(self.relay)
         self.app_port = await self.app.start()
         self.addAsyncCleanup(self.app.stop)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.nobody = s.getsockname()[1]
+        # Hangs up at once: Windows needs 2 s to refuse a connection to a port that nobody has.
+        closed = await asyncio.start_server(lambda _, writer: writer.close(), "127.0.0.1", 0)
+        self.addCleanup(closed.close)
+        self.nobody = closed.sockets[0].getsockname()[1]
         self.installed = True
         self.tv_on = True
         self.launches: list[bytes] = []
@@ -204,6 +204,18 @@ class FireTvAppTests(IsolatedAsyncioTestCase):
         await self.until(lambda: len(self.app.takeovers) > 1)
         await self.until(lambda: manager.snapshot()["phase"] == "playing")
         self.assertEqual((len(self.launches), set(self.app.takeovers[1:])), (1, {"0"}))
+
+    async def test_a_cast_that_failed_before_it_played_does_not_let_a_recovery_take_over(self):
+        manager = self.build()
+        self.app.page_loads = False
+        self.relay.playlist_override, playlist = "not a playlist", self.relay.playlist_override
+        self.assertEqual((await self.cast(manager))["phase"], "failed")
+        self.assertEqual(self.app.takeovers, [])
+        self.app.page_loads, self.relay.playlist_override = True, playlist
+        self.assertEqual((await self.cast(manager))["phase"], "playing")
+        self.app.report("error")
+        await self.until(lambda: len(self.app.takeovers) > 1)
+        self.assertEqual(set(self.app.takeovers[1:]), {"0"})
 
     async def test_a_recovery_never_opens_a_closed_app(self):
         manager = self.build()

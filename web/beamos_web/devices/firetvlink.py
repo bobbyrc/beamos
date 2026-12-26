@@ -30,6 +30,10 @@ _FORM = re.compile(r"(?:(?:[A-Za-z0-9*._~+-]|%[0-9A-Fa-f]{2})+=(?:[A-Za-z0-9*._~
 _BAD_IN_NAME = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
+class NoAnswer(TvUnreachable):
+    """Nothing answered on the app's port."""
+
+
 @dataclass(frozen=True)
 class Keys:
     """What both sides keep of a pairing."""
@@ -232,4 +236,4 @@ async def _send(host: str, port: int, method: str, path: str, form: Mapping[str,
                         raise TvUnreachable("the answer is too large")
                 return resp.status, resp.headers.get("X-Beamos-Proof", ""), bytes(body)
     except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
-        raise TvUnreachable("the Beamos app does not answer") from None
+        raise NoAnswer("the Beamos app does not answer") from None
