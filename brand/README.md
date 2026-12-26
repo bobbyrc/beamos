@@ -23,6 +23,8 @@ The files below are derived from the originals. Some are used by the app.
 | `web/beamos_web/static/android-chrome-192x192.png`, `web/beamos_web/static/android-chrome-512x512.png` | `favicon/` of the same names | Copied byte for byte. |
 | `web/beamos_web/static/beamos-icon-top.svg` | `svg/beamos-icon-top.svg` | Copied byte for byte. |
 | `desktop/app/icons/tray-template.png` | The shapes of `svg/beamos-icon-top.svg`, all in black, without the background | 44 by 44, transparent, with the viewBox `40 20 471 471`. macOS uses only its shape for the menu bar icon and chooses the colour. |
+| `firetv/res/mipmap-xhdpi/icon.png` | `svg/beamos-icon-app-dark.svg` with the corner radius removed | 160 by 160, no transparency. |
+| `firetv/res/drawable-xhdpi/banner.png` | The mark and the word of `derived/beamos-logo-dark-bg-transparent.svg`, side by side on `#0B0E15` | 320 by 180, the size that Android TV asks for. |
 
 ## Fonts
 
