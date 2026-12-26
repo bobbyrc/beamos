@@ -260,10 +260,12 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
 
     def test_firefox_is_downloaded_only_when_a_page_needs_it_and_after_the_first_browser(self):
         executable(self.node, f"""#!{sys.executable}
-import os, sys
+import os, sys, time
 here = os.path.dirname(sys.argv[0])
 with open(here + "/asked", "a") as f:
     f.write(" ".join(sys.argv[2:]) + "\\n")
+while sys.argv[-1] == "chromium" and not os.path.exists(here + "/go"):
+    time.sleep(0.02)
 if sys.argv[-1] == "firefox":
     print("|===        |  30% of 115 MiB", flush=True)
     sys.exit(0 if os.path.exists(here + "/works") else 1)
@@ -276,7 +278,8 @@ if sys.argv[-1] == "firefox":
         async def scenario():
             job = asyncio.create_task(browser.run(wait=0.1))
             await asyncio.to_thread(until, asked)
-            await asyncio.sleep(1)
+            (self.dir / "go").touch()
+            await asyncio.sleep(1.5)
             self.assertEqual(asked(), ["install --no-shell chromium"])
             browser.wanted.touch()
             await asyncio.to_thread(until, lambda: notices.add(browser.notice) or len(asked()) > 2)
@@ -288,9 +291,19 @@ if sys.argv[-1] == "firefox":
         self.assertEqual(set(asked()[1:]), {"install firefox"})
         self.assertIn("Beamos could not download the second browser, which some web pages need. It will try again by itself.", notices)
         self.assertIsNone(browser.notice)
-        (self.dir / "asked").unlink()  # the next start of the app
+        for name in ("asked", "go"):
+            (self.dir / name).unlink()
+
+        async def next_start():
+            job = asyncio.create_task(starter.Browser(self.dir / "browser").run())
+            await asyncio.to_thread(until, asked)
+            await asyncio.sleep(1.5)
+            self.assertEqual(asked(), ["install --no-shell chromium"])  # never both at once
+            (self.dir / "go").touch()
+            await job
+
         with mock.patch.object(starter, "NODE", str(self.node)):
-            asyncio.run(starter.Browser(self.dir / "browser").run())
+            asyncio.run(next_start())
         self.assertEqual(asked(), ["install --no-shell chromium", "install firefox"])
 
     def test_the_window_hears_what_plays_before_it_is_asked_to_install_and_while_it_waits(self):

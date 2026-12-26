@@ -2103,6 +2103,8 @@ test('a start that waits for a browser says so, and the time does not count', as
     const started = (await api('POST', '/streams', { json: { url: OK } })).body;
     assert.ok(started.earlyPlaylistUrl);
     advance(70000);
+    given.diag.wait('https://ok.example/secret'); // only what core knows
+    assert.equal((await api('GET', '/streams/current')).body.waitingFor, undefined);
     const over = given.diag.wait('browser');
     advance(500000);
     service.tick();

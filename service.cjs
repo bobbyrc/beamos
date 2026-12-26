@@ -272,7 +272,7 @@ function createService(options) {
 
     // A start that waits for something slow, such as a download. Its time does not count. Returns the function that ends the wait.
     function wait(s, what) {
-      if (stream !== s || state !== 'starting' || s.waitingFor) return () => {};
+      if (stream !== s || state !== 'starting' || s.waitingFor || what !== 'browser') return () => {};
       const began = now();
       s.waitingFor = what;
       log('waiting', { for: what });

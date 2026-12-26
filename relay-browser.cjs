@@ -216,6 +216,7 @@ async function launchGuarded({ browser: name, chromium, firefox, navigateHosts, 
     let channel = browserChannel();
     if (channel === 'chromium' && !firefox && !unpacked(chromium)) channel = undefined; // an app that had the shell keeps using it until then
     complete = channel === 'chromium' && !firefox;
+    if (filter && firefox && !unpacked(firefox)) throw coded('browser_unavailable'); // the app may be unpacking it now
     if (filter) port = await filter();
     // <-loopback> also sends loopback and link-local addresses to the filter, which Chromium would otherwise reach directly.
     const args = filter ? [...CHROME_ARGS, `--proxy-server=http://127.0.0.1:${port}`, '--proxy-bypass-list=<-loopback>'] : CHROME_ARGS;

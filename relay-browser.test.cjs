@@ -256,12 +256,22 @@ test('BEAMOS_BROWSER_FILTER: unset changes nothing, 1 adds the proxy, anything e
   await assert.rejects(args({ filter: async () => { throw new Error('no port'); } }), { code: 'browser_unavailable' });
 });
 
-test('Firefox: as before without the filter, and never without its profile when the filter is on', async () => {
+test('Firefox: as before without the filter, and never without its profile when the filter is on', async t => {
   const { chromium } = fakeChromium(), launched = [];
-  const firefox = { launch: async opts => { launched.push(opts); return chromium.launch(opts); }, launchPersistentContext: async () => { throw new Error('no profile'); } };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beamos-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const folder = path.join(dir, 'firefox-1234');
+  let profiles = 0;
+  const firefox = { executablePath: () => path.join(folder, 'firefox', 'firefox'), launch: async opts => { launched.push(opts); return chromium.launch(opts); }, launchPersistentContext: async () => { profiles++; throw new Error('no profile'); } };
   await launchGuarded({ firefox, resolve: fakeResolve });
   assert.deepEqual(launched, [{ headless: true, env: browserEnv(), firefoxUserPrefs: { 'media.peerconnection.enabled': false } }]);
-  await assert.rejects(launchGuarded({ firefox, resolve: fakeResolve, filter: async () => 1 }), { code: 'browser_unavailable' });
+  const refused = () => assert.rejects(launchGuarded({ firefox, resolve: fakeResolve, filter: async () => 1 }), { code: 'browser_unavailable' });
+  await refused();
+  assert.equal(profiles, 0, 'not while it is unpacked only in part');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'INSTALLATION_COMPLETE'), '');
+  await refused();
+  assert.equal(profiles, 1);
   assert.equal(launched.length, 1);
 });
 
@@ -916,5 +926,15 @@ test('Firefox by name: starts when it is there, is waited for only when somebody
 
   const { chromium } = fakeChromium();
   await launchGuarded({ browser: 'firefox', firefox: { ...firefox, launch: chromium.launch }, resolve: fakeResolve });
+  fs.rmSync(folder, { recursive: true });
+  fs.rmSync(wanted);
+  process.env.BEAMOS_BROWSER_WANTED = wanted;
+  t.after(() => { delete process.env.BEAMOS_BROWSER_WANTED; });
+  const leaving = new AbortController();
+  const started = launchGuarded({ browser: 'firefox', firefox, diag, signal: leaving.signal, resolve: fakeResolve });
+  leaving.abort();
+  await assert.rejects(started, { code: 'source_error' });
+  assert.equal(fs.existsSync(wanted), true);
+  assert.equal(calls.length, 8);
   await assert.rejects(launchGuarded({ browser: 'other', chromium, resolve: fakeResolve }), { code: 'browser_unavailable' });
 });

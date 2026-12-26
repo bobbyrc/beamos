@@ -173,7 +173,7 @@ Firefox: the opt-in Chrome image (`Containerfile.chrome`) also holds Playwright'
 - In the desktop app, and not there: the call waits for the download. Pass `diag`, which tells the stream that it waits, so that the time does not count against the start. Pass `signal`, which ends the wait when the stream stops. After 10 minutes it rejects with `browser_missing`; the download goes on.
 - In an image without Firefox: it rejects at once with `browser_unavailable`. An older core does the same, so one `catch` that falls back to Chromium covers both. Do not fall back after `source_error` or `browser_missing`.
 
-A plugin can also check that `core.playwright().firefox.executablePath()` exists and pass `{ firefox: core.playwright().firefox }`. That never waits and never causes a download.
+A plugin can also check that `core.playwright().firefox.executablePath()` exists and pass `{ firefox: core.playwright().firefox }`. That never waits and never causes a download. In the desktop app it is refused with `browser_unavailable` until the download is complete.
 
 ## 6. Installing
 

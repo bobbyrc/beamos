@@ -55,7 +55,7 @@ after(() => Promise.all([...opened].map(one => one.close().catch(() => {}))));
 function firefoxWith({ prefs = {}, env = {}, profile = () => {} } = {}) {
   const more = options => ({ ...options, env: { ...options.env, ...env }, firefoxUserPrefs: { ...options.firefoxUserPrefs, ...prefs } });
   const kept = async starting => { const started = await starting; opened.add(started); return started; };
-  return { launch: options => kept(firefox.launch(more(options))), launchPersistentContext: (dir, options) => { profile(dir); return kept(firefox.launchPersistentContext(dir, more(options))); } };
+  return { executablePath: () => program, launch: options => kept(firefox.launch(more(options))), launchPersistentContext: (dir, options) => { profile(dir); return kept(firefox.launchPersistentContext(dir, more(options))); } };
 }
 
 // A filter that keeps what it was asked, serves site.example from this computer, and connects nowhere else.
