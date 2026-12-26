@@ -1,0 +1,26 @@
+# One worked example of PROTOCOL.md, UTF-8, `name = value`. Every key here is for tests only.
+beamos private key = f36c8b8513667507b44052a25823a6e3d9acd7c7b6a78fd067224ce01e636e6b
+beamos public key = 045ec9e95e85b23348e5972c5a7ed21fa3cd471851639c8bc129c2e44b042e1ae92eb64db8663475c7ff30b12f16fab98908c4a19dea7d3ec211493b27457d78cc
+beamos name = Beamos im Büro
+tv private key = fa76ffd7854cdb501b2f0e6d04b862149b4de0b047910bc6d059f196555ee915
+tv public key = 049c0b350a19281d6a82127c7cccfa09e25b1e67b18ffb1073f43ab73ff55904c35f2f8700b0b823e2ab87b8ba28b7d95d0305a32d7b5f6855b42fd7b6089a72a9
+tv id = c6ec7786372ec6a880c14214375f8d89
+attempt = d1f87d23ab7d574f597234dfe316275a
+tv name = Living Room TV
+code = K7MP4XQR
+transcript = 8c36902524d491aabbaca852343c6523df94a0f35069e6733bb9182d6f0c2178
+shared secret = 42f3b1c1abb2c4349528668f4171e5234f83783e4d5a841a73791db2c90a7e4c
+slow hash = 262ffffcc7f42a02d12296863f3a1a1a3d85978243f362af29b6e99527fa1d9a
+finish proof = 59b03d9b3529306d62a66f75b105b90e982472d8515948f9017351d64be87f7a
+pairing id = 965c4e50921bd5e2c3da923581db8d21
+order key = 26b50e9a089fb48be4798a124a6717856c0215c65fd99d3615d3cc3fae609409
+answer key = 5b59814674010a673cb384df1e70f650d6d3c401d609b0a98c1b72714eb54060
+order method = POST
+order path = /v1/play
+order number = 6432be12b3f12595a095ceac9913c3bd
+order nonce = 59857136ec33dd104486724a3382ef56
+order body = url=http%3A%2F%2F192.0.2.1%3A18763%2Fabababababababababababababababababababababababababababababababab%2Fplayer&takeover=0
+order proof = 6741af4c38f7b898c4bf0a33b705f2b5fb5f0ada3d493e545c82d0e3641aef51
+answer status = 409
+answer body = error=busy
+answer proof = db784e748775a116ff965f03906af93508ee5309081c07f0f6ed7dcfb2c4bc2b
