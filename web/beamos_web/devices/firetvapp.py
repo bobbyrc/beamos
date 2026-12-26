@@ -1,10 +1,11 @@
 """Fire TV through the Beamos app on it: orders by firetv/PROTOCOL.md, and DIAL, the TV's own way to open an app by name.
-The app shows the relay's player page and closes after each video, so between casts nothing answers on its port.
-
-Not in DEVICES yet: a kind is registered together with its panel in Settings."""
+The app shows the relay's player page and closes after each video, so between casts nothing answers on its port."""
 
 import asyncio
+import dataclasses
 import logging
+import platform
+import re
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -12,10 +13,21 @@ from typing import Any
 import aiohttp
 
 from beamos_web.devices import firetvlink as link
-from beamos_web.devices.base import Device
+from beamos_web.devices.base import Device, Found, PairStep, clean_name
 from beamos_web.devices.firetv import STALE_AFTER, parse_report, player_url
 from beamos_web.relay import RelayError
-from beamos_web.tv import Playback, TvAppClosed, TvCheck, TvCommandFailed, TvConfig, TvNeedsPairing, TvState, TvUnreachable
+from beamos_web.tv import (
+    ApprovalError,
+    PairError,
+    Playback,
+    TvAppClosed,
+    TvCheck,
+    TvCommandFailed,
+    TvConfig,
+    TvNeedsPairing,
+    TvState,
+    TvUnreachable,
+)
 
 log = logging.getLogger("beamos_web")
 
@@ -37,6 +49,33 @@ def _keys(tv: TvConfig) -> link.Keys:
     if (len(tv_id), len(raw)) != (16, sum(_KEY_SIZES)):
         raise TvNeedsPairing("the saved keys are not valid")
     return link.Keys(tv_id, raw[:16], raw[16:48], raw[48:])
+
+
+def _own_name() -> str:
+    """How the TV lists this Beamos. A container's name is only an id."""
+    name = platform.node().split(".")[0]
+    return "Beamos" if re.fullmatch("[0-9a-f]{12}", name) else clean_name(name) or "Beamos"
+
+
+class AppPairing:
+    """The TV shows its code all the time, so nothing is open on the TV between start and finish."""
+
+    def __init__(self, tv: bytes, host: str, port: int) -> None:
+        self.identifier = tv.hex()
+        self._address = host, port
+
+    async def finish(self, pin: str) -> str:
+        try:
+            link.read_code(pin)
+        except PairError:
+            raise ApprovalError("bad_pin") from None
+        host, port = self._address
+        _, keys = await link.pair(host, pin, _own_name(), port)
+        self.identifier = keys.tv.hex()
+        return credentials(keys)
+
+    async def close(self) -> None:
+        pass
 
 
 def _direct(host: str, port: int) -> tuple[str, int]:
@@ -119,21 +158,29 @@ class FireTvAppController:
         log.info("tv=%s app=%s", tv.id, playing or "closed")
         return TvCheck(TvState.ASLEEP, "unknown", None) if playing is None else TvCheck(TvState.IDLE, "on", None)
 
-    async def wake(self, tv: TvConfig) -> None:
-        """Opens the app, over whatever is on the screen."""
+    async def _open_app(self, host: str) -> link.Hello:
+        """Opens the app, over whatever is on the screen, and waits until it answers."""
         until = self._clock() + self._open_wait
-        opened = await self._opens(tv.host, "POST")
-        log.info("tv=%s app=%s", tv.id, "opening" if opened else "not_opened")
+        opened = await self._opens(host, "POST")
         while opened and self._clock() < until:
             try:
-                seen = await link.hello(*self._dial(tv.host, link.PORT))
+                return await link.hello(*self._dial(host, link.PORT))
             except TvUnreachable:
                 await asyncio.sleep(self._poll)
-                continue
-            if seen.tv != _keys(tv).tv:
-                raise TvUnreachable("another TV has this address")
-            return
         raise TvAppClosed("the app did not open")
+
+    async def wake(self, tv: TvConfig) -> None:
+        log.info("tv=%s app=opening", tv.id)
+        if (await self._open_app(tv.host)).tv != _keys(tv).tv:
+            raise TvUnreachable("another TV has this address")
+
+    async def start_pairing(self, host: str, protocol: str) -> AppPairing:
+        at = self._dial(host, link.PORT)
+        try:
+            seen = await link.hello(*at)
+        except TvUnreachable:
+            seen = await self._open_app(host)
+        return AppPairing(seen.tv, *at)
 
     async def _report(self, tv: TvConfig) -> Any:
         """The newest report of the player page on this TV; None when there is none since our last play."""
@@ -195,14 +242,47 @@ class FireTvAppController:
         await self.end(tv)
 
 
+async def probe(net: Any, host: str, timeout: float, slots: asyncio.Semaphore) -> link.Hello | None:
+    async with slots:
+        body = await net.get("http", host, link.PORT, "/v1/hello", {"X-Beamos": "1"}, timeout)
+    try:
+        return link.read_hello(body) if body else None
+    except ValueError:
+        return None
+
+
 class FireTvApp(Device):
+    """Found only while the app is open: a closed app does not answer, and a Fire TV does not say that it has it."""
+
     kind = "firetvapp"
     label = "Fire TV"
+    replaces = "firetv"
+    pairing = (PairStep("firetvapp", code=True, ttl=300),)
+    messages = {
+        "tv_unreachable": "The Beamos app on the TV doesn't answer. Open it there, then try again.",
+        "bad_pin": "Enter the 8 letters and digits shown on the TV. The code has no 0, O, 1 or I.",
+    }
     required = ("id", "name", "host", "identifier", "credentials", "kind")
     cast_messages = {"tv_app_closed": "Open Beamos on <TV>, then cast again."}
     resume_wakes = True
     hooks = ("use_relay", "needs_pairing")
     compare_ids = False
+    ports = (link.PORT,)
+    probe = staticmethod(probe)
 
     def controller(self, state_dir: str | None) -> FireTvAppController:
         return FireTvAppController()
+
+    async def match(self, net, host, replies, saved, slots) -> Found | None:
+        seen = replies[self.probe]
+        return seen and Found(self.kind, host, name=clean_name(seen.name) or self.label, device_id=seen.tv.hex())
+
+    async def read_id(self, net, host, slots) -> str | None:
+        seen = await self.probe(net, host, net.connect_timeout, slots)
+        return seen and seen.tv.hex()
+
+    def paired(self, entry, protocol, identifier, credentials, saved) -> TvConfig:
+        return dataclasses.replace(self.keyless(entry), identifier=identifier, credentials=credentials)
+
+
+DEVICE = FireTvApp()

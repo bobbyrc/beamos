@@ -121,10 +121,10 @@ TVs file: a JSON array of 1 to 8 objects, order kept for display:
 ```
 
 `id` matches `^[a-z0-9-]{1,32}$` and is unique; `host` is unique; `name` is 1–40 characters; `host` is an IPv4
-address. Optional `kind` is `appletv` (the default when absent), `chromecast`, `firetv` or `roku`. An Apple TV entry
+address. Optional `kind` is `appletv` (the default when absent), `chromecast`, `firetv`, `firetvapp` or `roku`. An Apple TV entry
 needs `identifier` and `credentials` (non-empty strings), and may have optional `companion_port`, an
 integer 1–65535 for an already-paired TV that mDNS discovery can't reach (e.g. across VLANs). A
-Chromecast entry is exactly `{"id","name","host","kind":"chromecast"}`, and a Fire TV entry is exactly `{"id","name","host","kind":"firetv"}`, both with no credentials. A Roku entry is exactly `{"id","name","host","kind":"roku"}`, with an optional `airplay_credentials` (secret) and no `identifier`, `credentials` or `companion_port`. An
+Chromecast entry is exactly `{"id","name","host","kind":"chromecast"}`, and a Fire TV entry is exactly `{"id","name","host","kind":"firetv"}`, both with no credentials. A Roku entry is exactly `{"id","name","host","kind":"roku"}`, with an optional `airplay_credentials` (secret) and no `identifier`, `credentials` or `companion_port`. A Fire TV with the Beamos app is exactly `{"id","name","host","identifier","credentials","kind":"firetvapp"}` (`credentials` is secret). An
 explicit `"kind": "appletv"` is accepted, but `tvs_to_json` does not write it back. A list without `kind` reads every entry as an Apple TV, and `tvs_to_json` writes it back without `kind`. Startup fails with a message naming
 the bad field (never printing values) when anything is invalid.
 
@@ -152,7 +152,7 @@ Package `web/beamos_web/`. Tests in `web/tests/`, run with
 class TvConfig:
     id: str; name: str; host: str; identifier: str; credentials: str
     companion_port: int | None = None
-    kind: str = "appletv"    # "appletv" | "chromecast" | "firetv" | "roku" (Chromecast, Fire TV and Roku have empty identifier and credentials)
+    kind: str = "appletv"    # "appletv" | "chromecast" | "firetv" | "firetvapp" | "roku" (Chromecast, Fire TV over ADB and Roku have empty identifier and credentials)
     airplay_credentials: str | None = field(default=None, repr=False)   # Apple TV and Roku only; LAST field
     # repr must not include credentials: use field(repr=False) for credentials
 
@@ -791,11 +791,16 @@ Pairing:
 ### `devices/firetvapp.py`
 
 A Fire TV with the Beamos app, `kind` `firetvapp`. Orders follow `firetv/PROTOCOL.md` (`devices/firetvlink.py`), one at a time
-for each TV. It is not in `DEVICES` yet: that comes with its panel in Settings.
+for each TV.
+
+- Finding: `GET :18790/v1/hello`, which answers only while the app is open. Settings has no button for this kind, so it is offered
+  only where the search finds it. A saved `firetv` at the same address can switch to it (`Device.replaces`).
+- Pairing: protocol `firetvapp`, with the code that the TV shows. Nothing is open on the TV between start and finish, so a wrong
+  code can be typed again until the time runs out; the TV itself limits the tries. `start_pairing` opens a closed app.
 
 - The TVs file has the TV's id as `identifier` and the three keys, in hex, as `credentials`.
 - The app closes after each video. **Closed** means: the TV answers `GET :8009/apps/Beamos` (DIAL, the TV's way to open an app by
-  name) and the app does not answer twice. No answer from either is `TvUnreachable`.
+  name) and the app does not answer twice (once is enough in `check`). No answer from either is `TvUnreachable`.
 - `check`: closed is `ASLEEP`; open is `IDLE`, whatever it plays. See "What a cast may interrupt" in `DEVICES.md`.
 - `wake`: `POST :8009/apps/Beamos` without data, then waits up to 20 s for the app. Otherwise `TvAppClosed` (`tv_app_closed`).
 - `launch_if_idle`: a `play` order, then waits up to 15 s for the page's first report to the relay. The app closes when the page
@@ -804,7 +809,8 @@ for each TV. It is not in `DEVICES` yet: that comes with its panel in Settings.
   page's report decides; none for 15 s is `buffering`.
 - `end`, `home`: a `stop` order. It ends only this Beamos' video.
 
-Tests: `tests/test_firetvapp.py`, whole casts against `tests/fake_firetvapp.py`.
+Tests: `tests/test_firetvapp.py`, whole casts, and `tests/test_firetvapp_settings.py`, adding and switching, both against
+`tests/fake_firetvapp.py`.
 
 ### `devices/roku.py`
 
@@ -1071,7 +1077,7 @@ Error messages (exact copy, `<TV>` is the TV name):
 NAME_MAX = 40; LIMIT = 128; RESERVED = 8; CONNECT_TIMEOUT = 0.8; READ_TIMEOUT = 3.0; SWEEP_BUDGET = 14.0; MAX_REPLY = 64 * 1024
 @dataclass(frozen=True)
 class Found:
-    kind: str                 # "appletv" | "chromecast" | "firetv" | "roku"
+    kind: str                 # "appletv" | "chromecast" | "firetv" | "firetvapp" | "roku"
     host: str
     name: str = ""
     possible: bool = False    # looks like that kind but could be something else
@@ -1132,7 +1138,8 @@ class Finder:
 - Moves go through `state.move_tvs` (tvs.json first, then tv-ids.json). A save error is logged and nothing moves.
 - `view`: `networks` lists `networks()` with `saved: true` for the user's own list (removable) and `saved: false` for the network of a
   saved TV (always searched). `tvs` lists the listed results in arrival order with `possible`, and `saved` is the name of the saved TV
-  with that id, else the saved TV of the same kind at that host unless both ids are known and differ, else null. No device id is in it.
+  with that id, else the saved TV of the same kind at that host unless both ids are known and differ, else null. A result that a saved TV at that host can
+  switch to has that TV's `name` and its id as `switch`; one whose kind the saved TV has replaced counts as saved. No device id is in it.
 - Log lines: `tv search done found=<n> partial=<bool>`, `tv=<id> address=searching`, `tv=<id> address=updated`. Never an address or an id.
 
 ### `settings.py` (pairing and TV list rules for the browser)
@@ -1169,7 +1176,9 @@ class Pairings:
 ```
 
 A pairing is open for 120 s (for a Fire TV, see `start`) and is always closed when it succeeds, fails, is cancelled, expires or the
-app shuts down. A PIN that is not 4 digits is `400 bad_pin` and leaves the pairing open. A Fire TV pairing has no PIN:
+app shuts down. A PIN that is not 4 digits is `400 bad_pin` and leaves the pairing open. For a `PairStep` with `code`, the
+session reads the text itself (at most 40 characters), and its `ApprovalError` (`bad_pin`, `wrong_code`, `code_expired`,
+`too_many_tries`) leaves the pairing open too. A Fire TV pairing has no PIN:
 `finish` on it is `400 bad_pin` and leaves it open. A PIN the TV
 refuses closes the pairing with `409 pairing_failed`. A pairing past its deadline answers
 `404 pairing_not_found`. Ids are opaque (`secrets.token_urlsafe`) and compared in constant time.
@@ -1241,8 +1250,8 @@ authenticated routes; login has no session and checks Origin only).
 | `GET /api/status` | session | `200 {"cast": snapshot, "relay": {"reachable", "state", "streamId", "error"}, "device": null \| {"state", "streamId", "error", "screen"}}`. `device` is the stream for a browser: `null` when the relay is older than it, and `state` is null when the relay does not answer. `screen` is `starting` or `reconnecting` while the relay shows that clip, else null. `page` is a short hash of the server's own page files; the page has the one it was loaded with in `data-page` on `<html>`, and says so when they differ. In the desktop app `notice` is also there while the app has a text to show |
 | `GET /api/tvs` | session | `200 {"tvs": [{"id","name","host","kind","needsPairing"}]}`: the saved list, without credentials or `companion_port`; `needsPairing` is true for an Apple TV or a Roku without AirPlay credentials, and for a Fire TV whose key is missing or was refused |
 | `POST /api/tvs` `{"kind":"chromecast","host","name"?}` | session+CSRF | `201 {"tvs": [...]}`. Adds a Chromecast. The server connects to `host` and reads the device's name, which is used when `name` is absent or blank. `name` is trimmed and at most 40 characters. `400 invalid_tv` (bad address, a loopback, link-local, multicast, `0.0.0.0` or `255.255.255.255` address (refused before connecting), bad or duplicate name, address already saved, `kind` not `chromecast`, or any other key); `409 tv_limit`; `502 tv_unreachable` (any failure: nothing answers Google Cast within 10 s, or the name read fails within 4 s more; the whole call waits at most 16 s); `503 state_unavailable`. The allowed devices list is pushed to the relay at once |
-| `POST /api/pairing` `{"name","host"}`, `{"kind":"firetv","name","host"}` or `{"id"}` | session+CSRF | `201 {"pairing": {"id", "expiresIn": 120, "protocol"}}`; `expiresIn` is 90 and `protocol` is `adb` for a Fire TV. `protocol` is `companion` or `airplay`: `airplay` for `{"id"}` when the saved Apple TV has Companion credentials but no AirPlay ones, otherwise `companion` (always `companion` for `{"name","host"}`). `{"name","host"}` adds a new Apple TV (id derived from the name); `{"kind":"firetv",...}` adds a Fire TV, approved on the TV rather than by PIN; `{"kind":"roku","name","host"}` adds a Roku with one AirPlay PIN, answering `201 {"pairing": {"id", "expiresIn": 120, "protocol": "roku"}}`; `{"id"}` pairs a saved TV again (a saved Fire TV again uses `adb`, keeps its id and address, and its approval updates that same entry). A new add whose address is already saved, or a special address (loopback, link-local, multicast, `0.0.0.0`, broadcast), is `400 invalid_tv`. A Chromecast id is refused. `400 invalid_tv` (bad name, not an IPv4 address, host already used, unknown id, a Chromecast id, or both or neither form); `409 tv_limit` (new TV, 8 saved); `409 pairing_in_progress`; `502 tv_unreachable`; `503 pairing_key_unavailable` (a Fire TV add, when the server cannot read or save its ADB key); `503 state_unavailable` |
-| `POST /api/pairing/{pid}/pin` `{"pin"}` | session+CSRF | `200 {"tvs": [...]}`, saved and usable at once. After a Companion step whose AirPlay step starts, also `"pairing": {"id", "expiresIn", "protocol": "airplay"}` (a new id for the second PIN). The TV is saved after each step, so one whose AirPlay step never finished shows `needsPairing: true`. If the AirPlay step can't start, the reply has no `pairing`. A Roku has one step only, so its reply has no `pairing`. `400 bad_pin` (pairing stays open); `404 pairing_not_found` (expired or unknown); `409 pairing_failed` (the TV refused; pairing is over); `400 invalid_tv` if the resulting list is invalid; `503 state_unavailable` on save failure |
+| `POST /api/pairing` `{"name","host"}`, `{"kind":"firetv","name","host"}` or `{"id"}` | session+CSRF | `201 {"pairing": {"id", "expiresIn": 120, "protocol"}}`; `expiresIn` is 90 and `protocol` is `adb` for a Fire TV. `protocol` is `companion` or `airplay`: `airplay` for `{"id"}` when the saved Apple TV has Companion credentials but no AirPlay ones, otherwise `companion` (always `companion` for `{"name","host"}`). `{"name","host"}` adds a new Apple TV (id derived from the name); `{"kind":"firetv",...}` adds a Fire TV, approved on the TV rather than by PIN; `{"kind":"roku","name","host"}` adds a Roku with one AirPlay PIN, answering `201 {"pairing": {"id", "expiresIn": 120, "protocol": "roku"}}`; `{"id"}` pairs a saved TV again (a saved Fire TV again uses `adb`, keeps its id and address, and its approval updates that same entry). `{"kind":"firetvapp","name","host"}` adds a Fire TV through the Beamos app, and `{"id","kind":"firetvapp"}` switches a saved `firetv` to it and keeps its id, name and address; both answer with `expiresIn` 300 and `protocol` `firetvapp`, and a switch during a cast to that TV is `409 tv_in_use`. A new add whose address is already saved, or a special address (loopback, link-local, multicast, `0.0.0.0`, broadcast), is `400 invalid_tv`. A Chromecast id is refused. `400 invalid_tv` (bad name, not an IPv4 address, host already used, unknown id, a Chromecast id, or both or neither form); `409 tv_limit` (new TV, 8 saved); `409 pairing_in_progress`; `502 tv_unreachable`; `503 pairing_key_unavailable` (a Fire TV add, when the server cannot read or save its ADB key); `503 state_unavailable` |
+| `POST /api/pairing/{pid}/pin` `{"pin"}` | session+CSRF | `200 {"tvs": [...]}`, saved and usable at once. After a Companion step whose AirPlay step starts, also `"pairing": {"id", "expiresIn", "protocol": "airplay"}` (a new id for the second PIN). The TV is saved after each step, so one whose AirPlay step never finished shows `needsPairing: true`. If the AirPlay step can't start, the reply has no `pairing`. A Roku has one step only, so its reply has no `pairing`. `400 bad_pin` (pairing stays open); for `firetvapp` also `409 wrong_code`, `409 code_expired` and `409 too_many_tries` (it stays open), and `409 tv_in_use` for a switch during a cast; `404 pairing_not_found` (expired or unknown); `409 pairing_failed` (the TV refused; pairing is over); `400 invalid_tv` if the resulting list is invalid; `503 state_unavailable` on save failure |
 | `POST /api/pairing/{pid}/approval` `{}` | session+CSRF | Fire TV pairings only. `202 {"pairing": {"state": "waiting"}}` while the TV has not yet been approved; `200 {"tvs": [...]}` once it is approved and remembered, the Fire TV saved with `kind` `firetv`. `409 pairing_not_approved`, `409 pairing_refused` or `409 pairing_not_remembered` (each ends the pairing, see the table below); `404 pairing_not_found` (expired, unknown, or not a Fire TV pairing); `503 state_unavailable` on save failure. Never blocks for more than a moment |
 | `DELETE /api/pairing/{pid}` | session+CSRF | `204` always (cancels the pairing if it matches) |
 | `DELETE /api/tvs/{tv_id}` | session+CSRF | `200 {"tvs": [...]}`, for either kind. `404 unknown_tv`; `409 tv_in_use` (also while an open pairing is re-pairing that TV); `409 last_tv`; `503 state_unavailable`. The relay is checked first, so a cast that has already ended does not block the delete. The allowed devices list is pushed to the relay at once |
@@ -1363,6 +1372,9 @@ Error messages for the settings routes (exact copy; where one code has two messa
 | `invalid_buffer` | video buffer | That size isn't available on this server. Choose another one. |
 | `invalid_clients` | allowed devices | Use up to 32 home-network addresses or ranges, such as 192.168.1.20 or 192.168.1.0/24, each once. |
 | `bad_pin` | pin | Enter the 4 digits shown on the TV. |
+| `wrong_code` | pin | That code isn't right. Check the TV and try again. |
+| `code_expired` | pin | That code is no longer valid. Enter the one the TV shows now. |
+| `too_many_tries` | pin | Too many tries. Wait a minute, then try again. |
 | `pairing_failed` | pin | The TV didn't accept the pairing. Start again. |
 | `pairing_not_found` | pin | This pairing has expired. Start again. |
 | `unknown_tv` | delete | That TV isn't in the list. |

@@ -29,7 +29,8 @@ Devices import only the leaf modules `tv`, `files` and `relay`, and each other (
 | `add_timeout` | Seconds `identify` may take when adding the TV with no key. `None`: the kind is paired, not added. | `None` |
 | `early_launch` | `True`: the player is opened while the stream still starts, and shows the "Starting stream" screen until then. `False` turns this off for the kind: the player is opened when the stream is ready. | `True` |
 | `resume_wakes` | `True`: "asleep" can also mean that our app is closed, so a resume may wake the TV too. | `False` |
-| `messages` | Error texts that differ for this kind while a pairing starts or waits for approval, by error code. Adding by address and PIN errors use the shared texts. | `{}` |
+| `messages` | Error texts that differ for this kind during a pairing, by error code. Adding by address uses the shared texts. | `{}` |
+| `replaces` | A kind whose saved TVs can switch to this one at the same address. They keep their id, name and address, and the two kinds have the same `label`. | `None` |
 | `cast_messages` | Cast error texts only this kind can cause, by error code. | `{}` |
 | `hooks` | Optional controller methods this kind has (see below). | `()` |
 | `ports` | Every TCP port `probe` may try. | `()` |
@@ -44,10 +45,11 @@ Devices import only the leaf modules `tv`, `files` and `relay`, and each other (
 | `keyless(entry)` | A `TvConfig` with no secret, for kinds added without a key. | built from `entry` |
 | `diagnose(tv, wait, controller_factory, state_dir)` | The read-only check that `diagnose.py` prints. | a generic check |
 
-`PairStep` (`devices/base.py`) has four fields:
+`PairStep` (`devices/base.py`) has five fields:
 
 - `protocol`: the name the browser API uses. It is unique across all kinds.
 - `approval`: `False` (default): the viewer types the PIN shown on the TV. `True`: the viewer chooses Allow on the TV.
+- `code`: `True`: the PIN is a code of our own app. The session reads what was typed, and a wrong code can be typed again.
 - `ttl`: seconds the TV waits. `None` (default): the server's PIN limit.
 - `next`: the protocol of the step that follows, or `None`.
 
@@ -105,7 +107,8 @@ BW.registerDevice({ kind, label, icon, playing, setup })
 - `playing`: the sentence shown while the TV plays.
 - `setup(ui)`: called once by `settings.js`. It returns the panel `{ el, open(found), resume(), clear(), reset() }`.
   Without `resume`, the kind is added, not paired (Chromecast is added by address).
-- `ui.pinPanel({ title, steps, hostHelp, note, body, unreachable })` builds the PIN panel that Apple TV and Roku share.
+- `ui.pinPanel({ title, steps, hostHelp, note, body, unreachable, code })` builds the PIN panel that Apple TV, Roku and the Fire TV app share.
+  `code: true` asks for a code of letters and digits.
 
 Panel markup and icon symbols stay in `index.html`. An unknown kind shows the
 plain TV symbol `i-tv` and the `playing` sentence of the first registered device.
@@ -124,7 +127,7 @@ Plugins cannot add a TV kind. There is no plugin hook for TV kinds.
 4. `index.html`: add the script tag for `/static/devices/<kind>.js` between `app.js` and `settings.js`, with
    the other kinds' tags.
 5. `index.html`: add the symbol `<symbol id="i-<icon>" viewBox="0 0 20 20">`, a button with class `kind-option` in
-   the kind chooser (with its name and help text), and any panel markup the kind's `setup` looks up.
+   the kind chooser (with its name and help text; `firetvapp` has none, because it is offered only where its app answers), and any panel markup the kind's `setup` looks up.
    Every id that `settings.js` looks up must exist once.
 6. Tests: `tests/test_devices.py`, `tests/test_static_devices.py` and `tests/page.test.cjs` fail until steps
    1 to 5 are done; the first and last also spell out the expected kinds and their order, so add yours. Add a test module for the kind, like `tests/test_roku.py`.

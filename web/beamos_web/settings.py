@@ -126,10 +126,13 @@ class Pairings:
                 log.info("pairing expired")
                 await self._close()
                 raise SettingsError(404, "pairing_not_found")
-            if not isinstance(pin, str) or not re.fullmatch(r"\d{4}", pin):
+            if not isinstance(pin, str) or not (len(pin) <= 40 if pending.step.code else re.fullmatch(r"\d{4}", pin)):
                 raise SettingsError(400, "bad_pin")
             try:
                 credentials = await asyncio.wait_for(pending.session.finish(pin), _START_TIMEOUT)
+            except ApprovalError as failure:  # the TV still shows a code: the viewer can type it again
+                log.info("pairing not accepted tv=%s code=%s", pending.entry["id"], failure.code)
+                raise SettingsError(400 if failure.code == "bad_pin" else 409, failure.code) from None
             except Exception:
                 log.info("pairing failed tv=%s", pending.entry["id"])
                 await self._close()

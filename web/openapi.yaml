@@ -309,9 +309,9 @@ components:
           minLength: 1
           maxLength: 40
         kind:
-          description: "appletv (Apple TV, played over AirPlay), chromecast (Google Cast, played with the Default Media Receiver), firetv (Fire TV, played over ADB) or roku (Roku, played over AirPlay and read over ECP)."
+          description: "appletv (Apple TV, played over AirPlay), chromecast (Google Cast, played with the Default Media Receiver), firetv (Fire TV, played over ADB), firetvapp (Fire TV, played by the Beamos app on it) or roku (Roku, played over AirPlay and read over ECP)."
           type: string
-          enum: [appletv, chromecast, firetv, roku]
+          enum: [appletv, chromecast, firetv, firetvapp, roku]
 
     CastRequest:
       type: object

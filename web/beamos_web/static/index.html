@@ -18,6 +18,7 @@
   <script src="/static/devices/roku.js" defer></script>
   <script src="/static/devices/chromecast.js" defer></script>
   <script src="/static/devices/firetv.js" defer></script>
+  <script src="/static/devices/firetvapp.js" defer></script>
   <script src="/static/settings.js" defer></script>
   <script src="/static/plugins.js" defer></script>
   <script src="/static/player.js" defer></script>
@@ -427,7 +428,7 @@
             </div>
             <p id="pair-roku-note" class="help" hidden>Optional: to send the TV back to its home screen when a cast stops, allow Network access on it in Settings › System › Advanced system settings › Control by mobile apps.</p>
             <div class="button-row">
-              <button id="pair-show-pin" class="btn btn-primary" type="submit"><span>Show PIN on TV</span><span class="spinner" aria-hidden="true" hidden></span></button>
+              <button id="pair-show-pin" class="btn btn-primary" type="submit"><span id="pair-show-pin-text">Show PIN on TV</span><span class="spinner" aria-hidden="true" hidden></span></button>
               <button id="pair-cancel1" class="btn btn-quiet" type="button">Cancel</button>
             </div>
             <p id="pair-error1" class="field-error" hidden></p>
@@ -438,7 +439,8 @@
             <p id="pair-accepted" class="pair-accepted" hidden>First PIN accepted.</p>
             <div class="field">
               <label class="field-label" id="pair-pin-label" for="pair-pin">Enter the 4-digit PIN shown on the TV.</label>
-              <input id="pair-pin" class="pin-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" aria-describedby="pair-accepted pair-expiry pair-pin-error">
+              <input id="pair-pin" class="pin-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" aria-describedby="pair-accepted pair-code-help pair-expiry pair-pin-error">
+              <p id="pair-code-help" class="help" hidden>No code on the TV? Choose Connect another Beamos there.</p>
               <p id="pair-pin-error" class="field-error" hidden></p>
             </div>
             <div class="expiry">

@@ -67,6 +67,9 @@ _SETTINGS_MESSAGES = {
     "bad_pin": "Enter the 4 digits shown on the TV.",
     "pairing_failed": "The TV didn't accept the pairing. Start again.",
     "pairing_not_found": "This pairing has expired. Start again.",
+    "wrong_code": "That code isn't right. Check the TV and try again.",
+    "code_expired": "That code is no longer valid. Enter the one the TV shows now.",
+    "too_many_tries": "Too many tries. Wait a minute, then try again.",
     "pairing_not_approved": ("Nobody chose Allow on the TV in time. Start again. If the TV showed no question, first turn "
                              "ADB Debugging off and on again in Settings › My Fire TV › Developer Options."),
     "pairing_refused": "The TV refused the connection. Start again and choose Allow.",
@@ -817,6 +820,11 @@ def _pairing_view(app: web.Application, pairing_id: str, protocol: str) -> dict[
     return {"id": pairing_id, "expiresIn": int(app[PAIRING_TTL] if step.ttl is None else step.ttl), "protocol": protocol}
 
 
+def _not_casting(app: web.Application, tv_id: str) -> None:
+    if app[CAST].tv_in_use(tv_id):
+        raise _Refused(err(409, "tv_in_use", _SETTINGS_MESSAGES["tv_in_use"]))
+
+
 async def pairing_start(request: web.Request) -> web.Response:
     session = require_session(request)
     check_origin(request)
@@ -831,6 +839,13 @@ async def pairing_start(request: web.Request) -> web.Response:
             raise _Refused(invalid)
         entry = _pairing_entry(saved)
         protocol = devices.of(saved).repair(saved)
+    elif set(body) == {"id", "kind"}:  # a saved TV switches to the kind that replaces its own
+        saved, device = next((t for t in state.tvs if t.id == body["id"]), None), devices.find(body["kind"])
+        if saved is None or device is None or device.replaces != saved.kind:
+            raise _Refused(invalid)
+        _not_casting(request.app, saved.id)
+        entry = _pairing_entry(saved)
+        protocol = device.pairing[0].protocol
     elif set(body) in ({"name", "host"}, {"kind", "name", "host"}):
         device = devices.find(body["kind"]) if "kind" in body else devices.DEFAULT
         # The default kind is only ever meant by leaving `kind` out.
@@ -859,13 +874,15 @@ async def pairing_pin(request: web.Request) -> web.Response:
     check_origin(request)
     check_csrf(request, session)
     body = await read_json(request)
+    state, pairings = request.app[STATE], request.app[PAIRINGS]
+    protocol = pairings.protocol  # finish() closes the pairing
+    saved = next((t for t in state.tvs if t.id == pairings.tv_id), None)
+    if protocol is not None and saved is not None and devices.pairing_step(protocol)[0] is not devices.of(saved):
+        _not_casting(request.app, saved.id)  # its cast belongs to the old kind
     try:
-        entry, protocol, identifier, credentials = await request.app[PAIRINGS].finish(
-            request.match_info["pid"], body.get("pin")
-        )
+        entry, protocol, identifier, credentials = await pairings.finish(request.match_info["pid"], body.get("pin"))
     except SettingsError as failure:
-        return _settings_error(failure)
-    state = request.app[STATE]
+        return _settings_error(failure, protocol)
     saved = next((t for t in state.tvs if t.id == entry["id"]), None)
     device, step = devices.pairing_step(protocol)
     tv = device.paired(entry, protocol, identifier, credentials, saved)

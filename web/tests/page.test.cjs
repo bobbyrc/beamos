@@ -670,12 +670,12 @@ describe('timing', () => {
 });
 
 describe('device files', () => {
-  test('the four kinds register in order, each with its label, icon, playing text, setup and symbol', () => withPage({}, async page => {
+  test('the kinds register in order, each with its label, icon, playing text, setup and symbol', () => withPage({}, async page => {
     const devices = await page.evaluate(() => window.BW.devices.map(d => ({
       kind: d.kind, label: d.label, icon: d.icon, playing: d.playing, setup: typeof d.setup,
       symbol: document.getElementById('i-' + d.icon) !== null
     })));
-    assert.deepEqual(devices.map(d => d.kind), ['appletv', 'roku', 'chromecast', 'firetv']);
+    assert.deepEqual(devices.map(d => d.kind), ['appletv', 'roku', 'chromecast', 'firetv', 'firetvapp']);
     for (const d of devices) {
       for (const key of ['label', 'icon', 'playing']) {
         assert.equal(typeof d[key], 'string', `${d.kind} ${key}`);
@@ -686,12 +686,13 @@ describe('device files', () => {
     }
   }));
 
-  const kinds = { appletv: 'Apple TV', chromecast: 'Chromecast', firetv: 'Fire TV', roku: 'Roku', other: 'TV' };
+  const kinds = { appletv: 'Apple TV', chromecast: 'Chromecast', firetv: 'Fire TV', firetvapp: 'Fire TV', roku: 'Roku', other: 'TV' };
+  const iconOf = kind => '#i-' + ({ other: 'tv', firetvapp: 'firetv' }[kind] || kind);
   const tvs = Object.keys(kinds).map(kind => ({ id: kind, name: 'My ' + kind, kind }));
 
   test('each kind shows its own icon beside its words, and an unknown kind shows the plain TV', () => withPage({ tvs }, async page => {
     for (const [kind, words] of Object.entries(kinds)) {
-      const icon = '#i-' + (kind === 'other' ? 'tv' : kind);
+      const icon = iconOf(kind);
       await page.locator('#tv-target-button').click();
       const option = page.locator(`#picker-list [data-id="${kind}"]`);
       assert.equal(await option.locator('.tv-kind-icon use').getAttribute('href'), icon, kind);
@@ -711,7 +712,7 @@ describe('device files', () => {
     for (const [kind, words] of Object.entries(kinds)) {
       const host = page.locator(`#tv-list [data-id="${kind}"] .tv-host`);
       assert.equal(await host.textContent(), words);
-      assert.equal(await host.locator('use').getAttribute('href'), '#i-' + (kind === 'other' ? 'tv' : kind), kind);
+      assert.equal(await host.locator('use').getAttribute('href'), iconOf(kind), kind);
       assert.equal(await host.locator('svg').getAttribute('aria-hidden'), 'true', kind);
     }
   }));
@@ -1679,6 +1680,7 @@ describe('adding a TV', () => {
       await page.route('**/api/session', route => reply(route, 200, { authenticated: true, csrfToken: 'x', tvs: SAVED, canSave: true }));
       await page.route('**/api/tvs', route => route.request().method() === 'POST' ? add(route) : reply(route, 200, { tvs: SAVED }));
       await page.route('**/api/pairing', add);
+      await page.route('**/api/pairing/*/pin', add);
       await page.route('**/api/pairing/*/approval', route => reply(route, 202, { pairing: { state: 'waiting' } }));
       await page.route('**/api/discovery', route => {
         const now = typeof results === 'function' ? results(++reads) : { tvs: results };
@@ -1788,4 +1790,70 @@ describe('adding a TV', () => {
     assert.equal(await text(page, 'fire-ask'), 'Lounge should now ask “Allow USB debugging?”.');
     assert.equal(await page.getByText('No question on the TV? Turn ADB Debugging off and on again in Settings › My Fire TV › Developer Options, then start again.').isVisible(), true);
   }));
+
+  const APP = { status: 201, body: { pairing: { id: 'p1', expiresIn: 300, protocol: 'firetvapp' } } };
+  const typeCode = async (page, code) => { await page.locator('#pair-pin').fill(code); await page.keyboard.press('Enter'); };
+
+  test('a Fire TV with the app open is added with its code, and a wrong code can be typed again', () => withFind(one('firetvapp'), async (page, server) => {
+    await pick(page);
+    assert.deepEqual([await text(page, 'pair-step1-title'), await text(page, 'pair-show-pin-text')], ['Add Fire TV', 'Continue']);
+    assert.equal(await page.locator('#pair-host').isVisible(), false);
+    const closed = "The Beamos app on the TV doesn't answer. Open it there, then try again.";
+    server.answer = fail(502, 'tv_unreachable', closed);
+    await page.locator('#pair-show-pin').click();
+    await page.waitForFunction(t => document.getElementById('pair-error1').textContent === t, closed);
+    server.answer = APP;
+    await page.locator('#pair-show-pin').click();
+    await page.locator('#pair-pin').waitFor();
+    assert.deepEqual([await text(page, 'pair-step2-title'), await text(page, 'pair-pin-label')], ['Enter the code', 'Enter the code shown on Lounge.']);
+    assert.equal(await page.getByText('No code on the TV? Choose Connect another Beamos there.').isVisible(), true);
+    assert.equal(await focus(page), 'pair-pin');
+    const sent = server.sent.length;
+    await typeCode(page, ' ');
+    assert.equal(await text(page, 'pair-pin-error'), 'Enter the code shown on the TV.');
+    assert.equal(server.sent.length, sent);
+    for (const code of ['bad_pin', 'wrong_code', 'code_expired', 'too_many_tries']) {
+      server.answer = fail(409, code, 'Try ' + code);
+      await typeCode(page, 'k7mp 4xqq');
+      await page.waitForFunction(t => document.getElementById('pair-pin-error').textContent === t, 'Try ' + code);
+      assert.equal(await focus(page), 'pair-pin');
+      assert.equal(await page.locator('#pair-pin').inputValue(), 'k7mp 4xqq');
+    }
+    assert.deepEqual(server.sent.at(-1), { pin: 'k7mp 4xqq' });
+    server.answer = { status: 200, body: { tvs: [...SAVED, { id: 'n', name: 'Lounge', kind: 'firetvapp', host: HOST }] } };
+    await typeCode(page, 'k7mp 4xqr');
+    await page.waitForFunction(() => document.getElementById('pair-panel').hidden);
+    assert.equal(await page.getByText('Paired Lounge.').isVisible(), true);
+
+    await byHand(page, KINDS[1]); // the shared panel is a PIN panel again
+    assert.equal(await text(page, 'pair-show-pin-text'), 'Show PIN on TV');
+    server.answer = { status: 201, body: { pairing: { id: 'p2', expiresIn: 120, protocol: 'roku' } } };
+    await page.locator('#pair-name').fill('Hall');
+    await page.locator('#pair-host').fill('192.168.1.50');
+    await page.locator('#pair-show-pin').click();
+    await page.locator('#pair-pin').waitFor();
+    assert.equal(await page.locator('#pair-code-help').isVisible(), false);
+    assert.deepEqual(await page.locator('#pair-pin').evaluate(n => [n.maxLength, n.inputMode, n.className, n.value]), [4, 'numeric', 'pin-input', '']);
+  }));
+
+  test('a saved Fire TV switches to the app from the search', () => withFind(
+    [{ kind: 'firetvapp', name: 'Bedroom', host: '192.168.1.9', saved: null, possible: false, switch: 's' }], async (page, server) => {
+      await page.locator('#add-tv').click();
+      const row = page.locator('.find-option');
+      await row.waitFor();
+      assert.deepEqual([await row.locator('.help').textContent(), await row.locator('.find-add').textContent()], ['Switch to the Beamos app', 'Switch']);
+      assert.equal(await page.getByText('Found 1 TV you can add.').count(), 0);
+      server.answer = fail(409, 'tv_in_use', 'Stop the cast on this TV first.');
+      await row.click();
+      await page.getByText('Stop the cast on this TV first.').waitFor();
+      server.answer = APP;
+      await page.locator('#add-tv').click();
+      await row.click();
+      await page.locator('#pair-pin').waitFor();
+      assert.deepEqual(server.sent.at(-1), { id: 's', kind: 'firetvapp' });
+      assert.equal(await text(page, 'pair-pin-label'), 'Enter the code shown on Bedroom.');
+      server.answer = { status: 200, body: { tvs: [{ ...SAVED[0], kind: 'firetvapp' }] } };
+      await typeCode(page, 'K7MP4XQR');
+      await page.getByText('Bedroom now uses the Beamos app. You can turn off ADB Debugging on the TV.').waitFor();
+    }));
 });

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from beamos_web.devices import appletv, chromecast, firetv, roku
+from beamos_web.devices import appletv, chromecast, firetv, firetvapp, roku
 from beamos_web.devices.base import Device, PairStep
 from beamos_web.tv import PairingSession, Playback, TvCheck, TvConfig, TvController, TvUnreachable
 
-# In the order a found device is recognised: a Roku with port 5555 open is a Roku, not a possible Fire TV.
-DEVICES: tuple[Device, ...] = (appletv.DEVICE, roku.DEVICE, chromecast.DEVICE, firetv.DEVICE)
+# In the order a found device is recognised: a Roku with port 5555 open is a Roku, not a possible Fire TV. The Beamos app says
+# itself what it is, so it comes first.
+DEVICES: tuple[Device, ...] = (firetvapp.DEVICE, appletv.DEVICE, roku.DEVICE, chromecast.DEVICE, firetv.DEVICE)
 KINDS = tuple(sorted(device.kind for device in DEVICES))
 
 
