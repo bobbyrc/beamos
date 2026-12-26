@@ -3,8 +3,11 @@ package io.github.bobbyrc.beamos.tv;
 import io.github.bobbyrc.beamos.tv.Wire.Answer;
 import io.github.bobbyrc.beamos.tv.Wire.Invalid;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
@@ -137,6 +140,15 @@ final class Orders {
         if (number == plays) playing = null;
     }
 
+    /** The names of the paired Beamos servers by pairing id, the last used first. */
+    synchronized Map<String, String> names() {
+        List<Keys> all = new ArrayList<>(saved.values());
+        Collections.reverse(all);
+        Map<String, String> names = new LinkedHashMap<>();
+        for (Keys k : all) names.put(Wire.hex(k.pairing), k.name);
+        return names;
+    }
+
     private static Answer proved(Keys keys, byte[] proof, Answer a) {
         return new Answer(a.status, a.body, keys.answerProof(proof, a.status, a.body));
     }
@@ -176,7 +188,7 @@ final class Orders {
         screen.stop();
     }
 
-    private void remove(String id) {
+    synchronized void remove(String id) {
         if (id.equals(playing)) stop();
         saved.remove(id);
         last.remove(id);

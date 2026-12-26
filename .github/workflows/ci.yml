@@ -81,6 +81,7 @@ jobs:
           python-version: '3.12'
       - run: pip install --require-hashes -r web/requirements.txt
       - run: JAVA_HOME=$JAVA_HOME_17_X64 firetv/test.sh
+      - run: JAVA_HOME=$JAVA_HOME_17_X64 firetv/build.sh beamos-tv.apk
 
   windows-tests:
     name: Windows tests (${{ matrix.part }})

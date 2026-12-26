@@ -109,6 +109,16 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         await self.order(second, "/v1/forget")
         self.assertEqual(self.tell("shown"), "nothing")
 
+    async def test_the_person_removes_a_pairing_on_the_tv(self):
+        first, second = await self.pair("One"), await self.pair("Two")
+        await self.order(first, "/v1/play", url=URL, takeover="1")
+        self.assertEqual(self.tell("names"), "[One, Two]")
+        self.tell("remove first")
+        self.assertEqual((self.tell("names"), self.tell("shown")), ("[Two]", "nothing"))
+        with self.assertRaises(TvNeedsPairing):
+            await self.order(first, "/v1/state")
+        self.assertEqual((await self.order(second, "/v1/state"))[0], 200)
+
     async def test_only_the_eight_pairings_used_last_stay(self):
         all_keys = [await self.pair(f"Beamos {i}") for i in range(8)]
         await self.order(all_keys[0], "/v1/state")
