@@ -54,6 +54,9 @@
   var lostTimer = null;
   var misses = 0;
   var start = 0; // of the window that can be played, in the video's own time
+  var length = 1; // of that window, as shown
+  var behind = 0; // seconds behind live, as shown; 0 is live
+  var steady = 5; // how far the measured values may be off before these two follow; the length has two ends, so twice that
   var lastLoad = 0;
   var lastRecover = 0;
   var retryTimer = null;
@@ -217,6 +220,8 @@
     video.pause();
     sound.hidden = true;
     start = 0;
+    length = 1;
+    behind = 0;
   }
 
   function play() {
@@ -247,6 +252,7 @@
     h.on(window.Hls.Events.LEVEL_UPDATED, function (_, data) {
       loaded();
       start = data.details.fragmentStart;
+      steady = Math.max(5, 1.5 * data.details.targetduration);
       showPosition();
     });
     h.on(window.Hls.Events.ERROR, function (_, data) {
@@ -352,13 +358,16 @@
     return hls && hls.liveSyncPosition ? hls.liveSyncPosition : video.currentTime;
   }
 
-  function seek(time) {
-    video.currentTime = Math.max(start, Math.min(time, livePoint()));
+  function seek(time, shown) {
+    var live = livePoint();
+    var to = Math.max(start, Math.min(time, live));
+    video.currentTime = to;
+    behind = shown === undefined ? live - to : shown;
     showPosition();
   }
 
   function toLive() {
-    seek(livePoint());
+    seek(livePoint(), 0);
   }
 
   function clock(seconds) {
@@ -366,11 +375,23 @@
     return Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60);
   }
 
+  // hls.js moves its live point in steps, with the playlist, while the video plays evenly.
   function showPosition() {
-    var behind = Math.max(0, livePoint() - video.currentTime);
-    var live = behind < 5;
-    position.max = Math.max(1, Math.round(livePoint() - start));
-    position.value = Math.round(video.currentTime - start);
+    var now = livePoint() - video.currentTime;
+    var size = livePoint() - start;
+    var there = video.readyState > 2 && !video.seeking; // before the first picture the video still stands at 0
+    if (there && (Math.abs(now - behind) >= steady || (video.paused && behind && now > behind))) {
+      behind = now;
+    }
+    if (behind < 0.5) {
+      behind = 0;
+    }
+    if (size > length || size < length - 2 * steady) {
+      length = size;
+    }
+    var live = behind === 0;
+    position.max = Math.max(1, Math.round(length));
+    position.value = position.max - Math.round(behind);
     position.setAttribute("aria-valuetext", live ? "Live" : clock(behind) + " behind live");
     setText(behindText, live ? "" : "\u2212" + clock(behind));
     liveButton.classList.toggle("is-live", live);
@@ -442,7 +463,14 @@
     toLive();
     play();
   });
-  position.addEventListener("input", function () { seek(start + Number(position.value)); });
+  position.addEventListener("input", function () {
+    var shown = position.max - position.value;
+    if (shown === 0) {
+      toLive();
+    } else {
+      seek(video.currentTime + behind - shown, shown);
+    }
+  });
   muteButton.addEventListener("click", function () { setMuted(!video.muted); });
   sound.addEventListener("click", function () {
     setMuted(false);
