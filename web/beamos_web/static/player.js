@@ -116,7 +116,7 @@
       if (mine && lost) {
         line = "Reconnecting\u2026";
       } else if (mine && device && device.streamId === mine.id) {
-        line = device.state === "starting" ? "Starting stream\u2026" : device.state === "recovering" || device.screen === "reconnecting" ? "Reconnecting\u2026" : "";
+        line = device.waitingFor === "browser" ? "Getting a browser for this page. This happens once\u2026" : device.state === "starting" ? "Starting stream\u2026" : device.state === "recovering" || device.screen === "reconnecting" ? "Reconnecting\u2026" : "";
       }
     } else if (other) {
       setText(title, "Playing on another device");

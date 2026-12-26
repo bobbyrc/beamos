@@ -894,7 +894,7 @@ class CastManager:
 ```
 
 Snapshot: `{"phase", "tv": {"id","name","kind"}|null, "streamId": str|null, "error": null|{"code","message"}, "leftOpen": str|null (the TV's name when `end` returned True, set in the background after a Stop, so it may appear a few seconds later; not in the project API's cast view),
-"startedAt": ISO-8601 UTC|null, "waitedSeconds": int|null, "moveError": null|{"code","message"}, "finding": str|null, "found": str|null, "screen": str|null}`. `screen` is the relay's `screen` at the monitor's last reading, so
+"startedAt": ISO-8601 UTC|null, "waitedSeconds": int|null, "moveError": null|{"code","message"}, "finding": str|null, "found": str|null, "screen": str|null, "waitingFor": "browser"|null}`. `waitingFor` is set while the desktop app downloads a browser that the page needs; it is not in the project API's cast view. `screen` is the relay's `screen` at the monitor's last reading, so
 `"reconnecting"` while a `playing` cast shows that screen instead of the picture; it is not in the project API's cast view. `finding` is the name of the TV being
 searched for while a search runs; `found` is the name of a TV that was found at a new address, shown for 60 s.
 
@@ -953,6 +953,10 @@ Job steps (the server owns everything; closing the browser changes nothing):
      `stream_stopped`. Poll errors are tolerated until the deadline, `ready_timeout` after the 202: a
      stream not ready by then → `stream_timeout` and scoped `relay.stop(own id)`. The deadline moves on
      while the stream is ready, so a slow TV does not use it up; each TV call has its own timeout.
+   - While the relay's body has `waitingFor: "browser"`, the desktop app downloads a browser that the page needs. That time
+     does not count, and the relay ends it after 10 minutes. A player that was launched early is closed. From then on nobody
+     counts as asking: the launch in step 4 calls the optional `nobody_asks(tv)` first, and a kind with `wake_interrupts` is
+     not woken but fails with `browser_ready`.
 3. `waiting_for_stream`: only while the TV is ready and the stream is not. The step ends with a reading
    taken after the TV became ready, so a stream lost meanwhile is never launched.
 4. `launching`, unless the TV was launched early: `playlistUrl` must be an `http`/`https` URL ending in `/live.m3u8` (else `stream_failed`
@@ -1065,6 +1069,7 @@ Error messages (exact copy, `<TV>` is the TV name):
 | `stream_stopped` | `The stream stopped before it was ready.` |
 | `stream_replaced` | `Another stream replaced this one before it was ready.` |
 | `stream_timeout` | `The stream wasn't ready after 90 seconds.` |
+| `browser_ready` | `The browser for this page is ready now. Cast again to start on <TV>.` (after a download, on a TV that Beamos cannot open its player on without covering another app) |
 | `stream_not_ready` | `The stream isn't ready right now. Try again in a moment.` (move only) |
 | `tv_needs_pairing` | `<TV> needs to be paired again before it can play. Open Settings and choose Pair again.` (raised at once for an Apple TV without `airplay_credentials`; nothing is started, woken or sent) |
 | `tv_lost` | `Lost the connection to <TV> and couldn't get the video back on it.` (recovery gave up; the relay stream is stopped) |
@@ -1247,7 +1252,7 @@ authenticated routes; login has no session and checks Origin only).
 | `POST /api/login` `{"password"}` | Origin | `204` + cookie (new session id); `401 bad_password`; `429 rate_limited` with `Retry-After`. Check, verify and count run under one lock, so parallel guesses cannot pass the limit |
 | `POST /api/logout` | session+CSRF | `204`, cookie cleared, session dropped |
 | `POST /api/password` `{"current","new"}` | session+CSRF | `204`; `401 bad_password` (counts toward the login limit); `429 rate_limited` with `Retry-After`; `400 weak_password` when `new` is not 12 to 1024 characters (checked before `current`, so it is not counted); `400 bad_request` when the body is not an object, `current` is not a string of at most 1024 characters, or `new` is not a string; `503 state_unavailable` when `canSave` is false or the save fails. On success every other session is signed out; this one stays |
-| `GET /api/status` | session | `200 {"cast": snapshot, "relay": {"reachable", "state", "streamId", "error"}, "device": null \| {"state", "streamId", "error", "screen"}}`. `device` is the stream for a browser: `null` when the relay is older than it, and `state` is null when the relay does not answer. `screen` is `starting` or `reconnecting` while the relay shows that clip, else null. `page` is a short hash of the server's own page files; the page has the one it was loaded with in `data-page` on `<html>`, and says so when they differ. In the desktop app `notice` is also there while the app has a text to show |
+| `GET /api/status` | session | `200 {"cast": snapshot, "relay": {"reachable", "state", "streamId", "error"}, "device": null \| {"state", "streamId", "error", "screen", "waitingFor"}}`. `device` is the stream for a browser: `null` when the relay is older than it, and `state` is null when the relay does not answer. `screen` is `starting` or `reconnecting` while the relay shows that clip, else null. `page` is a short hash of the server's own page files; the page has the one it was loaded with in `data-page` on `<html>`, and says so when they differ. In the desktop app `notice` is also there while the app has a text to show |
 | `GET /api/tvs` | session | `200 {"tvs": [{"id","name","host","kind","needsPairing"}]}`: the saved list, without credentials or `companion_port`; `needsPairing` is true for an Apple TV or a Roku without AirPlay credentials, and for a Fire TV whose key is missing or was refused |
 | `POST /api/tvs` `{"kind":"chromecast","host","name"?}` | session+CSRF | `201 {"tvs": [...]}`. Adds a Chromecast. The server connects to `host` and reads the device's name, which is used when `name` is absent or blank. `name` is trimmed and at most 40 characters. `400 invalid_tv` (bad address, a loopback, link-local, multicast, `0.0.0.0` or `255.255.255.255` address (refused before connecting), bad or duplicate name, address already saved, `kind` not `chromecast`, or any other key); `409 tv_limit`; `502 tv_unreachable` (any failure: nothing answers Google Cast within 10 s, or the name read fails within 4 s more; the whole call waits at most 16 s); `503 state_unavailable`. The allowed devices list is pushed to the relay at once |
 | `POST /api/pairing` `{"name","host"}`, `{"kind":"firetv","name","host"}` or `{"id"}` | session+CSRF | `201 {"pairing": {"id", "expiresIn": 120, "protocol"}}`; `expiresIn` is 90 and `protocol` is `adb` for a Fire TV. `protocol` is `companion` or `airplay`: `airplay` for `{"id"}` when the saved Apple TV has Companion credentials but no AirPlay ones, otherwise `companion` (always `companion` for `{"name","host"}`). `{"name","host"}` adds a new Apple TV (id derived from the name); `{"kind":"firetv",...}` adds a Fire TV, approved on the TV rather than by PIN; `{"kind":"roku","name","host"}` adds a Roku with one AirPlay PIN, answering `201 {"pairing": {"id", "expiresIn": 120, "protocol": "roku"}}`; `{"id"}` pairs a saved TV again (a saved Fire TV again uses `adb`, keeps its id and address, and its approval updates that same entry). `{"kind":"firetvapp","name","host"}` adds a Fire TV through the Beamos app, and `{"id","kind":"firetvapp"}` switches a saved `firetv` to it and keeps its id, name and address; both answer with `expiresIn` 300 and `protocol` `firetvapp`, and a switch during a cast to that TV is `409 tv_in_use`. A new add whose address is already saved, or a special address (loopback, link-local, multicast, `0.0.0.0`, broadcast), is `400 invalid_tv`. A Chromecast id is refused. `400 invalid_tv` (bad name, not an IPv4 address, host already used, unknown id, a Chromecast id, or both or neither form); `409 tv_limit` (new TV, 8 saved); `409 pairing_in_progress`; `502 tv_unreachable`; `503 pairing_key_unavailable` (a Fire TV add, when the server cannot read or save its ADB key); `503 state_unavailable` |
@@ -1304,6 +1309,7 @@ The relay's stream for a browser is read in the same way, at the same time.
 | `not_live` | It isn't a live stream. |
 | `blocked_address` | That link points to an address that isn't allowed. |
 | `browser_unavailable` | The Beamos service's browser couldn't start. |
+| `browser_missing` | The browser that this page needs could not be downloaded. |
 
 A pause, a stop, or a move (which hands the old TV back) reaches the TV in the background (see `cast.py`),
 so the reply does not wait for the TV.

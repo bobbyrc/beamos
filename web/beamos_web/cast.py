@@ -33,6 +33,7 @@ MESSAGES = {
     "tv_unreachable": "Can't reach <TV>. Check that it is on and connected.",
     "tv_wake_failed": "<TV> didn't wake up.",
     "launch_failed": "Couldn't start the video on <TV>.",
+    "browser_ready": "The browser for this page is ready now. Cast again to start on <TV>.",
     "clients_not_applied": "Couldn't apply the allowed devices list on the Beamos service, so nothing was sent to <TV>.",
     "relay_busy": "Another stream is already running. Stop it first.",
     "relay_rejected": "The Beamos service couldn't use that link.",
@@ -63,6 +64,7 @@ STREAM_ERRORS = {
     "not_live": "It isn't a live stream.",
     "blocked_address": "That link points to an address that isn't allowed.",
     "browser_unavailable": "The Beamos service's browser couldn't start.",
+    "browser_missing": "The browser that this page needs could not be downloaded.",
 }
 
 # A TV that did not take the launch: the code to report for each state it was found in.
@@ -116,7 +118,7 @@ def _blank(phase: str) -> dict[str, Any]:
             "pausedAt": None, "resume": False, "stopped": False, "moveError": None, "moveTarget": None,
             "playlist": None, "heal_since": None, "heal_delay": None, "healed_at": None, "heal_starts": [], "reading": None,
             "finding": None, "found": None, "found_at": None, "leftOpen": None, "began": None, "times": {},
-            "launched": False, "screen": None, "closed": None}
+            "launched": False, "screen": None, "closed": None, "waitingFor": None, "late": False}
 
 
 def _now() -> str:
@@ -467,6 +469,7 @@ class CastManager:
             "finding": st["finding"],
             "found": st["found"] if st["found_at"] is not None and self._clock() - st["found_at"] < FOUND_FOR else None,
             "screen": st["screen"],  # "reconnecting" while the TV shows that screen instead of the picture
+            "waitingFor": st["waitingFor"] if st["phase"] in ACTIVE else None,  # "browser" while the app downloads one that the page needs
             "leftOpen": st["leftOpen"],  # the TV's name when its screen was left behind after a stop, else None
         }
 
@@ -853,6 +856,10 @@ class CastManager:
     async def _hand_over(self, st: dict, tv: TvConfig, playlist: str, early: bool = False) -> None:
         """Launches the playlist, waking the TV once if it went to sleep."""
         st["phase"] = "launching"
+        if st["late"]:  # the person who asked may be gone by now
+            nobody_asks = getattr(self._tv, "nobody_asks", None)
+            if nobody_asks is not None:
+                nobody_asks(tv)
         if not await self._clients_applied():
             raise _Failed("clients_not_applied", stop=True)
         self._mark(st, "launching")
@@ -862,6 +869,8 @@ class CastManager:
             self._saved(st)
         check = await self._tv_call(st, self._launch(tv, playlist), "launch_failed")
         if check.state is TvState.ASLEEP:
+            if st["late"] and devices.of(tv).wake_interrupts:
+                raise self._tv_failure(st, "browser_ready")
             if st["resume"] and not devices.of(tv).resume_wakes:
                 raise self._tv_failure(st, "tv_asleep")
             await self._wake(st, tv)
@@ -891,7 +900,7 @@ class CastManager:
         if check.state is not TvState.IDLE:
             raise self._tv_failure(st, _NOT_LAUNCHED[check.state])
         self._mark(st, "tv_ready")
-        if devices.of(tv).early_launch:
+        if devices.of(tv).early_launch and not st["late"]:
             try:
                 body = await self._relay.current()
             except RelayError:
@@ -919,11 +928,16 @@ class CastManager:
         accepted = self._clock()
         deadline = accepted + self._ready_timeout
         leaving: asyncio.Task | None = None
+        read_at = accepted
         try:
             while True:
                 if st["resume"]:
                     self._check_lifetime(st)
-                st["waitedSeconds"] = int(self._clock() - accepted)
+                if st["waitingFor"]:  # the relay ends this wait after 10 minutes, and its time does not count
+                    accepted += self._clock() - read_at
+                    deadline += self._clock() - read_at
+                read_at = self._clock()
+                st["waitedSeconds"] = int(read_at - accepted)
                 tv = tv_ready.result() if tv_ready.done() else None
                 if tv is not None:
                     st["phase"] = "waiting_for_stream"
@@ -943,6 +957,15 @@ class CastManager:
                     raise _Failed("stream_replaced")
                 if state == "failed":
                     raise _Failed("stream_failed", body.get("error"))
+                if body is not None:
+                    st["waitingFor"] = "browser" if body.get("waitingFor") == "browser" else None
+                if st["waitingFor"]:
+                    st["late"] = True
+                    if tv is not None and st["launched"]:  # the starting screen would stay for minutes
+                        leaving.cancel()
+                        await asyncio.gather(leaving, return_exceptions=True)
+                        leaving = None
+                        await self._close_for_wait(st, tv)
                 if state == "ready":
                     if tv is not None:
                         return tv, body.get("playlistUrl")
@@ -957,6 +980,12 @@ class CastManager:
             if leaving is not None:
                 leaving.cancel()
                 await asyncio.gather(leaving, return_exceptions=True)
+
+    async def _close_for_wait(self, st: dict, tv: TvConfig) -> None:
+        """Takes the starting screen off the TV. Awaited, so that it cannot end what a later launch opens."""
+        await self._end_quietly(tv, st)
+        st["launched"], st["leftOpen"], st["closed"] = False, None, None
+        self._saved(st)
 
     def _check_lifetime(self, st: dict) -> None:
         """A resume past the cast's lifetime stops before any new stream or launch, releasing its own stream."""

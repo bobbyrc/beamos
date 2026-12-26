@@ -88,6 +88,7 @@ class SyntheticRelay:
         self.bits_per_second: int | None = None
         self.player: dict | None = None
         self.early = False
+        self.waiting = False  # the relay waits for the app to download a browser
         self.screen: str | None = None
         self.playlists: list[str] = []
         self.plugin_store: Path | None = None
@@ -161,6 +162,8 @@ class SyntheticRelay:
             body["streamId"] = self.device_id
         if self.device_screen is not None:
             body["screen"] = self.device_screen
+        if self.waiting:
+            body["waitingFor"] = "browser"
         return web.json_response(body, status=status)
 
     async def _device_file(self, request: web.Request) -> web.Response:
@@ -260,7 +263,9 @@ class SyntheticRelay:
             body["streamId"] = self.stream_id
         if state == "ready":
             body["playlistUrl"] = self._playlist
-        if state == "starting" and self.early:
+        if state == "starting" and self.waiting:
+            body["waitingFor"] = "browser"
+        elif state == "starting" and self.early:
             body["earlyPlaylistUrl"] = self._playlist
         if self.screen is not None:
             body["screen"] = self.screen

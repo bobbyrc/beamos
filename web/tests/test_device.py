@@ -57,12 +57,12 @@ class DeviceTests(IsolatedAsyncioTestCase):
         client, cookie, headers = await self.open()
         await client.post("/api/cast", json=ta.CAST_BODY, headers=headers)
         before = await self.wait_status(client, cookie, lambda s: s["cast"]["phase"] == "playing")
-        self.assertEqual(before["device"], {"state": "idle", "streamId": None, "error": None, "screen": None})
+        self.assertEqual(before["device"], {"state": "idle", "streamId": None, "error": None, "screen": None, "waitingFor": None})
         started = (await self.play(client, headers, choiceId=CHOICE))["device"]
         self.assertEqual((started["state"], self.relay.device_sources), ("starting", [{"choiceId": CHOICE}]))
         both = await self.status(client, cookie)
         self.assertEqual((both["cast"], both["relay"]), (before["cast"], before["relay"]))
-        self.assertEqual(both["device"], {"state": "ready", "streamId": started["streamId"], "error": None, "screen": None})
+        self.assertEqual(both["device"], {"state": "ready", "streamId": started["streamId"], "error": None, "screen": None, "waitingFor": None})
         wrong = await client.post("/api/device/stop", json={"streamId": "0" * 24}, headers=headers)
         self.assertEqual((wrong.status, (await wrong.json())["error"]["code"]), (409, "stream_changed"))
         stopped = await client.post("/api/device/stop", json={"streamId": started["streamId"]}, headers=headers)
@@ -197,7 +197,7 @@ class DeviceTests(IsolatedAsyncioTestCase):
         client = await self.start(FakeTv([TvState.IDLE]), api_url=fakes.unused_origin())
         cookie, csrf = await self.login(client)
         self.assertEqual((await self.status(client, cookie))["device"],
-                         {"state": None, "streamId": None, "error": "Can't reach the Beamos service.", "screen": None})
+                         {"state": None, "streamId": None, "error": "Can't reach the Beamos service.", "screen": None, "waitingFor": None})
         await self.play(client, self.auth(cookie, csrf), 502)
         media = await client.get(f"/api/device/{'0' * 24}/1.ts", headers={"Cookie": cookie})
         self.assertEqual(media.status, 502)
@@ -208,6 +208,13 @@ class DeviceTests(IsolatedAsyncioTestCase):
         for resp in (await client.post("/api/plugins/install", json={"checkId": "x"}, headers=headers),
                      await client.delete("/api/plugins/demo", headers=headers)):
             self.assertEqual((resp.status, (await resp.json())["error"]["code"]), (409, "casting"))
+
+    async def test_a_wait_for_a_browser_is_passed_on(self):
+        client, cookie, headers = await self.open()
+        await self.play(client, headers)
+        self.relay.waiting = True
+        client.app[DEVICE]._at = None
+        self.assertEqual((await self.status(client, cookie))["device"]["waitingFor"], "browser")
 
     async def test_the_saved_buffer_size_is_sent_before_a_start_and_the_screen_is_passed_on(self):
         client, cookie, headers = await self.open()

@@ -224,7 +224,7 @@ APP_MODULES = ("config", "settings", "state", "cast", "finder", "discovery", "di
 FORBIDDEN = sorted(f"beamos_web.{name}" for name in APP_MODULES)
 HASH = hash_password("correct horse battery")
 KIND_METHODS = ("check", "wake", "launch_if_idle", "home", "end", "playback", "replay")
-KNOWN_HOOKS = {"use_relay", "restored", "needs_pairing", "serial", "identify", "close"}
+KNOWN_HOOKS = {"use_relay", "restored", "nobody_asks", "needs_pairing", "serial", "identify", "close"}
 ALL_KINDS = """[
   {
     "id": "kitchen",

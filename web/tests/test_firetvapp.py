@@ -143,6 +143,40 @@ class FireTvAppTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.cast(self.build()))["phase"], "playing")
         self.assertEqual(self.app.takeovers, ["1"])
 
+    async def waiting(self, manager):
+        """A cast that waits for a browser, which leaves the app open for now."""
+        self.relay.waiting, self.relay.ready_after = True, 10**9
+        manager.start("den", URL)
+        await self.until(lambda: manager.snapshot()["waitingFor"] and manager.snapshot()["phase"] == "waiting_for_stream")
+        self.assertEqual((len(self.launches), self.app.takeovers), (1, []))
+
+    def browser_arrives(self):
+        self.relay.waiting, self.relay.ready_after = False, 0
+
+    async def test_after_a_wait_the_app_plays_if_it_is_still_open(self):
+        manager = self.build()
+        await self.waiting(manager)
+        self.browser_arrives()
+        self.assertEqual((await settle(manager))["phase"], "playing")
+        self.assertEqual(self.app.takeovers, ["0"])
+
+    async def test_after_a_wait_a_closed_app_is_not_opened(self):
+        manager = self.build()
+        await self.waiting(manager)
+        self.app.close()
+        self.browser_arrives()
+        self.assertEqual((await settle(manager))["error"], {"code": "browser_ready",
+                         "message": "The browser for this page is ready now. Cast again to start on Den."})
+        self.assertEqual((len(self.launches), self.app.takeovers), (1, []))
+
+    async def test_after_a_wait_another_beamos_keeps_the_screen(self):
+        manager = self.build()
+        await self.waiting(manager)
+        self.app.playing = (b"someone else", "x")
+        self.browser_arrives()
+        self.assertEqual((await settle(manager))["error"]["code"], "tv_busy")
+        self.assertEqual(self.app.playing[0], b"someone else")
+
     async def test_an_app_that_does_not_open(self):
         self.installed = False
         snap = await self.cast(self.build())
