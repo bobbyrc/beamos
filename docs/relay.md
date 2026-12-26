@@ -231,15 +231,23 @@ Verify from inside the running container. Connections to the host LAN IP, Home A
 
 The desktop app uses the complete Chromium, not the headless shell, because some pages need parts that only it has, such as the PDF viewer. It can also reach more of the computer. So each launch gets a temporary profile with a web handler for `mailto:` that leads nowhere, because Chromium opens the mail program for any page without asking. The relay proves the handler before it opens a page, and starts no browser if it fails. For other schemes Chromium asks first, and nobody can see or answer that question. Sharing, screen capture, the eyedropper and Bluetooth are off, and passkeys use an empty virtual device. On macOS the small windows of colour and date fields can still appear when something clicks such a field.
 
+A plugin can also start Playwright's Firefox, if it is installed. Firefox then gets a temporary profile whose settings send everything to the proxy, also loopback addresses and its own requests, and it does not connect directly when the proxy fails. WebRTC, WebTransport, HTTP/3, notifications, passkeys, speech, sharing, camera, location, serial and MIDI devices are off, and sound is muted. No scheme opens a program: `mailto:` has a web handler that leads nowhere. Before the relay opens a page, it proves that the proxy is used, that these features are gone, and that the handler works. Otherwise it starts no browser.
+
+A browser that does not start while the filter is on logs `browser_unavailable` with `browser`, `check` (`start`, `filter`, `features` or `handler`) and, except for `start`, `reason`. Example line:
+
+```json
+{"event":"browser_unavailable","browser":"firefox","check":"filter","reason":"filter NS_ERROR_NET_RESET"}
+```
+
 It is weaker than the container:
 
 - It limits the browser only. Plugin code runs in the relay and in the controller with the rights of the user. The fetcher keeps its own checks, which do not know the computer's own subnets.
-- A flaw in Chromium that gives a page control of the browser process gets around it.
+- A flaw in the browser that gives a page control of the browser process gets around it.
 - It cannot recognise other private networks that use public addresses, such as a second IPv6 subnet at home, or the router's own public address.
-- Firefox is refused while it is on, because only Chromium is set up for it.
+- On macOS Firefox still tells the system that sound is playing, which keeps the computer, but not its screen, from going to sleep by itself.
 
 ## Tests
 
-Run `npm test`. It runs the core tests and those of every plugin in `plugins/`. All tests run offline. They use no internet access, local 127.0.0.1 servers and fake browsers. The real-browser tests run only when the bundled Chromium is installed, or, with `BEAMOS_BROWSER_CHANNEL=chrome`, when `/opt/google/chrome/chrome` exists. CI runs the browser and filter tests a second time with `BEAMOS_BROWSER_CHANNEL=chromium`. They must run as a non-root user, because the sandboxed browser refuses to start as root.
+Run `npm test`. It runs the core tests and those of every plugin in `plugins/`. All tests run offline. They use no internet access, local 127.0.0.1 servers and fake browsers. The real-browser tests run only when the bundled Chromium is installed, or, with `BEAMOS_BROWSER_CHANNEL=chrome`, when `/opt/google/chrome/chrome` exists. `relay-firefox.test.cjs` runs only when Playwright's Firefox is installed (`npx playwright install firefox`), and needs `openssl`. CI runs the browser and filter tests a second time with `BEAMOS_BROWSER_CHANNEL=chromium`. They must run as a non-root user, because the sandboxed browser refuses to start as root.
 
 The automated tests never contact a live site or a real TV. What has been checked on real TVs is listed in the known gaps of [web/README.md](../web/README.md).

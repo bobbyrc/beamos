@@ -254,7 +254,15 @@ test('BEAMOS_BROWSER_FILTER: unset changes nothing, 1 adds the proxy, anything e
   const port = await browserFilter({ BEAMOS_BROWSER_FILTER: '1' })();
   assert.deepEqual(await args({ filter: async () => port }), [...CHROME_ARGS, `--proxy-server=http://127.0.0.1:${port}`, '--proxy-bypass-list=<-loopback>']);
   await assert.rejects(args({ filter: async () => { throw new Error('no port'); } }), { code: 'browser_unavailable' });
-  await assert.rejects(launchGuarded({ firefox: { launch: () => assert.fail('launched') }, filter: async () => port }), { code: 'browser_unavailable' });
+});
+
+test('Firefox: as before without the filter, and never without its profile when the filter is on', async () => {
+  const { chromium } = fakeChromium(), launched = [];
+  const firefox = { launch: async opts => { launched.push(opts); return chromium.launch(opts); }, launchPersistentContext: async () => { throw new Error('no profile'); } };
+  await launchGuarded({ firefox, resolve: fakeResolve });
+  assert.deepEqual(launched, [{ headless: true, env: browserEnv(), firefoxUserPrefs: { 'media.peerconnection.enabled': false } }]);
+  await assert.rejects(launchGuarded({ firefox, resolve: fakeResolve, filter: async () => 1 }), { code: 'browser_unavailable' });
+  assert.equal(launched.length, 1);
 });
 
 test('browser environment excludes secrets and keeps required variables', async () => {
