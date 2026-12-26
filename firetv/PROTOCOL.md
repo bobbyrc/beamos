@@ -19,8 +19,8 @@ Bodies, in both directions, are `application/x-www-form-urlencoded`: empty, or 1
 
 The TV checks every request in this order:
 
-1. Size: 413 for a request line with headers, or a body, over the [limit](#limits). 400 for something that is not such a request, and for an `X-Beamos…` header that appears twice.
-2. 403 without the header `X-Beamos: 1`, or with a `Host` that is not an IPv4 address with a port. A web page cannot send the header to another address, and the `Host` rule stops a page whose own name was pointed at the TV.
+1. Size: 413 for a request line with headers, or a body, over the [limit](#limits); the connection may also just close. 400 for something that is not such a request, and for an `X-Beamos…` header that appears twice.
+2. 403 without the header `X-Beamos: 1`, or with a `Host` that does not have the form of an IPv4 address with a port. A web page cannot send the header to another address, and the `Host` rule stops a page whose own name was pointed at the TV.
 3. 404 for every method and path that is not in this document.
 4. The rules of the path, below.
 
@@ -136,7 +136,7 @@ A client that sends nothing, or too much, must not keep out another one.
 | Attempts before `finish` | 1 per address, a new one replaces it; 8 in all, the oldest goes |
 | Tries of one address | 5 `finish` for an open attempt in a minute, counted from the first and when the request arrives, then 429 for `start` and `finish`. A right proof is taken off again |
 | `finish` that wait for PBKDF2 | 1 per address, 8 in all, then 429 |
-| PBKDF2 | one at a time, only for an open attempt. It must take less than 2 seconds on the slowest TV, so that 8 waiting ones fit in Beamos' 20 seconds |
+| PBKDF2 | one at a time, in the order of arrival, only for an open attempt. It must take less than 2 seconds on the slowest TV, so that 8 waiting ones fit in Beamos' 20 seconds |
 | Attempts with a right proof | 8, the oldest goes |
 | Beamos waits for an answer | 5 seconds, for `finish` 20 seconds |
 
