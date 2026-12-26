@@ -99,7 +99,7 @@ function sockets(pids) {
 // Looks until it is stopped. On Windows Firefox talks to itself over loopback, so a socket whose other end is also Firefox's is fine.
 function watch(port) {
   const programs = new Set(), strange = new Set();
-  let over = false, looks = 0;
+  let over = false, looks = 0, used = false;
   const done = (async () => {
     for (let own = []; !over; await sleep(WINDOWS ? 500 : 100)) {
       own = family();
@@ -107,11 +107,12 @@ function watch(port) {
       looks++;
       for (const [, name] of own) programs.add(name);
       const open = sockets(own.map(([pid]) => pid));
+      used ||= open.some(([, , other]) => other === `127.0.0.1:${port}`);
       const ends = new Set(open.map(([, end]) => end));
       for (const [protocol, end, other] of open) if (other !== `127.0.0.1:${port}` && !(other && ends.has(other))) strange.add(`${protocol} ${end} ${other ?? ''}`);
     }
   })();
-  return async () => { over = true; await done; return { programs: [...programs], strange: [...strange], looks }; };
+  return async () => { over = true; await done; return { programs: [...programs], strange: [...strange], looks, used }; };
 }
 const HELPERS = /crash|ping|updat|agent|maintenance|proxy/i;
 
@@ -198,7 +199,7 @@ test('firefox: nothing on this computer or its networks is reached, by any way o
   assert.deepEqual(filtered, Object.fromEntries(Object.keys(attempts).map(name => [name, false])));
   assert.deepEqual(filter.tried, []);
   assert.deepEqual(seen.strange, [], 'every socket of Firefox, from start to end, leads to the filter');
-  assert.ok(seen.looks > 5);
+  assert.ok(seen.looks > 5 && seen.used, 'the sockets were really seen');
   assert.deepEqual(seen.programs.filter(name => HELPERS.test(name)), []);
 });
 
@@ -256,7 +257,9 @@ test('firefox: with a stopped filter there is no connection, not even for what F
       for (const url of [`https://127.0.0.1:${target}/`, `http://127.0.0.1:${target}/`, 'https://other.example/']) await assert.rejects(g.page.goto(url, { timeout: 5000 }), /NS_ERROR_PROXY_CONNECTION_REFUSED/);
     }
     await g.close();
-    return { reached: hits > 0, strange: (await stop()).strange };
+    const seen = await stop();
+    assert.ok(seen.looks);
+    return { reached: hits > 0, strange: seen.strange };
   }
   assert.equal((await run(true)).reached, true);
   assert.deepEqual(await run(false), { reached: false, strange: [] });
@@ -297,6 +300,7 @@ test('firefox: other schemes open nothing, and Firefox knows every setting that 
     g.page.on('request', request => urls.push(request.url()));
     await g.context.route('https://site.example/', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><script>setTimeout(() => { location.href = '${link}'; }, 100)</script>` }));
     await g.page.goto('https://site.example/');
+    assert.equal(g.page.listenerCount('filechooser'), 1, 'Playwright takes the file dialog');
     const caught = await until(() => urls.some(url => url.startsWith('https://handler.beamos.invalid/')), 2000);
     await g.close();
     return caught;
@@ -317,7 +321,7 @@ test('firefox: no helper program runs, also after a crash, and Firefox ends with
   const stop = watch(filter.port);
   const first = await launch();
   const main = family()[0][0];
-  process.kill(main, 'SIGSEGV');
+  process.kill(main, WINDOWS ? 'SIGKILL' : 'SIGSEGV'); // Node cannot send Windows a signal that looks like a crash
   await until(() => !first.browser.isConnected());
   await sleep(3000);
   await first.close();
