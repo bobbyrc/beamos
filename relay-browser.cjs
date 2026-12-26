@@ -35,8 +35,22 @@ const SYSTEM_UI = 'WebShare,EyeDropperAPI,GetDisplayMedia,WebBluetooth';
 const NOWHERE = 'https://handler.beamos.invalid/';
 const profiles = new Set();
 process.once('exit', () => { for (const profile of profiles) try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch { /* it is in the temporary folder */ } });
+
+// After a crash the profile stays, with the cookies and cache of the page. Its name holds the id of the relay's process: one that still runs keeps its own.
+function removeLeftProfiles(dir = os.tmpdir()) {
+  fs.readdir(dir, (_error, names = []) => {
+    for (const name of names) {
+      const pid = Number(/^beamos-browser-(\d+)-/.exec(name)?.[1]);
+      if (!pid) continue;
+      try { process.kill(pid, 0); } catch (error) {
+        if (error.code === 'ESRCH') fs.rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 5 }, () => {});
+      }
+    }
+  });
+}
+
 async function launchComplete(chromium, options) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'beamos-browser-'));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), `beamos-browser-${process.pid}-`));
   profiles.add(profile);
   fs.mkdirSync(path.join(profile, 'Default'));
   fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), JSON.stringify({ custom_handlers: { enabled: true, registered_protocol_handlers:
@@ -428,4 +442,4 @@ async function discoverHls(opts) {
   return (await discoverCandidates(opts))[0] ?? null;
 }
 
-module.exports = { allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo };
+module.exports = { removeLeftProfiles, allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo };

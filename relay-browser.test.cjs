@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo } = require('./relay-browser.cjs');
+const { removeLeftProfiles, allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo } = require('./relay-browser.cjs');
 
 // hasBrowser() runs at load time inside test options, so this must be defined before the first test.
 const CHROME_DIR = '/opt/google/chrome';
@@ -209,6 +209,17 @@ test('BEAMOS_BROWSER_CHANNEL=chromium: a profile of its own that catches mailto:
   await browser.close();
   for (let i = 0; i < 50 && fs.existsSync(state.profile); i++) await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(fs.existsSync(state.profile), false);
+});
+
+test('profiles that a crashed relay left are removed, and those of a running relay stay', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beamos-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const gone = require('node:child_process').spawnSync(process.execPath, ['-e', '']).pid;
+  const keep = [`beamos-browser-${process.pid}-a`, `beamos-browser-${process.ppid}-b`, 'beamos-browser-c', `other-${gone}-d`].sort();
+  for (const name of [...keep, `beamos-browser-${gone}-e`]) fs.mkdirSync(path.join(dir, name, 'Default'), { recursive: true });
+  removeLeftProfiles(dir);
+  for (let i = 0; i < 100 && fs.readdirSync(dir).length > keep.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(fs.readdirSync(dir).sort(), keep);
 });
 
 test('BEAMOS_BROWSER_CHANNEL=chromium: no browser when mailto: is not caught, and mailto: itself is not tried', async () => {
