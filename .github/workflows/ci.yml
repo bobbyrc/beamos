@@ -27,7 +27,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium firefox
       # Ubuntu 24.04 blocks the user namespaces that Chromium's sandbox needs, and these tests keep the sandbox on.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm test
@@ -118,7 +118,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
-      - run: npx playwright install chromium
+      - run: npx playwright install chromium firefox
       - run: node --test *.test.cjs
       - run: node --test relay-browser.test.cjs relay-filter.test.cjs # again with the desktop app's browser
         env:
@@ -195,6 +195,10 @@ jobs:
           npm ci --ignore-scripts
           PLAYWRIGHT_BROWSERS_PATH="$HOME/Library/Application Support/io.github.bobbyrc.beamos/browser" \
             BEAMOS_BROWSER_CHANNEL=chromium node --test relay-browser.test.cjs relay-filter.test.cjs
+      - name: Browser tests with Firefox
+        run: |
+          npx playwright install firefox
+          node --test relay-firefox.test.cjs
       - name: Rehearse the release
         run: |
           # With a certificate and a key made for this one run. The real ones are only in the release job.

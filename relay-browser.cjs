@@ -32,7 +32,7 @@ const SYSTEM_UI = 'WebShare,EyeDropperAPI,GetDisplayMedia,WebBluetooth';
 // The complete Chromium lets every page open the computer's mail program, without a click. A web handler for mailto:, as webmail sites register it,
 // comes before that, so its profile gets one that leads nowhere. Pages run in the profile's own context: with a page in a context of its own Chromium
 // does not end when a crash of the relay closes its control pipe. Each launch has a new profile, so nothing is shared between casts.
-const NOWHERE = 'https://handler.beamos.invalid/';
+const NOWHERE = 'https://handler.beamos.invalid/', BLANK = 'blank';
 const profiles = new Set();
 process.once('exit', () => { for (const profile of profiles) try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch { /* it is in the temporary folder */ } });
 
@@ -49,15 +49,64 @@ function removeLeftProfiles(dir = os.tmpdir()) {
   });
 }
 
-async function launchComplete(chromium, options) {
+const CAUGHT = ['web+beamos', 'mailto'];
+async function launchWithProfile(browserType, files, options) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `beamos-browser-${process.pid}-`));
   profiles.add(profile);
-  fs.mkdirSync(path.join(profile, 'Default'));
-  fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), JSON.stringify({ custom_handlers: { enabled: true, registered_protocol_handlers:
-    ['web+beamos', 'mailto'].map(protocol => ({ protocol, url: `${NOWHERE}?u=%s`, default: true, is_confirmed: true, is_allowed_in_incognito: true, last_modified: '0', security_level: 0 })) } }));
-  const context = await chromium.launchPersistentContext(profile, options);
-  context.once('close', () => fs.rm(profile, { recursive: true, force: true, maxRetries: 5 }, error => { if (!error) profiles.delete(profile); }));
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(profile, name)), { recursive: true });
+    fs.writeFileSync(path.join(profile, name), text);
+  }
+  const context = await browserType.launchPersistentContext(profile, options);
+  // Firefox still writes to its profile after this event, and makes the folder again. So it is removed again later, and at the end of the relay.
+  context.once('close', () => {
+    for (const ms of [0, 1000, 5000]) setTimeout(() => fs.rm(profile, { recursive: true, force: true, maxRetries: 5 }, error => { if (!error && ms === 5000) profiles.delete(profile); }), ms).unref();
+  });
   return context;
+}
+
+function launchComplete(chromium, options) {
+  return launchWithProfile(chromium, { 'Default/Preferences': JSON.stringify({ custom_handlers: { enabled: true, registered_protocol_handlers:
+    CAUGHT.map(protocol => ({ protocol, url: `${NOWHERE}?u=%s`, default: true, is_confirmed: true, is_allowed_in_incognito: true, last_modified: '0', security_level: 0 })) } }) }, options);
+}
+
+// What Firefox gets beside the settings in Playwright's own playwright.cfg, which already switch off its updates, telemetry and other services.
+const FIREFOX_PREFS = {
+  // The filter is the only way out. Without the last three, Firefox reaches loopback directly, and its own requests go around a proxy that fails.
+  'network.proxy.type': 1, 'network.proxy.http': '127.0.0.1', 'network.proxy.ssl': '127.0.0.1', 'network.proxy.no_proxies_on': '',
+  'network.proxy.allow_hijacking_localhost': true, 'network.proxy.failover_direct': false, 'network.proxy.allow_bypass': false,
+  // What does not use a proxy, or looks names up by itself.
+  'media.peerconnection.enabled': false, 'network.webtransport.enabled': false, 'network.http.http3.enable': false, 'network.http.altsvc.enabled': false,
+  'network.trr.mode': 5, 'network.dns.disablePrefetch': true,
+  // No scheme opens a program, or a dialog that nobody sees. mailto: has a setting of its own, and handlers.json takes it, also without a click.
+  'network.protocol-handler.external-default': false, 'network.protocol-handler.external.web+beamos': true, 'network.protocol-handler.prompt-without-user-activation': false,
+  // What reaches the computer or the person in front of it, although nobody sees the browser.
+  'dom.webshare.enabled': false, 'media.navigator.enabled': false, 'dom.webnotifications.enabled': false, 'geo.enabled': false, 'security.webauth.webauthn': false,
+  'media.webspeech.synth.enabled': false, 'dom.webserial.enabled': false, 'dom.webmidi.enabled': false, 'print.enabled': false,
+  'dom.forms.html_color_picker.enabled': true, 'widget.macos.allow-native-select': false, // Firefox's own panels instead of the system's
+  'media.volume_scale': '0.0', 'media.hardwaremediakeys.enabled': false, 'media.video-wakelock': false, 'dom.screenwakelock.enabled': false,
+};
+const FIREFOX_WITHOUT = ['RTCPeerConnection', 'WebTransport', 'Notification', 'PublicKeyCredential', 'speechSynthesis', 'share', 'mediaDevices', 'geolocation', 'serial', 'requestMIDIAccess', 'wakeLock'];
+
+// Playwright's own option for settings applies them only after the start, when Firefox may already have opened connections.
+function launchFirefox(firefox, port, options) {
+  const prefs = { ...FIREFOX_PREFS, 'network.proxy.http_port': port, 'network.proxy.ssl_port': port };
+  return launchWithProfile(firefox, {
+    'user.js': Object.entries(prefs).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(''),
+    'handlers.json': JSON.stringify({ defaultHandlersVersion: {}, mimeTypes: {}, schemes: Object.fromEntries(CAUGHT.map(scheme => [scheme, { action: 2, handlers: [{ name: 'nowhere', uriTemplate: `${NOWHERE}?u=%s` }] }])) }),
+  }, options);
+}
+
+// The filter refuses its own address; without the proxy Firefox would reach the same port directly and get another error.
+async function proveFilter(page, port) {
+  const answer = await page.goto(`https://127.0.0.1:${port}/`, { timeout: 15000 }).then(() => 'opened', error => /\w+_ERROR_\w+/.exec(error.message)?.[0] ?? 'timeout');
+  if (answer !== 'NS_ERROR_PROXY_FORBIDDEN') throw new Error(`filter ${answer}`);
+}
+
+async function proveWithout(page) {
+  await page.goto(NOWHERE + BLANK); // some of them exist only on an https page
+  const found = await page.evaluate(names => names.filter(name => name in window || name in navigator), FIREFOX_WITHOUT);
+  if (found.length) throw new Error(`features ${found.join()}`);
 }
 
 // The harmless scheme goes first: without the handler, trying mailto: would itself open the mail program.
@@ -133,20 +182,25 @@ async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resol
     return pending;
   };
   const contextOptions = { serviceWorkers: 'block', acceptDownloads: false };
-  let browser, context, complete = false;
+  let browser, context, port, complete = false, check = 'start';
+  const unavailable = error => {
+    if (filter && !signal?.aborted) process.stdout.write(`${JSON.stringify({ event: 'browser_unavailable', browser: firefox ? 'firefox' : 'chromium', check, ...(check !== 'start' && { reason: String(error?.message).split('\n')[0].slice(0, 200) }) })}\n`);
+    return coded('browser_unavailable');
+  };
   try {
     let channel = browserChannel();
     if (channel === 'chromium' && !firefox && !unpacked(chromium)) channel = undefined; // an app that had the shell keeps using it until then
     complete = channel === 'chromium' && !firefox;
-    if (filter && firefox) throw new Error('the filter is only set up for Chromium');
+    if (filter) port = await filter();
     // <-loopback> also sends loopback and link-local addresses to the filter, which Chromium would otherwise reach directly.
-    const args = filter ? [...CHROME_ARGS, `--proxy-server=http://127.0.0.1:${await filter()}`, '--proxy-bypass-list=<-loopback>'] : CHROME_ARGS;
+    const args = filter ? [...CHROME_ARGS, `--proxy-server=http://127.0.0.1:${port}`, '--proxy-bypass-list=<-loopback>'] : CHROME_ARGS;
     if (complete) context = await launchComplete(chromium, { ...contextOptions, headless: true, chromiumSandbox: true, args: [...args, '--autofill-server-url=https://localhost/', `--disable-blink-features=${SYSTEM_UI}`], env: browserEnv(), channel });
-    browser = complete ? context.browser() : firefox
+    else if (firefox && filter) context = await launchFirefox(firefox, port, { ...contextOptions, headless: true, env: browserEnv() });
+    browser = context ? context.browser() : firefox
       ? await firefox.launch({ headless: true, env: browserEnv(), firefoxUserPrefs: { 'media.peerconnection.enabled': false } })
       : await chromium.launch({ headless: true, chromiumSandbox: true, args, env: browserEnv(), ...(channel && { channel }) });
-  } catch {
-    throw coded('browser_unavailable');
+  } catch (error) {
+    throw unavailable(error);
   }
   if (signal?.aborted) {
     await browser.close().catch(() => {});
@@ -154,11 +208,17 @@ async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resol
   }
   signal?.addEventListener('abort', () => browser.close().catch(() => {}), { once: true });
   try {
+    let page = context?.pages()[0];
+    if (firefox && filter) {
+      check = 'filter';
+      await proveFilter(page, port);
+      page.on('filechooser', () => {}); // with a listener Playwright takes the file dialog, which would be the system's
+    }
     context ??= await browser.newContext(contextOptions);
-    let page;
     // Playwright does not call route handlers for redirect hops and Chrome re-resolves DNS, so this guard is best-effort and the container egress firewall, or the filter, is the real boundary.
     await context.route('**/*', async route => {
       const req = route.request();
+      if (req.url() === NOWHERE + BLANK) return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }).catch(() => {});
       if (req.url().startsWith(NOWHERE)) return route.fulfill({ status: 204 }).catch(() => {}); // the page stays as it is
       let mainNavigation = false;
       if (req.isNavigationRequest()) {
@@ -171,17 +231,25 @@ async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resol
       if (await allowRequest(ws.url(), { resolve: resolvePending })) ws.connectToServer();
       else await ws.close().catch(() => {});
     });
-    page = complete ? context.pages()[0] : await context.newPage();
+    page ??= await context.newPage();
+    if (firefox && filter) {
+      check = 'features';
+      await proveWithout(page);
+      check = 'handler';
+      await proveHandler(page);
+      await page.goto('about:blank');
+    }
     if (complete) {
+      check = 'handler';
       await proveHandler(page);
       await (await context.newCDPSession(page)).send('WebAuthn.enable'); // passkeys use a virtual device that is empty, not a dialog of the system
     }
     context.on('page', p => { if (p !== page) p.close().catch(() => {}); });
     diag?.mark?.('browser');
     return { browser, context, page, close: async () => { await browser.close().catch(() => {}); } };
-  } catch {
+  } catch (error) {
     await browser.close().catch(() => {});
-    throw coded('browser_unavailable');
+    throw unavailable(error);
   }
 }
 
@@ -443,4 +511,4 @@ async function discoverHls(opts) {
   return (await discoverCandidates(opts))[0] ?? null;
 }
 
-module.exports = { removeLeftProfiles, allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo };
+module.exports = { FIREFOX_PREFS, removeLeftProfiles, allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo };
