@@ -966,7 +966,7 @@
     setTimeout(function () { // a screen reader reads a text only when it comes after the place that shows it
       setTextIfChanged(el.updatedText, old ? "Beamos was updated." : "");
     }, 100);
-    setHiddenIfChanged(el.updatedPlays, !BW.player.shown());
+    setTextIfChanged(el.updatedPlays, BW.player.shown() ? "Reloading stops what plays on this device." : "");
   }
 
   el.updatedReload.addEventListener("click", function () {

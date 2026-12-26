@@ -143,6 +143,15 @@ test('a notice of the app shows until it is gone', () => withPage({}, async page
   await page.waitForSelector('#app-notice', { state: 'hidden' });
 }));
 
+// What a screen reader adds to the name of the Reload button.
+async function describes(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const { root } = await cdp.send('DOM.getDocument');
+  const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#updated-reload' });
+  const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+  return nodes[0].description?.value || '';
+}
+
 test('a tab from before an update says so, once, and Reload loads the new page', async () => {
   let served = 'old', now = 'old';
   const page = async (page) => {
@@ -168,7 +177,7 @@ test('a tab from before an update says so, once, and Reload loads the new page',
     await notice.waitFor();
     await polls(2);
     assert.deepEqual(await page.evaluate(() => window.read), ['Beamos was updated.']);
-    assert.equal(await page.locator('#updated-plays').isVisible(), false);
+    assert.equal(await describes(page), '');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'url');
     await page.locator('#nav-settings').click();
     assert.equal(await notice.isVisible(), true);
@@ -1336,10 +1345,12 @@ describe('this device', () => {
     await moving(page);
     const status = await page.evaluate(async () => (await fetch('/api/status')).json());
     await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...status, page: 'new' }) }));
-    await page.locator('#updated-plays').waitFor();
+    await page.waitForFunction(() => document.getElementById('updated-plays').textContent);
+    assert.equal(await describes(page), 'Reloading stops what plays on this device.');
     assert.equal(await page.evaluate(() => document.getElementById('player-video').paused), false);
     await page.locator('#player-stop').click();
-    await page.locator('#updated-plays').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => !document.getElementById('updated-plays').textContent);
+    assert.equal(await describes(page), '');
     assert.equal(await page.locator('#updated').isVisible(), true);
   }));
 
