@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -349,9 +350,16 @@ sys.exit(0 if os.path.exists(here + "/works") else 1)
         self.assertEqual(len(self.starts()), 2)
 
     def test_node_stops_when_its_parent_goes_away(self):
-        script = "process.once('SIGTERM', () => { console.log('stopped'); process.exit(0); }); setInterval(() => {}, 1000);"
-        done = subprocess.run(["node", "-r", str(HERE / "parent.cjs"), "-e", script], input="", capture_output=True, text=True, timeout=20)
-        self.assertEqual((done.returncode, done.stdout), (0, "stopped\n"))
+        script = "process.once('SIGTERM', () => { console.log('stopped'); process.exit(0); }); setInterval(() => {}, 1000); console.log('ready');"
+        node = subprocess.Popen(["node", "-r", str(HERE / "parent.cjs"), "-e", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(node.kill)
+        slow = threading.Timer(60, node.kill)  # the first start of Node on a Windows runner can be slow
+        slow.start()
+        ready = node.stdout.readline()
+        slow.cancel()
+        self.assertEqual(ready, "ready\n", "Node did not start in time")
+        out, _ = node.communicate(timeout=20)  # closes its stdin
+        self.assertEqual((node.returncode, out), (0, "stopped\n"))
 
 
 if __name__ == "__main__":
