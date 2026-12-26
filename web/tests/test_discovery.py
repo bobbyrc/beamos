@@ -22,7 +22,7 @@ from tests.fake_devices import FakeHome, http, json_reply, reply
 
 PEM = firetv._new_key_pem()  # RSA 2048 is slow to repeat per test
 NET = ["192.0.2.0/24"]  # RFC 5737: a name only, the FakeHome answers for it
-PORTS = {7000, 8443, 8008, 5555}
+PORTS = {7000, 8443, 8008, 5555, 18790}
 logging.getLogger("asyncio").setLevel(logging.CRITICAL)  # the connect test drops TLS ports mid-handshake: asyncio logs each one
 
 
@@ -168,7 +168,7 @@ class KindTests(Base):
     async def test_no_networks_finds_nothing(self):
         self.assertEqual(await self.scan(networks=[]), [])
 
-    async def test_only_the_four_id_ports_are_ever_dialled(self):
+    async def test_only_the_id_ports_are_ever_dialled(self):
         await self.home.apple("192.0.2.10")
         await self.home.cast("192.0.2.11")
         await self.home.open_port("192.0.2.12", 5555)
@@ -312,7 +312,7 @@ class LimitTests(Base):
         self.assertEqual(max(seen), CONNECT_TIMEOUT)
         seen.clear()
         await prober.sweep(["192.0.2.0/24", "10.0.0.0/24", "172.16.0.0/24", "192.168.0.0/24"], lambda found: None)
-        self.assertAlmostEqual(max(seen), SWEEP_BUDGET * (LIMIT - RESERVED) / (254 * 4 * 4))
+        self.assertAlmostEqual(max(seen), SWEEP_BUDGET * (LIMIT - RESERVED) / (254 * 4 * len(PORTS)))
 
     async def test_one_failing_host_does_not_end_the_sweep(self):
         await self.home.apple("192.0.2.10")

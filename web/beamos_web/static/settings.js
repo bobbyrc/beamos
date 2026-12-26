@@ -52,6 +52,7 @@
     hostHelp: $("pair-host-help"),
     hostError: $("pair-host-error"),
     showPin: $("pair-show-pin"),
+    showPinText: $("pair-show-pin-text"),
     cancel1: $("pair-cancel1"),
     error1: $("pair-error1"),
     step2: $("pair-step2"),
@@ -59,6 +60,7 @@
     step2Count: $("pair-step2-count"),
     accepted: $("pair-accepted"),
     pinLabel: $("pair-pin-label"),
+    codeHelp: $("pair-code-help"),
     pin: $("pair-pin"),
     pinError: $("pair-pin-error"),
     expiry: $("pair-expiry"),
@@ -113,7 +115,7 @@
 
   var seq = 0;
   var tvs = [];
-  var pairing = null; // {id, tvName, tvId, deadline (ms), repair, expired, protocol, pins, second}
+  var pairing = null; // {id, tvName, tvId, deadline (ms), repair, expired, protocol, pins, code, second}
   var pinOptions = null; // the options of the kind the shared PIN panel is adding
   var pinKinds = []; // every kind's PIN options, so openPin shows only the chosen kind's note
   var panels = []; // {kind, panel} for each registered device, in its order
@@ -259,6 +261,7 @@
       open: function (found) { openPin(options, found); },
       resume: function () {
         pairing.pins = options.pins;
+        pairing.code = options.code;
         goStep2();
       },
       clear: function () {
@@ -524,7 +527,7 @@
     if (!pairing) return;
     pairing.expired = true;
     stopTimer();
-    els.expiry.textContent = "The PIN expired.";
+    els.expiry.textContent = pairing.code ? "This took too long." : "The PIN expired.";
     els.submit.disabled = true;
     els.cancel2.textContent = "Start again";
   }
@@ -535,6 +538,11 @@
     els.step2.hidden = false;
     var airplay = pairing.protocol === "airplay";
     var first = pairing.pins === 2 && !airplay;
+    var code = !!pairing.code;
+    els.pin.classList.toggle("is-code", code);
+    els.pin.maxLength = code ? 20 : 4;
+    els.pin.inputMode = code ? "text" : "numeric";
+    els.codeHelp.hidden = !code;
     els.accepted.hidden = !pairing.second;
     els.step2Count.hidden = pairing.second || first ? false : pairing.repair || airplay;
     if (first) {
@@ -545,6 +553,10 @@
       els.step2Title.textContent = "Enter the second PIN";
       els.step2Count.textContent = "PIN 2 of 2";
       els.pinLabel.textContent = pairing.tvName + " now shows another PIN, for AirPlay. Enter it to finish.";
+    } else if (code) {
+      els.step2Title.textContent = "Enter the code";
+      els.step2Count.textContent = "Step 2 of 2";
+      els.pinLabel.textContent = "Enter the code shown on " + pairing.tvName + ".";
     } else {
       els.step2Title.textContent = airplay ? "Enter the AirPlay PIN" : "Enter the PIN";
       els.step2Count.textContent = "Step 2 of 2";
@@ -604,18 +616,20 @@
     highlight(fresh);
     setResult(row && row.needsPairing
       ? "Paired " + p.tvName + " for control, but AirPlay pairing didn't start. Choose Pair again on " + p.tvName + "."
+      : p.switched ? p.tvName + " now uses the Beamos app. You can turn off ADB Debugging on the TV."
       : "Paired " + p.tvName + ".");
     els.addTv.focus();
   }
 
-  function pairAgain(id) {
+  // kind: the kind a saved TV switches to; without it the TV is paired again as it is.
+  function pairAgain(id, kind) {
     var tv = findTv(id);
     if (!tv) return;
     var my = seq;
     delete rowErrors[id];
     var btn = rowControl(id, "again");
     setBusy(btn, true);
-    send("POST", "/api/pairing", { id: id }).then(function (res) {
+    send("POST", "/api/pairing", kind ? { id: id, kind: kind } : { id: id }).then(function (res) {
       if (!res || my !== seq) return;
       setBusy(btn, false);
       if (res.status === 201 && res.data && res.data.pairing) {
@@ -626,12 +640,13 @@
           tvId: id,
           deadline: Date.now() + pr.expiresIn * 1000,
           repair: true,
+          switched: !!kind,
           expired: false,
           protocol: pr.protocol || "companion",
           host: tv.host
         };
         renderList();
-        panelFor(tv.kind).resume();
+        panelFor(kind || tv.kind).resume();
         return;
       }
       rowErrors[id] = BW.errorMessage(res, "Couldn't start pairing with " + tv.name + ".");
@@ -649,6 +664,7 @@
     els.step1Title.textContent = options.title;
     els.step1Count.hidden = options.pins === 2; // its PINs are counted instead
     els.hostHelp.textContent = options.hostHelp;
+    els.showPinText.textContent = options.code ? "Continue" : "Show PIN on TV";
     pinKinds.forEach(function (o) {
       if (o.note) o.note.hidden = o !== options;
     });
@@ -812,7 +828,7 @@
         + "No question on the screen? Turn on Beamos in System Settings \u203a Privacy & Security \u203a Local Network.";
     }
     if (view.state === "searching") return "Looking for TVs on your network. This can take 20 seconds.";
-    var n = view.tvs.filter(function (t) { return !t.saved; }).length;
+    var n = view.tvs.filter(function (t) { return !t.saved && !t.switch; }).length;
     var text = n === 1 ? "Found 1 TV you can add."
       : n > 1 ? "Found " + n + " TVs you can add."
       : view.tvs.length ? "No new TVs found." : "No TVs found.";
@@ -863,7 +879,7 @@
       }
       // The address tells two results apart that look the same. A second one can arrive later.
       var alike = list.filter(function (o) { return o.kind === t.kind && findName(o) === findName(t); }).length > 1;
-      var text = (t.possible ? "Possible " : "") + BW.kindLabel({ kind: t.kind }) + (alike ? " \u00b7 " + t.host : "");
+      var text = t.switch ? "Switch to the Beamos app" : (t.possible ? "Possible " : "") + BW.kindLabel({ kind: t.kind }) + (alike ? " \u00b7 " + t.host : "");
       var line = li.querySelector(".help");
       if (line.textContent !== text) line.textContent = text;
     });
@@ -904,7 +920,7 @@
     button.type = "button";
     button.appendChild(kindIcon({ kind: t.kind }));
     button.appendChild(inner);
-    button.appendChild(el("span", "find-add", "Add"));
+    button.appendChild(el("span", "find-add", t.switch ? "Switch" : "Add"));
     button.addEventListener("click", function () { chooseFind(t); });
     li.appendChild(button);
     return li;
@@ -914,6 +930,12 @@
   function chooseFind(t) {
     var found = { name: t.name, host: t.host };
     stopFind();
+    if (t.switch) {
+      els.addStart.hidden = false;
+      els.addTv.focus();
+      pairAgain(t.switch, t.kind);
+      return;
+    }
     panelFor(t.kind).open(found);
   }
 
@@ -1060,6 +1082,7 @@
           repair: false,
           expired: false,
           protocol: pr.protocol || "companion",
+          code: options.code,
           pins: options.pins // not pinOptions: a late answer can arrive after another kind was chosen
         };
         goStep2();
@@ -1076,7 +1099,7 @@
         }
         return;
       }
-      if ((foundTv || options.unreachable) && BW.errorCode(res) === "tv_unreachable") {
+      if ((foundTv ? !options.code : options.unreachable) && BW.errorCode(res) === "tv_unreachable") {
         hostError(form, foundTv ? "" : options.unreachable(host), FOUND_SILENT);
         return;
       }
@@ -1099,8 +1122,8 @@
     if (!pairing || pairing.expired) return;
     var pin = els.pin.value;
     BW.setError(els.error2, null, "");
-    if (!/^\d{4}$/.test(pin)) {
-      BW.setError(els.pinError, els.pin, "Enter the 4 digits shown on the TV.");
+    if (pairing.code ? !pin.trim() : !/^\d{4}$/.test(pin)) {
+      BW.setError(els.pinError, els.pin, pairing.code ? "Enter the code shown on the TV." : "Enter the 4 digits shown on the TV.");
       els.pin.focus();
       return;
     }
@@ -1139,7 +1162,7 @@
       releaseSubmit();
       var code = BW.errorCode(res);
       var msg = BW.errorMessage(res, "Couldn't pair " + p.tvName + ".");
-      if (code === "bad_pin") {
+      if (code === "bad_pin" || code === "wrong_code" || code === "code_expired" || code === "too_many_tries") {
         BW.setError(els.pinError, els.pin, msg);
         els.pin.focus();
       } else if (code === "pairing_failed" && p.protocol === "airplay") {
@@ -1149,7 +1172,7 @@
         renderList();
         loadTvs();
       } else if (code === "pairing_failed") {
-        var refused = p.tvName + " refused the PIN. Start again to get a new one.";
+        var refused = p.tvName + (p.code ? " didn't finish the pairing. Start again." : " refused the PIN. Start again to get a new one.");
         if (p.repair) {
           rowErrors[p.tvId] = refused;
           closePanel();

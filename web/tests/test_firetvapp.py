@@ -5,14 +5,12 @@ import asyncio
 import dataclasses
 import time
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
 
 import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from beamos_web import devices
-from beamos_web.cast import MESSAGES, CastManager
+from beamos_web.cast import CastManager
 from beamos_web.devices import RoutingController, firetvapp
 from beamos_web.devices import firetvlink as link
 from beamos_web.relay import RelayClient
@@ -92,10 +90,6 @@ class FireTvAppTests(IsolatedAsyncioTestCase):
         self.other = TvConfig("hall", "Hall", "192.0.2.10", "id", "cred", kind="appletv", airplay_credentials="ap")
         self.ctl = firetvapp.FireTvAppController(dial=self.dial, poll=0.01, open_wait=0.3, page_wait=0.3)
         self.ctl.use_relay(self.client.current)
-        kind = firetvapp.FireTvApp()  # not registered before its panel in Settings exists
-        for patcher in (patch.object(devices, "DEVICES", (*devices.DEVICES, kind)), patch.dict(MESSAGES, kind.cast_messages)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
 
     def dial(self, host, port):
         self.assertEqual(host, HOST)

@@ -135,13 +135,17 @@ def read_name(form: Mapping[str, str]) -> str:
     return name
 
 
+def read_hello(body: bytes) -> Hello:
+    form = read_form(body)
+    return Hello(read_hex(form, "tv", 16), read_name(form), read_hex(form, "number", 16), form.get("code") == "1")
+
+
 async def hello(host: str, port: int = PORT) -> Hello:
     status, _, body = await _send(host, port, "GET", "/v1/hello")
     try:
         if status != 200:
             raise ValueError("no hello")
-        form = read_form(body)
-        return Hello(read_hex(form, "tv", 16), read_name(form), read_hex(form, "number", 16), form.get("code") == "1")
+        return read_hello(body)
     except ValueError:
         raise TvUnreachable("the Beamos app did not answer") from None
 

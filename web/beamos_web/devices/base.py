@@ -30,6 +30,7 @@ class PairStep:
 
     protocol: str
     approval: bool = False  # the viewer chooses Allow on the TV; False: types the TV's PIN in the page
+    code: bool = False  # the PIN is a code of our own app: the session reads it, and a wrong one can be typed again
     ttl: float | None = None  # seconds the TV waits; None: the server's PIN limit
     next: str | None = None  # protocol of the step that follows
 
@@ -43,6 +44,7 @@ class Device:
     # TVs file, in the order written. An optional field is written only when set, and `kind` only when required.
     required: tuple[str, ...] = ("id", "name", "host", "kind")
     optional: tuple[str, ...] = ()
+    replaces: str | None = None  # a saved TV of that kind can switch to this one at the same address
     credential: str | None = None  # the saved field without which the TV can't play
 
     # How a TV gets into the list: `pairing` steps, or for a kind without a key, one call to its controller's identify.
@@ -56,7 +58,7 @@ class Device:
     # True: "asleep" can also mean that our app is closed, which a pause does, so a resume may wake the TV too.
     resume_wakes = False
 
-    messages: Mapping[str, str] = {}  # texts that differ while a pairing starts or waits for approval, by error code
+    messages: Mapping[str, str] = {}  # texts that differ during a pairing, by error code
     cast_messages: Mapping[str, str] = {}  # cast error texts only this kind can cause, by error code
 
     # Optional controller methods this kind has: use_relay, restored, needs_pairing, serial, identify, close.

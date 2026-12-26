@@ -25,7 +25,8 @@ class StaticMarkupTests(TestCase):
 
     def test_every_kind_has_a_symbol(self):
         for kind in KINDS:
-            self.assertIn('<symbol id="i-%s"' % kind, self.html, kind)
+            icon = re.search(r'icon: "(\w+)"', (STATIC_DIR / "devices" / f"{kind}.js").read_text(encoding="utf-8"))
+            self.assertIn('<symbol id="i-%s"' % (icon[1] if icon else kind), self.html, kind)
 
     def test_find_panel_has_its_markup(self):
         for node_id in ("find-panel", "find-title", "find-status", "find-spinner", "find-list", "find-error",

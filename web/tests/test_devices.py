@@ -225,7 +225,7 @@ FORBIDDEN = sorted(f"beamos_web.{name}" for name in APP_MODULES)
 HASH = hash_password("correct horse battery")
 KIND_METHODS = ("check", "wake", "launch_if_idle", "home", "end", "playback", "replay")
 KNOWN_HOOKS = {"use_relay", "restored", "needs_pairing", "serial", "identify", "close"}
-FOUR_KINDS = """[
+ALL_KINDS = """[
   {
     "id": "kitchen",
     "name": "Kitchen Caf\u00e9",
@@ -260,6 +260,14 @@ FOUR_KINDS = """[
     "host": "192.0.2.14",
     "identifier": "FAKE-IDENTIFIER-3",
     "credentials": "FAKE-CREDENTIALS-3"
+  },
+  {
+    "id": "attic",
+    "name": "Attic",
+    "host": "192.0.2.15",
+    "identifier": "FAKE-IDENTIFIER-4",
+    "credentials": "FAKE-CREDENTIALS-4",
+    "kind": "firetvapp"
   }
 ]
 """
@@ -292,12 +300,16 @@ class RegistryTest(unittest.TestCase):
 
     def test_kinds_and_labels_are_unique_and_well_formed(self):
         self.assertEqual(len({d.kind for d in devices.DEVICES}), len(devices.DEVICES))
-        self.assertEqual(len({d.label for d in devices.DEVICES}), len(devices.DEVICES))
+        new = [d for d in devices.DEVICES if d.replaces is None]  # a kind keeps the label of the one that it replaces
+        self.assertEqual(len({d.label for d in new}), len(new))
         for device in devices.DEVICES:
             with self.subTest(kind=device.kind):
                 self.assertIsNotNone(re.fullmatch(r"[a-z][a-z0-9]*", device.kind))
                 self.assertEqual(type(device).__module__.rsplit(".", 1)[-1], device.kind)
                 self.assertTrue(device.label.strip())
+                if device.replaces is not None:
+                    self.assertEqual(devices.find(device.replaces).label, device.label)
+                    self.assertTrue(device.pairing)
 
     def test_required_and_optional_name_tv_config_fields(self):
         fields = {field.name for field in dataclasses.fields(TvConfig)}
@@ -371,8 +383,8 @@ class RegistryTest(unittest.TestCase):
                     self.assertEqual(cast.MESSAGES[code], text)
 
     def test_registry_order_kinds_default_and_lookup(self):
-        self.assertEqual(tuple(d.kind for d in devices.DEVICES), ("appletv", "roku", "chromecast", "firetv"))
-        self.assertEqual(devices.KINDS, ("appletv", "chromecast", "firetv", "roku"))
+        self.assertEqual(tuple(d.kind for d in devices.DEVICES), ("firetvapp", "appletv", "roku", "chromecast", "firetv"))
+        self.assertEqual(devices.KINDS, ("appletv", "chromecast", "firetv", "firetvapp", "roku"))
         self.assertEqual(devices.DEFAULT.kind, "appletv")
         for value in (None, 5, [], {}, "nope"):
             self.assertIsNone(devices.find(value))
@@ -381,16 +393,16 @@ class RegistryTest(unittest.TestCase):
 
 class FourKindsFileTest(unittest.TestCase):
     def test_tvs_file_round_trips_byte_for_byte(self):
-        self.assertEqual(tvs_to_json(parse_tvs(FOUR_KINDS)), FOUR_KINDS)
+        self.assertEqual(tvs_to_json(parse_tvs(ALL_KINDS)), ALL_KINDS)
 
     def test_saved_state_writes_the_same_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp)
-            (state_dir / TVS_FILE).write_bytes(FOUR_KINDS.encode("utf-8"))
+            (state_dir / TVS_FILE).write_bytes(ALL_KINDS.encode("utf-8"))
             state = SavedState(str(state_dir), HASH, ())
-            self.assertEqual(state.tvs, parse_tvs(FOUR_KINDS))
+            self.assertEqual(state.tvs, parse_tvs(ALL_KINDS))
             state.save_tvs(state.tvs)
-            self.assertEqual((state_dir / TVS_FILE).read_bytes(), FOUR_KINDS.encode("utf-8"))
+            self.assertEqual((state_dir / TVS_FILE).read_bytes(), ALL_KINDS.encode("utf-8"))
 
 
 class ImportTest(unittest.TestCase):

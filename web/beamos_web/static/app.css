@@ -390,6 +390,13 @@ input.pin-input {
   font-variant-numeric: tabular-nums;
 }
 
+input.pin-input.is-code {
+  width: 15ch;
+  max-width: 100%;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
 /* Cards and headings */
 
 .card,

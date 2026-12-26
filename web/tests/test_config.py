@@ -454,7 +454,7 @@ class ChromecastTests(ConfigTestCase):
     def test_bad_kind_is_refused(self):
         with self.assertRaises(ConfigError) as ctx:
             parse_tvs(json.dumps([{**TV_A, "kind": "samsung"}]))
-        self.assertEqual(str(ctx.exception), "TV 1: kind must be appletv, chromecast, firetv or roku")
+        self.assertEqual(str(ctx.exception), "TV 1: kind must be appletv, chromecast, firetv, firetvapp or roku")
 
     def test_chromecast_with_apple_fields_is_refused(self):
         for extra in ({"identifier": "fake-id"}, {"credentials": "CREDS-SHOULD-NOT-APPEAR"},

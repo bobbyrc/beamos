@@ -72,7 +72,7 @@ class Finder:
             "partial": self._partial,
             "networks": [{"network": net, "saved": net not in saved_nets} for net in self.networks()],
             "tvs": [{"host": f.host, "kind": f.kind, "name": f.name, "possible": f.possible,
-                     "saved": self._saved_name(f)} for f in self._found if f.listed],
+                     "saved": self._saved_name(f), **self._switch(f)} for f in self._found if f.listed],
             **({"blocked": True} if self._waiting else {}),
         }
 
@@ -228,7 +228,15 @@ class Finder:
                     break
         return changed
 
+    def _switch(self, f: Found) -> dict:
+        """The saved TV at this address that can switch to the found kind."""
+        old = devices.find(f.kind).replaces
+        return next(({"name": tv.name, "switch": tv.id} for tv in self._state.tvs if tv.host == f.host and tv.kind == old), {})
+
     def _saved_name(self, f: Found) -> str | None:
+        for tv in self._state.tvs:
+            if tv.host == f.host and devices.of(tv).replaces == f.kind:
+                return tv.name  # already switched, and its app is closed
         tvs = [tv for tv in self._state.tvs if tv.kind == f.kind]
         for tv in tvs:
             if f.device_id is not None and self._state.device_id(tv) == f.device_id:
