@@ -28,6 +28,8 @@ plugins="$HOME/Library/Application Support/io.github.bobbyrc.beamos/plugins"
 (umask 077 && mkdir -p "$plugins/installed/example")
 echo '{"name":"example","apiVersion":1,"title":"Example"}' > "$plugins/installed/example/beamos-plugin.json"
 echo '{"plugins":{"example":{"repo":"https://github.com/example/example","commit":"","installedAt":"","private":false}}}' > "$plugins/plugins.json"
+browsers="$HOME/Library/Application Support/io.github.bobbyrc.beamos/browser"
+mkdir -p "$browsers/chromium_headless_shell-1" # what an earlier app left
 open "$app"
 wait_for "the window signs in" signed_in 1
 wait_for "the relay runs" grep -q '"event":"listening"' "$log"
@@ -35,8 +37,10 @@ port=$(lsof -nP -a -c python -iTCP@127.0.0.1 -sTCP:LISTEN -Fn | sed -n 's/^n127\
 page=$(curl -fsS "http://127.0.0.1:$port/")
 [[ $page = *"<title>Beamos"* ]]
 echo "ok: the page answers"
-browser() { ls "$HOME/Library/Application Support/io.github.bobbyrc.beamos/browser/"chromium_headless_shell-*/INSTALLATION_COMPLETE; }
+browser() { ls "$browsers"/chromium-*/INSTALLATION_COMPLETE; }
 wait_for "the hidden browser is downloaded" browser
+shell_gone() { [ ! -e "$browsers/chromium_headless_shell-1" ]; }
+wait_for "the browser of an earlier app is removed" shell_gone
 
 # A click in the page, as VoiceOver does it. A failure lists what the page has.
 press() {

@@ -218,29 +218,43 @@ class Parts(Case):
     def test_the_browser_download_shows_its_progress_and_is_tried_again(self):
         executable(self.node, f"""#!{sys.executable}
 import os, sys, time
-assert sys.argv[2:] == ["install", "--only-shell", "chromium"] and os.path.basename(os.environ["PLAYWRIGHT_BROWSERS_PATH"]) == "browser"
+assert sys.argv[2:] == ["install", "--no-shell", "chromium"] and os.path.basename(os.environ["PLAYWRIGHT_BROWSERS_PATH"]) == "browser"
 here = os.path.dirname(sys.argv[0])
-print("|===        |  30% of 102.6 MiB", flush=True)
+print("|===        |  30% of 192.4 MiB", flush=True)
 while not os.path.exists(here + "/go"):
     time.sleep(0.02)
 os.unlink(here + "/go")
 sys.exit(0 if os.path.exists(here + "/works") else 1)
 """)
         browser = starter.Browser(self.dir / "browser")
+        shell = self.dir / "browser" / "chromium_headless_shell-1"
+        (shell / "part").mkdir(parents=True)
+        (self.dir / "browser" / "chromium-1").mkdir()
+        casts = [{"tv": "Den", "device": False}, {"tv": None, "device": True}, {"tv": None, "device": False}]
+
+        async def playing():
+            self.assertTrue(shell.exists())
+            return casts.pop(0)
+
+        browser.playing = playing
 
         async def scenario():
             job = asyncio.create_task(browser.run(wait=0.5))
             await asyncio.to_thread(until, lambda: "30%" in (browser.notice or ""))
             (self.dir / "go").touch()
             await asyncio.to_thread(until, lambda: "try again" in browser.notice)
+            self.assertTrue(shell.exists())
             await asyncio.to_thread(until, lambda: "30%" in browser.notice)
             (self.dir / "works").touch()
             (self.dir / "go").touch()
             await job
 
-        with mock.patch.object(starter, "NODE", str(self.node)):
+        sleep = asyncio.sleep
+        with mock.patch.object(starter, "NODE", str(self.node)), mock.patch.object(starter.asyncio, "sleep", lambda s: sleep(min(s, 0.5))):
             asyncio.run(scenario())
         self.assertIsNone(browser.notice)
+        self.assertEqual(casts, [])
+        self.assertEqual([p.name for p in (self.dir / "browser").iterdir()], ["chromium-1"])
 
     def test_the_window_hears_what_plays_before_it_is_asked_to_install_and_while_it_waits(self):
         updates = starter.Updates()

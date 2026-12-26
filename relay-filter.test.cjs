@@ -222,7 +222,8 @@ test('real chromium: what gets past the request guard does not get past the filt
 
   async function run(filter) {
     const extra = filter ? [] : [`--host-resolver-rules=MAP site.example 127.0.0.1:${site},MAP rebind.example 127.0.0.1:${secret}`];
-    const g = await launchGuarded({ chromium: { launch: o => chromium.launch({ ...o, args: [...o.args, '--ignore-certificate-errors', ...extra] }) }, resolve: async () => true, filter });
+    const more = o => ({ ...o, args: [...o.args, '--ignore-certificate-errors', ...extra] });
+    const g = await launchGuarded({ chromium: { executablePath: () => chromium.executablePath(), launch: o => chromium.launch(more(o)), launchPersistentContext: (dir, o) => chromium.launchPersistentContext(dir, more(o)) }, resolve: async () => true, filter });
     const reached = {};
     try {
       for (const [name, attempt] of Object.entries(attempts)) {

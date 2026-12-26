@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const { allowRequest, launchGuarded, discoverHls, discoverCandidates, probeFrames, rank, PROBE_LIMITS, DISCOVERY, browserEnv, browserChannel, browserFilter, CHROME_ARGS, countReply, watchVideo } = require('./relay-browser.cjs');
 
@@ -18,8 +19,8 @@ function emitter() {
   };
 }
 
-function fakeChromium({ launchReject = false, launchHold = null, gotoReject = false, gotoHang = false, onGoto = () => {} } = {}) {
-  const state = { launchOpts: null, contextOpts: null, closed: false, route: null, wsRoute: null, gotoArgs: null, mainFrame: { main: true }, frames: [] };
+function fakeChromium({ launchReject = false, launchHold = null, handlerWorks = true, gotoReject = false, gotoHang = false, onGoto = () => {} } = {}) {
+  const state = { launchOpts: null, contextOpts: null, closed: false, route: null, wsRoute: null, profile: null, preferences: null, opened: [], cdp: [], gotoArgs: null, mainFrame: { main: true }, frames: [] };
   const pendingGotos = [];
   const browser = Object.assign(emitter(), {
     async newContext(opts) { state.contextOpts = opts; return context; },
@@ -34,6 +35,7 @@ function fakeChromium({ launchReject = false, launchHold = null, gotoReject = fa
     async route(pattern, fn) { state.route = fn; },
     async routeWebSocket(matcher, fn) { state.wsRoute = fn; },
     async newPage() { return page; },
+    async newCDPSession() { return { send: async method => { state.cdp.push(method); } }; },
   });
   const page = Object.assign(emitter(), {
     closed: false,
@@ -46,13 +48,22 @@ function fakeChromium({ launchReject = false, launchHold = null, gotoReject = fa
       await onGoto(page);
     },
     async close() { page.closed = true; },
+    async waitForRequest() { if (!handlerWorks) throw new Error('timeout'); },
+    async evaluate(_fn, link) { state.opened.push(link); },
   });
   const chromium = {
+    executablePath: () => __filename,
     async launch(opts) {
       state.launchOpts = opts;
       if (launchHold) await launchHold;
       if (launchReject) throw new Error('no browser');
       return browser;
+    },
+    async launchPersistentContext(profile, opts) {
+      state.profile = profile;
+      state.preferences = JSON.parse(fs.readFileSync(path.join(profile, 'Default', 'Preferences'), 'utf8'));
+      await chromium.launch(opts);
+      return Object.assign(context, { browser: () => browser, pages: () => [page], once: (_event, fn) => browser.on('disconnected', fn) });
     },
   };
   return { chromium, state, browser, context, page };
@@ -169,11 +180,12 @@ test('BEAMOS_BROWSER_CHANNEL=chrome selects the Chrome channel with the same san
   assert.equal('BEAMOS_BROWSER_CHANNEL' in state.launchOpts.env, false);
 });
 
-test('browserChannel accepts only chrome and fails closed on anything else', async () => {
+test('browserChannel accepts only chrome and chromium and fails closed on anything else', async () => {
   assert.equal(browserChannel({}), undefined);
   assert.equal(browserChannel({ BEAMOS_BROWSER_CHANNEL: '' }), undefined);
   assert.equal(browserChannel({ BEAMOS_BROWSER_CHANNEL: 'chrome' }), 'chrome');
-  for (const bad of ['msedge', 'chromium', 'Chrome', 'chrome-beta', ' chrome']) {
+  assert.equal(browserChannel({ BEAMOS_BROWSER_CHANNEL: 'chromium' }), 'chromium');
+  for (const bad of ['msedge', 'Chromium', 'Chrome', 'chrome-beta', ' chrome']) {
     assert.throws(() => browserChannel({ BEAMOS_BROWSER_CHANNEL: bad }), { code: 'browser_unavailable' }, bad);
   }
   const { chromium, state } = fakeChromium();
@@ -181,8 +193,49 @@ test('browserChannel accepts only chrome and fails closed on anything else', asy
   assert.equal(state.launchOpts, null);
 });
 
+test('BEAMOS_BROWSER_CHANNEL=chromium: a profile of its own that catches mailto:, proved before any page is opened', async () => {
+  const { chromium, state, browser } = fakeChromium();
+  await withChannel('chromium', () => launchGuarded({ chromium, resolve: fakeResolve }));
+  assert.equal(state.launchOpts.channel, 'chromium');
+  assert.equal(state.launchOpts.serviceWorkers, 'block');
+  assert.equal(state.launchOpts.acceptDownloads, false);
+  assert.equal(state.launchOpts.headless, true);
+  assert.equal(state.launchOpts.chromiumSandbox, true);
+  assert.deepEqual(state.launchOpts.args.slice(0, CHROME_ARGS.length), CHROME_ARGS);
+  assert.equal(state.launchOpts.args.some(a => /no-sandbox|user-agent|AutomationControlled/i.test(a)), false);
+  assert.deepEqual(state.preferences.custom_handlers.registered_protocol_handlers.map(h => [h.protocol, new URL(h.url).hostname]), [['web+beamos', 'handler.beamos.invalid'], ['mailto', 'handler.beamos.invalid']]);
+  assert.deepEqual(state.opened, ['web+beamos:x', 'mailto:x']);
+  assert.deepEqual(state.cdp, ['WebAuthn.enable']);
+  await browser.close();
+  for (let i = 0; i < 50 && fs.existsSync(state.profile); i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(fs.existsSync(state.profile), false);
+});
+
+test('BEAMOS_BROWSER_CHANNEL=chromium: no browser when mailto: is not caught, and mailto: itself is not tried', async () => {
+  const { chromium, state } = fakeChromium({ handlerWorks: false });
+  await assert.rejects(withChannel('chromium', () => launchGuarded({ chromium, resolve: fakeResolve })), { code: 'browser_unavailable' });
+  assert.deepEqual(state.opened, ['web+beamos:x']);
+  assert.equal(state.closed, true);
+});
+
+test('BEAMOS_BROWSER_CHANNEL=chromium: the headless shell is used until the complete browser is unpacked', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beamos-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const folder = path.join(dir, 'chromium-1234');
+  fs.mkdirSync(folder);
+  const channel = async () => {
+    const { chromium, state } = fakeChromium();
+    chromium.executablePath = () => path.join(folder, 'chrome-linux', 'chrome');
+    await withChannel('chromium', () => launchGuarded({ chromium, resolve: fakeResolve }));
+    return state.launchOpts.channel;
+  };
+  assert.equal(await channel(), undefined);
+  fs.writeFileSync(path.join(folder, 'INSTALLATION_COMPLETE'), '');
+  assert.equal(await channel(), 'chromium');
+});
+
 test('BEAMOS_BROWSER_FILTER: unset changes nothing, 1 adds the proxy, anything else fails closed', async () => {
-  const args = async opts => { const f = fakeChromium(); await launchGuarded({ chromium: f.chromium, ...opts }); return f.state.launchOpts.args; };
+  const args = async opts => { const f = fakeChromium(); await withChannel(undefined, () => launchGuarded({ chromium: f.chromium, ...opts })); return f.state.launchOpts.args; };
   assert.equal(browserFilter({}), undefined);
   assert.equal(browserFilter({ BEAMOS_BROWSER_FILTER: '' }), undefined);
   assert.throws(() => browserFilter({ BEAMOS_BROWSER_FILTER: 'true' }), { code: 'browser_unavailable' });
@@ -493,6 +546,45 @@ test('real chromium blocks private and plain-http requests', { skip: !hasBrowser
     for (const [, text] of failed) assert.match(text, /ERR_BLOCKED_BY_CLIENT/);
   } finally {
     await g.close();
+  }
+});
+
+const complete = () => hasBrowser() && browserChannel() === 'chromium';
+const page = async (g, html) => {
+  await g.context.route('https://page.example/**', route => (route.request().url().endsWith('.pdf')
+    ? route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\ntrailer<</Root 1 0 R>>' })
+    : route.fulfill({ contentType: 'text/html', body: html })));
+  await g.page.goto('https://page.example/');
+};
+
+test('real chromium: a page that needs a PDF viewer finds one in the complete browser and not in the shell', { skip: !hasBrowser() }, async () => {
+  const g = await launchGuarded({ chromium: require('playwright').chromium, resolve: async () => true });
+  try {
+    await page(g, '<object data="/a.pdf" type="application/pdf" width="300" height="300"><p>no viewer</p></object>');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(await g.page.locator('p').isVisible(), browserChannel() === undefined);
+  } finally { await g.close(); }
+});
+
+test('real complete chromium: mailto: ends at our address after real input, in a new browser after a crash too, and system windows are off', { skip: !complete() }, async () => {
+  const { chromium } = require('playwright');
+  for (const crash of [true, false]) {
+    const g = await launchGuarded({ chromium, resolve: async () => true });
+    try {
+      const caught = [];
+      g.page.on('request', r => { if (r.url().startsWith('https://handler.beamos.invalid/')) caught.push(new URL(r.url()).searchParams.get('u')); });
+      await page(g, '<button onclick="location.href = \'mailto:a@example.com\'">Mail</button><iframe></iframe>');
+      await g.page.click('button');
+      await g.page.evaluate(() => { document.querySelector('iframe').src = 'mailto:b@example.com'; });
+      await until(() => caught.length, n => n === 2);
+      assert.deepEqual(caught.sort(), ['mailto:a@example.com', 'mailto:b@example.com']);
+      assert.equal(g.page.url(), 'https://page.example/');
+      assert.deepEqual(await g.page.evaluate(() => ['share' in navigator, 'bluetooth' in navigator, 'EyeDropper' in window, 'getDisplayMedia' in MediaDevices.prototype, navigator.webdriver]), [false, false, false, false, true]);
+      if (!crash) continue;
+      const gone = new Promise(resolve => g.browser.once('disconnected', resolve));
+      (await g.browser.newBrowserCDPSession()).send('Browser.crash').catch(() => {});
+      await gone;
+    } finally { await g.close(); }
   }
 });
 

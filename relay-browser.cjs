@@ -1,3 +1,6 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { checkUrl, resolvesPublic } = require('./relay-net.cjs');
 const { filterPort } = require('./relay-filter.cjs');
 
@@ -9,12 +12,46 @@ function browserEnv(env = process.env) {
   return Object.fromEntries(BROWSER_ENV.filter(key => env[key] !== undefined).map(key => [key, env[key]]));
 }
 
-// Containerfile.chrome sets BEAMOS_BROWSER_CHANNEL=chrome; unset keeps Playwright's bundled Chromium. Any other value fails closed.
+// Containerfile.chrome sets BEAMOS_BROWSER_CHANNEL=chrome, and the desktop app sets chromium: the complete Chromium, where unset means Playwright's
+// headless shell. Any other value fails closed.
 function browserChannel(env = process.env) {
   const channel = env.BEAMOS_BROWSER_CHANNEL;
   if (channel === undefined || channel === '') return undefined;
-  if (channel !== 'chrome') throw coded('browser_unavailable');
+  if (channel !== 'chrome' && channel !== 'chromium') throw coded('browser_unavailable');
   return channel;
+}
+
+// Playwright writes the marker after it has unpacked everything.
+function unpacked(chromium) {
+  return fs.existsSync(chromium.executablePath().replace(/([\\/]chromium-\d+)[\\/].*/, '$1/INSTALLATION_COMPLETE'));
+}
+
+// What a page can use to put a window of the operating system on the screen, although the browser itself is headless.
+const SYSTEM_UI = 'WebShare,EyeDropperAPI,GetDisplayMedia,WebBluetooth';
+
+// The complete Chromium lets every page open the computer's mail program, without a click. A web handler for mailto:, as webmail sites register it,
+// comes before that, so its profile gets one that leads nowhere. Pages run in the profile's own context: with a page in a context of its own Chromium
+// does not end when a crash of the relay closes its control pipe. Each launch has a new profile, so nothing is shared between casts.
+const NOWHERE = 'https://handler.beamos.invalid/';
+const profiles = new Set();
+process.once('exit', () => { for (const profile of profiles) try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch { /* it is in the temporary folder */ } });
+async function launchComplete(chromium, options) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'beamos-browser-'));
+  profiles.add(profile);
+  fs.mkdirSync(path.join(profile, 'Default'));
+  fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), JSON.stringify({ custom_handlers: { enabled: true, registered_protocol_handlers:
+    ['web+beamos', 'mailto'].map(protocol => ({ protocol, url: `${NOWHERE}?u=%s`, default: true, is_confirmed: true, is_allowed_in_incognito: true, last_modified: '0', security_level: 0 })) } }));
+  const context = await chromium.launchPersistentContext(profile, options);
+  context.once('close', () => fs.rm(profile, { recursive: true, force: true, maxRetries: 5 }, error => { if (!error) profiles.delete(profile); }));
+  return context;
+}
+
+// The harmless scheme goes first: without the handler, trying mailto: would itself open the mail program.
+async function proveHandler(page) {
+  for (const link of ['web+beamos:x', 'mailto:x']) {
+    const caught = page.waitForRequest(request => request.url() === `${NOWHERE}?u=${encodeURIComponent(link)}`, { timeout: 15000 });
+    await Promise.all([caught, page.evaluate(url => { location.href = url; }, link)]);
+  }
 }
 
 // BEAMOS_BROWSER_FILTER=1 sends every connection of the browser through relay-filter.cjs, for a relay that runs without the container's egress firewall.
@@ -80,13 +117,17 @@ async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resol
     }
     return pending;
   };
-  let browser;
+  const contextOptions = { serviceWorkers: 'block', acceptDownloads: false };
+  let browser, context, complete = false;
   try {
-    const channel = browserChannel();
+    let channel = browserChannel();
+    if (channel === 'chromium' && !firefox && !unpacked(chromium)) channel = undefined; // an app that had the shell keeps using it until then
+    complete = channel === 'chromium' && !firefox;
     if (filter && firefox) throw new Error('the filter is only set up for Chromium');
     // <-loopback> also sends loopback and link-local addresses to the filter, which Chromium would otherwise reach directly.
     const args = filter ? [...CHROME_ARGS, `--proxy-server=http://127.0.0.1:${await filter()}`, '--proxy-bypass-list=<-loopback>'] : CHROME_ARGS;
-    browser = firefox
+    if (complete) context = await launchComplete(chromium, { ...contextOptions, headless: true, chromiumSandbox: true, args: [...args, '--autofill-server-url=https://localhost/', `--disable-blink-features=${SYSTEM_UI}`], env: browserEnv(), channel });
+    browser = complete ? context.browser() : firefox
       ? await firefox.launch({ headless: true, env: browserEnv(), firefoxUserPrefs: { 'media.peerconnection.enabled': false } })
       : await chromium.launch({ headless: true, chromiumSandbox: true, args, env: browserEnv(), ...(channel && { channel }) });
   } catch {
@@ -98,11 +139,12 @@ async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resol
   }
   signal?.addEventListener('abort', () => browser.close().catch(() => {}), { once: true });
   try {
-    const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+    context ??= await browser.newContext(contextOptions);
     let page;
     // Playwright does not call route handlers for redirect hops and Chrome re-resolves DNS, so this guard is best-effort and the container egress firewall, or the filter, is the real boundary.
     await context.route('**/*', async route => {
       const req = route.request();
+      if (req.url().startsWith(NOWHERE)) return route.fulfill({ status: 204 }).catch(() => {}); // the page stays as it is
       let mainNavigation = false;
       if (req.isNavigationRequest()) {
         try { mainNavigation = req.frame() === page?.mainFrame(); } catch { mainNavigation = false; }
@@ -114,7 +156,11 @@ async function launchGuarded({ chromium, firefox, navigateHosts, resolve = resol
       if (await allowRequest(ws.url(), { resolve: resolvePending })) ws.connectToServer();
       else await ws.close().catch(() => {});
     });
-    page = await context.newPage();
+    page = complete ? context.pages()[0] : await context.newPage();
+    if (complete) {
+      await proveHandler(page);
+      await (await context.newCDPSession(page)).send('WebAuthn.enable'); // passkeys use a virtual device that is empty, not a dialog of the system
+    }
     context.on('page', p => { if (p !== page) p.close().catch(() => {}); });
     diag?.mark?.('browser');
     return { browser, context, page, close: async () => { await browser.close().catch(() => {}); } };

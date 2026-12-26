@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import sys
@@ -138,10 +139,12 @@ class Relay:
 
 class Browser:
     """Downloads the relay's browser when the version this app needs is not in the folder, and removes an older one."""
+    # Earlier apps had Chromium's headless shell. The relay uses it until the complete one is there, so a failed download takes nothing away.
 
     def __init__(self, folder: Path) -> None:
         self._folder = folder
         self.notice: str | None = None  # what the page says until it is there
+        self.playing = None  # the function of Updates.playing
 
     async def run(self, wait: float = 5) -> None:
         while not await self._install():
@@ -150,12 +153,17 @@ class Browser:
             await asyncio.sleep(wait)
             wait = min(wait * 2, 300)
         self.notice = None
+        if old := list(self._folder.glob("chromium_headless_shell-*")):
+            while any((await self.playing()).values()):  # a cast that started before may still use it
+                await asyncio.sleep(5)
+            for folder in old:
+                await asyncio.to_thread(shutil.rmtree, folder, ignore_errors=True)  # what is left goes at the next start
 
     async def _install(self) -> bool:
         process, percent = None, 0
         try:
             process = await asyncio.create_subprocess_exec(
-                NODE, str(ROOT / "node_modules" / "playwright" / "cli.js"), "install", "--only-shell", "chromium",
+                NODE, str(ROOT / "node_modules" / "playwright" / "cli.js"), "install", "--no-shell", "chromium",
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=sys.stderr,
                 env={**KEPT_ENV, "PLAYWRIGHT_BROWSERS_PATH": str(self._folder)})
             async for line in process.stdout:
@@ -260,7 +268,7 @@ async def main(state: Path, run: Path) -> None:
     relay = Relay(lan_address(), {
         "BEAMOS_TOKEN": token, "BEAMOS_API_SOCKET": api, "BEAMOS_PLUGIN_STORE": str(state / "plugins"),
         "PLAYWRIGHT_BROWSERS_PATH": str(state / "browser"),
-        "BEAMOS_BROWSER_FILTER": "1", "BEAMOS_PUBLIC_HTTPS": "1", "BEAMOS_TCP_VIDEO_ONLY": "1"}, pipe)
+        "BEAMOS_BROWSER_CHANNEL": "chromium", "BEAMOS_BROWSER_FILTER": "1", "BEAMOS_PUBLIC_HTTPS": "1", "BEAMOS_TCP_VIDEO_ONLY": "1"}, pipe)
     stop = asyncio.Event()
 
     def say_open() -> None:
@@ -288,7 +296,7 @@ async def main(state: Path, run: Path) -> None:
         return {"tv": app[CAST].snapshot()["tv"]["name"] if casting() else None,
                 "device": device is not None and device["state"] in LIVE | {None}}
 
-    updates.playing = playing
+    browser.playing = updates.playing = playing
 
     if not WINDOWS:  # there the end of stdin is the only way to ask us to stop
         for sig in (signal.SIGINT, signal.SIGTERM):

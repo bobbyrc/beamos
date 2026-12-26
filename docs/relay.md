@@ -22,7 +22,7 @@ The Fire TV player page uses hls.js 1.7.5, an Apache-2.0 library installed throu
 | `BEAMOS_PUBLIC_HTTPS` | no | Only the value `1` enables public HTTPS pages and direct HLS. Leave it unset unless the isolation requirements below are verified. The shipped config leaves it unset. |
 | `BEAMOS_HLS_LOG` | no | Only the value `1` logs one `hls_request` line per HLS playlist or segment request, and one for each Fire TV player page request (`kind` `page`), with the client address, method, status, whether a Range header was sent, and the User-Agent cut to 80 characters; never the token or path. For diagnosing a TV that will not play; leave it unset otherwise. |
 | `BEAMOS_API_SOCKET` | no | Absolute path of an extra private Unix control socket, e.g. `/run/beamos/api.sock`. |
-| `BEAMOS_BROWSER_CHANNEL` | no | Unset: Playwright's bundled Chromium. `chrome`: Google Chrome stable at `/opt/google/chrome` (set by `Containerfile.chrome`). Any other value fails every browser launch with `browser_unavailable`. |
+| `BEAMOS_BROWSER_CHANNEL` | no | Unset: Playwright's bundled Chromium. `chrome`: Google Chrome stable at `/opt/google/chrome` (set by `Containerfile.chrome`). `chromium`: Playwright's complete Chromium (set by the desktop app), which must be installed next to or instead of the headless shell; until it is, the relay uses the shell. Any other value fails every browser launch with `browser_unavailable`. |
 | `BEAMOS_BROWSER_FILTER` | no | Unset: the browser connects directly, and the container's egress firewall is its limit. `1`: every connection of the browser goes through a filter inside the relay, for running without such a container. See [Without a container](#without-a-container). Any other value fails every browser launch with `browser_unavailable`. |
 | `BEAMOS_PORT` | no | TCP port of the relay. Unset: 18763. `BEAMOS_BASE_URL` must name the same port. Leave it unset in the container, whose firewall lets only 18763 in. |
 | `BEAMOS_TCP_VIDEO_ONLY` | no | Only the value `1` turns it on, and it needs `BEAMOS_API_SOCKET`. The TCP port then serves the TV's playlist, segments and player page, and answers 404 to everything else, with or without the token. The API, the stream for a browser and plugin routes are on the socket only. For an app whose relay is on the home network only because a TV fetches the video. |
@@ -112,7 +112,7 @@ Error codes, set in `error` when `state` is `failed`:
 - `unsupported_media`: the stream uses a format this relay does not handle.
 - `not_live`: the stream is VOD and has an end marker.
 - `blocked_address`: the source resolved to a non-public address.
-- `browser_unavailable`: the browser (bundled Chromium, or Google Chrome with `BEAMOS_BROWSER_CHANNEL=chrome`) could not start.
+- `browser_unavailable`: the browser (bundled Chromium, or the one that `BEAMOS_BROWSER_CHANNEL` names) could not start. With `chromium` also when its handler for `mailto:` does not work, see [below](#without-a-container).
 
 Client guidance: poll `GET /streams/current` for up to 90 seconds. Deep-link to `playlistUrl` only when `state` is `ready` and `streamId` matches the id your POST returned. A client that opens `earlyPlaylistUrl` sooner must close its player itself if the start fails.
 
@@ -229,6 +229,8 @@ Verify from inside the running container. Connections to the host LAN IP, Home A
 
 `BEAMOS_BROWSER_FILTER=1` gives the browser one way out: a proxy on 127.0.0.1 inside the relay. The proxy allows only TCP 443 to addresses that the fetcher would also accept, and refuses addresses in the computer's own subnets (for IPv6, at least its /64), because home devices often have public IPv6 addresses. It looks a name up once and connects to the address it checked. This covers redirects, a DNS answer that changes, WebRTC and WebTransport.
 
+The desktop app uses the complete Chromium, not the headless shell, because some pages need parts that only it has, such as the PDF viewer. It can also reach more of the computer. So each launch gets a temporary profile with a web handler for `mailto:` that leads nowhere, because Chromium opens the mail program for any page without asking. The relay proves the handler before it opens a page, and starts no browser if it fails. For other schemes Chromium asks first, and nobody can see or answer that question. Sharing, screen capture, the eyedropper and Bluetooth are off, and passkeys use an empty virtual device. On macOS the small windows of colour and date fields can still appear when something clicks such a field.
+
 It is weaker than the container:
 
 - It limits the browser only. Plugin code runs in the relay and in the controller with the rights of the user. The fetcher keeps its own checks, which do not know the computer's own subnets.
@@ -238,6 +240,6 @@ It is weaker than the container:
 
 ## Tests
 
-Run `npm test`. It runs the core tests and those of every plugin in `plugins/`. All tests run offline. They use no internet access, local 127.0.0.1 servers and fake browsers. The real-browser tests run only when the bundled Chromium is installed, or, with `BEAMOS_BROWSER_CHANNEL=chrome`, when `/opt/google/chrome/chrome` exists. They must run as a non-root user, because the sandboxed browser refuses to start as root.
+Run `npm test`. It runs the core tests and those of every plugin in `plugins/`. All tests run offline. They use no internet access, local 127.0.0.1 servers and fake browsers. The real-browser tests run only when the bundled Chromium is installed, or, with `BEAMOS_BROWSER_CHANNEL=chrome`, when `/opt/google/chrome/chrome` exists. CI runs the browser and filter tests a second time with `BEAMOS_BROWSER_CHANNEL=chromium`. They must run as a non-root user, because the sandboxed browser refuses to start as root.
 
 The automated tests never contact a live site or a real TV. What has been checked on real TVs is listed in the known gaps of [web/README.md](../web/README.md).
