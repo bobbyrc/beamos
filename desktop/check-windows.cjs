@@ -40,7 +40,7 @@ async function main() {
   start();
   await until('the window signs in', signedIn(1));
   await until('the relay runs', () => read().includes('"event":"listening"'));
-  await until('the hidden browser is downloaded', () => fs.readdirSync(path.join(state, 'browser')).some(name => name.startsWith('chromium_headless_shell-') && fs.existsSync(path.join(state, 'browser', name, 'INSTALLATION_COMPLETE'))));
+  await until('the hidden browser is downloaded', () => fs.readdirSync(path.join(state, 'browser')).some(name => name.startsWith('chromium-') && fs.existsSync(path.join(state, 'browser', name, 'INSTALLATION_COMPLETE'))));
 
   const browser = await chromium.connectOverCDP('http://127.0.0.1:9333');
   const page = browser.contexts()[0].pages()[0];

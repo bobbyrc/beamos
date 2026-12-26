@@ -8,7 +8,7 @@ This folder makes the app that runs Beamos on one computer, without a server or 
 - `build.sh WORK_FOLDER [VERSION]` builds the app with its own Node and Python: on a Mac for Apple silicon and macOS 13.5 or later, on Windows, in Git Bash, an installer for x64. It needs Node, npm and Rust.
 - `check-app.sh` starts, closes, reopens and quits a built Mac app. `check-windows.cjs` also installs and uninstalls the Windows app. Both are for CI.
 
-The relay opens web pages in a hidden Chromium. The app downloads it with Playwright when it starts for the first time, or after an update that needs another version: about 100 MB, and 210 MB on the disk. The page shows the progress.
+The relay opens web pages in a hidden Chromium, the complete one. The app downloads it with Playwright when it starts for the first time, or after an update that needs another version: about 200 MB, and 400 MB on the disk of a Mac. The page shows the progress. Earlier versions of the app used the smaller headless shell. The app removes it once the complete Chromium is there and nothing plays.
 
 The app keeps settings, plugins and that browser in `~/Library/Application Support/io.github.bobbyrc.beamos` and its log in `~/Library/Logs/io.github.bobbyrc.beamos`. On Windows both are in `%LOCALAPPDATA%\io.github.bobbyrc.beamos`. The installer there needs no administrator, and it is not signed.
 

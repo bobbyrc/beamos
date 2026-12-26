@@ -31,6 +31,9 @@ jobs:
       # Ubuntu 24.04 blocks the user namespaces that Chromium's sandbox needs, and these tests keep the sandbox on.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm test
+      - run: node --test relay-browser.test.cjs relay-filter.test.cjs # again with the desktop app's browser
+        env:
+          BEAMOS_BROWSER_CHANNEL: chromium
 
   page-tests:
     name: Page tests
@@ -102,6 +105,9 @@ jobs:
       - run: npm ci
       - run: npx playwright install chromium
       - run: node --test *.test.cjs
+      - run: node --test relay-browser.test.cjs relay-filter.test.cjs # again with the desktop app's browser
+        env:
+          BEAMOS_BROWSER_CHANNEL: chromium
 
   build:
     name: Build ${{ matrix.arch }} images
@@ -169,6 +175,11 @@ jobs:
           cp "$RUNNER_TEMP"/app/out/*.dmg "$name.dmg"
           cp "$RUNNER_TEMP/app/out/Beamos.app.tar.gz" "$name.app.tar.gz"
       - run: bash desktop/check-app.sh "$RUNNER_TEMP/app/out/Beamos.app"
+      - name: Browser tests with the browser that the app downloaded
+        run: |
+          npm ci --ignore-scripts
+          PLAYWRIGHT_BROWSERS_PATH="$HOME/Library/Application Support/io.github.bobbyrc.beamos/browser" \
+            BEAMOS_BROWSER_CHANNEL=chromium node --test relay-browser.test.cjs relay-filter.test.cjs
       - name: Rehearse the release
         run: |
           # With a certificate and a key made for this one run. The real ones are only in the release job.
