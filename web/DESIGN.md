@@ -54,6 +54,12 @@ give working Back, bookmarks and deep links for free with no server change.
 the bottom of the phone screen (so few destinations do not justify permanent chrome that covers the
 list).
 
+**Updated notice.** When the server has newer page files than the ones a tab loaded, a line under the header, on every view, says
+`Beamos was updated.` with the button `Reload`. While something plays on this device it adds `Reloading stops what plays on this device.`
+It takes no focus, is read out once, and is not over anything. *Why the page does not reload by itself:* a form may be half
+filled in, or something may play here. *Not for plugins:* the page reloads by itself after a plugin change, and the notice would
+show for a moment to the person who made it.
+
 **Header**, on every view: the compact icon and the name in the wordmark style on the left, then three links, `Watch`, `Plugins` and `Settings`, as a
 small text navigation with the current one marked (`aria-current="page"`, bold text and a 2 px
 underline). Under 480 px the name is visually hidden and only the icon shows; the name stays in the page for screen readers.

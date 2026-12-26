@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import ipaddress
 import logging
@@ -94,6 +95,7 @@ LIMITER = web.AppKey("limiter", LoginLimiter)
 RELAY = web.AppKey("relay", RelayClient)
 CAST = web.AppKey("cast", CastManager)
 DEVICE = web.AppKey("device", DeviceStream)
+PAGE_HASH = web.AppKey("page_hash", str)
 VIEWERS = web.AppKey("viewers", set)  # the connections that a file for a browser is being copied to
 RELAY_STATUS = web.AppKey("relay_status", "RelayStatus")
 HTTP = web.AppKey("http", aiohttp.ClientSession)
@@ -304,7 +306,7 @@ async def status(request: web.Request) -> web.Response:
     cast = request.app[CAST]
     relay, device = await asyncio.gather(_fresh_relay(request), request.app[DEVICE].view())
     notice = request.app[APP_NOTICE]()
-    return web.json_response({"cast": cast.snapshot(), "relay": relay, "device": device, **({"notice": notice} if notice else {})})
+    return web.json_response({"cast": cast.snapshot(), "relay": relay, "device": device, "page": request.app[PAGE_HASH], **({"notice": notice} if notice else {})})
 
 
 async def _fresh_relay(request: web.Request) -> dict[str, Any]:
@@ -1023,6 +1025,15 @@ async def device_file(request: web.Request) -> web.Response:
     return _file_response(STATIC / "devices", request.match_info["name"])
 
 
+def _page_hash() -> str:
+    """Changes when any of our own page files does. A tab compares it to know that it runs an older page."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in STATIC.rglob("*") if p.is_file()):
+        body = path.read_bytes()
+        digest.update(f"{path.relative_to(STATIC).as_posix()} {len(body)} ".encode() + body)
+    return digest.hexdigest()[:12]
+
+
 async def index(request: web.Request) -> web.Response:
     return web.Response(body=request.app[PLUGINS].page, content_type="text/html", charset="utf-8")
 
@@ -1425,7 +1436,9 @@ def create_app(
     app.router.add_post("/api/v1/casts/{castId}/pause", api_pause)
     app.router.add_post("/api/v1/casts/{castId}/resume", api_resume)
     # Plugin routes live in their own router, replaced whole on each change; core's routes are the clash check.
-    app[PLUGINS] = LivePlugins(app.router, _guarded, (STATIC / "index.html").read_text(encoding="utf-8"), builtin)
+    app[PAGE_HASH] = _page_hash()
+    page = (STATIC / "index.html").read_text(encoding="utf-8").replace("<html ", f'<html data-page="{app[PAGE_HASH]}" ', 1)
+    app[PLUGINS] = LivePlugins(app.router, _guarded, page, builtin)
     store = None
     if plugin_store is not None:
         try:

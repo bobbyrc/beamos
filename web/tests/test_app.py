@@ -14,7 +14,7 @@ import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 
-from beamos_web import auth
+from beamos_web import app as app_module, auth
 from beamos_web.app import CAST, RELAY_STATUS, STATIC, create_app
 from beamos_web.config import Config, TvConfig, tvs_to_json
 from beamos_web.devices import KINDS
@@ -113,6 +113,26 @@ class AppTests(IsolatedAsyncioTestCase):
         self.assertNotIn("notice", await (await client.get("/api/status", headers={"Cookie": cookie})).json())
         notice = "Downloading: 30%."
         self.assertEqual((await (await client.get("/api/status", headers={"Cookie": cookie})).json())["notice"], notice)
+
+    async def test_the_page_and_the_status_carry_one_hash_of_the_page_files(self):
+        async def hashes():
+            client = await self.start(FakeTv([TvState.IDLE]))
+            cookie, _ = await self.login(client)
+            loaded = re.search(r'<html data-page="([0-9a-f]{12})" ', await (await client.get("/")).text())[1]
+            return loaded, (await (await client.get("/api/status", headers={"Cookie": cookie})).json())["page"]
+
+        first = await hashes()
+        self.assertEqual(first[0], first[1])
+        self.assertEqual(await hashes(), first)  # a restart alone changes nothing
+        with tempfile.TemporaryDirectory() as folder:
+            static = Path(folder, "static")
+            shutil.copytree(app_module.STATIC, static)
+            with (static / "devices" / "roku.js").open("a") as file:
+                file.write("\n")
+            with patch.object(app_module, "STATIC", static):
+                second = await hashes()
+        self.assertEqual(second[0], second[1])
+        self.assertNotEqual(second, first)
 
     async def test_the_page_can_ask_the_app_for_an_update_but_not_say_which(self):
         update = Mock(view={"phase": "available", "version": "1.1.0"}, ask=AsyncMock())

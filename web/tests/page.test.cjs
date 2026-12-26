@@ -143,6 +143,44 @@ test('a notice of the app shows until it is gone', () => withPage({}, async page
   await page.waitForSelector('#app-notice', { state: 'hidden' });
 }));
 
+test('a tab from before an update says so, once, and Reload loads the new page', async () => {
+  let served = 'old', now = 'old';
+  const page = async (page) => {
+    await page.route('http://beamos.test/', route => route.fulfill({ status: 200, contentType: 'text/html', headers: { 'Content-Security-Policy': CSP },
+      body: fs.readFileSync(path.join(STATIC, 'index.html'), 'utf8').replace('<html ', `<html data-page="${served}" `) }));
+    await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+      cast: { phase: 'idle' }, relay: { reachable: true, state: 'idle', streamId: null, error: null }, page: now }) }));
+  };
+  await withPage({ before: page }, async page => {
+    const polls = async n => { for (let i = 0; i < n; i++) await page.waitForResponse('http://beamos.test/api/status'); };
+    const notice = page.locator('#updated');
+    await polls(1);
+    assert.equal(await notice.isVisible(), false);
+    now = undefined; // an older server, after a rollback
+    await polls(1);
+    assert.equal(await notice.isVisible(), false);
+    await page.evaluate(() => {
+      window.read = [];
+      new MutationObserver(() => window.read.push(document.getElementById('updated-text').textContent)).observe(document.getElementById('updated-text'), { childList: true, characterData: true, subtree: true });
+    });
+    await page.locator('#url').focus();
+    now = 'new';
+    await notice.waitFor();
+    await polls(2);
+    assert.deepEqual(await page.evaluate(() => window.read), ['Beamos was updated.']);
+    assert.equal(await page.locator('#updated-plays').isVisible(), false);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'url');
+    await page.locator('#nav-settings').click();
+    assert.equal(await notice.isVisible(), true);
+    served = 'new';
+    await page.locator('#updated-reload').click();
+    await page.waitForFunction(() => document.documentElement.dataset.page === 'new');
+    await polls(1);
+    assert.equal(await notice.isVisible(), false);
+    assert.equal(new URL(page.url()).hash, '#/settings');
+  });
+});
+
 test('Updates in Settings: only in the app, plain text, and only the three wishes', async () => {
   const context = await browser.newContext();
   try {
@@ -1290,6 +1328,19 @@ describe('this device', () => {
     await play(page);
     await moving(page);
     assert.equal(server.posts.length, 1);
+  }));
+
+  test('the notice of an update says that reloading stops what plays here', () => withDevice({ init: () => document.addEventListener('DOMContentLoaded', () => { document.documentElement.dataset.page = 'old'; }) }, async page => {
+    await choose(page);
+    await play(page);
+    await moving(page);
+    const status = await page.evaluate(async () => (await fetch('/api/status')).json());
+    await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...status, page: 'new' }) }));
+    await page.locator('#updated-plays').waitFor();
+    assert.equal(await page.evaluate(() => document.getElementById('player-video').paused), false);
+    await page.locator('#player-stop').click();
+    await page.locator('#updated-plays').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('#updated').isVisible(), true);
   }));
 
   test('it plays while a TV does, and a plugin sees the target as free', () => withDevice({

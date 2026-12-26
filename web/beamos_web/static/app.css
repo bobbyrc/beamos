@@ -969,6 +969,27 @@ input.pin-input {
   color: var(--text);
 }
 
+.updated {
+  max-width: 75rem;
+  margin: 0 auto;
+  padding: var(--s4) var(--s4) 0;
+}
+
+.updated-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.updated-note p {
+  margin: 0;
+}
+
+.updated-note .btn {
+  flex: none;
+}
+
 .note-warning {
   background: var(--warning-soft);
   color: var(--text);
