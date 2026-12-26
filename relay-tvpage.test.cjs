@@ -20,8 +20,8 @@ after(async () => {
   await browser?.close();
 });
 
-// Starts the real service on 127.0.0.1 and feeds it fixture media at one second per segment.
-async function startRelay({ garbage = false, prefill = 6, megabytes } = {}) {
+// Starts the real service on 127.0.0.1 and feeds it fixture media, one second of it every `every` ms.
+async function startRelay({ garbage = false, prefill = 6, megabytes, every = 1000 } = {}) {
   const sink = {};
   let idx = -1;
   let feeding = true;
@@ -58,7 +58,7 @@ async function startRelay({ garbage = false, prefill = 6, megabytes } = {}) {
       assert.equal((await api('POST', '/streams')).status, 202);
       await until(() => sink.onSegment, 5000, 'source opened');
       for (let i = 0; i < prefill; i++) feedOne();
-      timer = setInterval(() => { if (feeding) feedOne(); }, 1000);
+      timer = setInterval(() => { if (feeding) feedOne(); }, every);
       await until(async () => (await relay.snapshot()).state === 'ready', 10000, 'ready');
       return relay;
     },
@@ -652,5 +652,40 @@ describe('relay-tvpage', { concurrency: 5 }, () => {
     assert.equal(await paused(tv), true);
     await tv.page.touchscreen.tap(x, y);
     await until(() => playing(relay), 10000, 'resumed');
+  });
+
+  test('28 a pause longer than the whole playlist keeps the picture still and loads no more; Play then goes to live', async t => {
+    const relay = await (await startRelay({ every: 200 })).start();
+    t.after(() => relay.stop());
+    const tv = await openTv(relay);
+    t.after(() => tv.close());
+    await until(() => playing(relay), 20000, 'playing');
+    const key = name => tv.page.evaluate(name => document.dispatchEvent(new KeyboardEvent('keydown', { key: name })), name);
+    const look = () => tv.page.evaluate(() => {
+      const v = document.querySelector('video');
+      return { at: v.currentTime, end: v.seekable.end(0), seeks: window.__seeks };
+    });
+    await key('MediaPause');
+    await until(async () => (await relay.current()).state === 'paused', 5000, 'paused');
+    await tv.page.evaluate(() => { window.__seeks = 0; document.querySelector('video').addEventListener('seeking', () => { window.__seeks++; }); });
+    const first = await look();
+    await until(async () => (await look()).end > first.at + 60, 20000, 'the pause passes the limit');
+    const segments = tv.lists.seg;
+    const lists = tv.lists.ok;
+    await until(async () => {
+      assert.equal((await relay.current()).state, 'paused');
+      const v = await look();
+      assert.equal(v.at, first.at, 'the position moved during the pause');
+      return v.end > first.at + 140; // the playlist lists 120 s
+    }, 40000, 'the paused place leaves the playlist');
+    await sleep(2000);
+    assert.equal((await look()).at, first.at);
+    assert.equal((await look()).seeks, 0);
+    assert.equal(tv.lists.seg, segments, 'segments were loaded during the pause');
+    assert.ok(tv.lists.ok > lists, 'the playlist did not keep loading');
+    relay.pause(); // so that live stands still
+    await key('MediaPlay');
+    await until(async () => { const v = await look(); return v.end - v.at < 12; }, 5000, 'at live');
+    await until(() => playing(relay), 10000, 'playing again');
   });
 });

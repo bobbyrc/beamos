@@ -19,6 +19,7 @@
   const HINT_MS = 6000;
   const TICK_MS = 500;
   const MOVE_S = 0.05;
+  const MAX_BEHIND = 9; // segments; hls.js goes to live when playback is further behind
 
   const video = document.querySelector('video');
   const noteEl = document.getElementById('note');
@@ -271,7 +272,7 @@
   } else if (!window.Hls || !Hls.isSupported()) {
     fail();
   } else {
-    hls = new Hls({ backBufferLength: 30, maxBufferLength: 30, liveSyncDurationCount: 3, liveMaxLatencyDurationCount: 9 });
+    hls = new Hls({ backBufferLength: 30, maxBufferLength: 30, liveSyncDurationCount: 3, liveMaxLatencyDurationCount: MAX_BEHIND });
     hls.loadSource('live.m3u8');
     hls.attachMedia(video);
     hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(noop));
@@ -285,6 +286,9 @@
 
   if (video) {
     video.addEventListener('seeking', () => { seekedSince = true; });
+    // hls.js catches up with live while paused too, which would change the still picture.
+    video.addEventListener('pause', () => { if (hls) hls.config.liveMaxLatencyDurationCount = Infinity; });
+    video.addEventListener('play', () => { if (hls) hls.config.liveMaxLatencyDurationCount = MAX_BEHIND; });
     video.addEventListener('waiting', () => {
       waiting = true;
       reportIfChanged();
