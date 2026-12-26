@@ -103,6 +103,10 @@ class FireTvAppController:
     def needs_pairing(self, tv: TvConfig) -> bool:
         return self._refused.get(tv.id) == tv.credentials
 
+    def nobody_asks(self, tv: TvConfig) -> None:
+        """The cast had to wait, so its play must not take the screen from another Beamos."""
+        self._asked.discard(tv.id)
+
     async def _opens(self, host: str, method: str) -> bool:
         """GET: whether the TV can open apps by name. POST: opens ours; it carries no data, so nobody can use it to play."""
         ip, port = self._dial(host, _DIAL_PORT)
@@ -265,7 +269,8 @@ class FireTvApp(Device):
     required = ("id", "name", "host", "identifier", "credentials", "kind")
     cast_messages = {"tv_app_closed": "Open Beamos on <TV>, then cast again."}
     resume_wakes = True
-    hooks = ("use_relay", "needs_pairing")
+    wake_interrupts = True
+    hooks = ("use_relay", "nobody_asks", "needs_pairing")
     compare_ids = False
     ports = (link.PORT,)
     probe = staticmethod(probe)

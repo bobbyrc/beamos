@@ -134,7 +134,7 @@ class CastTests(IsolatedAsyncioTestCase):
         self.assertEqual(final["phase"], "playing")
         self.assertIsNone(final["error"])
         self.assertTrue(final["startedAt"].endswith("Z"))
-        self.assertEqual(set(final), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "screen", "leftOpen"})
+        self.assertEqual(set(final), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "screen", "waitingFor", "leftOpen"})
         self.assertEqual(final["streamId"], self.relay.stream_id)
         self.assertEqual(self.relay.received_urls, [URL])
         self.assertEqual(tv.launched, [("living-room", playlist)])
@@ -677,7 +677,7 @@ class CastTests(IsolatedAsyncioTestCase):
             m.view("nope", self.OWNER)
         await settle(m)
         self.assertEqual(m.view(cid, self.OWNER)["phase"], "playing")
-        self.assertEqual(set(m.snapshot()), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "screen", "leftOpen"})
+        self.assertEqual(set(m.snapshot()), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "screen", "waitingFor", "leftOpen"})
 
     async def test_page_cast_is_never_visible(self):
         m = self.manager(FakeTv([TvState.IDLE]))
@@ -1485,7 +1485,7 @@ class CastTests(IsolatedAsyncioTestCase):
         self.assertEqual(snap["phase"], "playing")
         self.assertEqual(snap["tv"], {"id": "office", "name": "Office", "kind": "appletv"})
         self.assertIsNone(snap["moveError"])
-        self.assertEqual(set(snap), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "screen", "leftOpen"})
+        self.assertEqual(set(snap), {"phase", "tv", "streamId", "error", "startedAt", "waitedSeconds", "moveError", "finding", "found", "screen", "waitingFor", "leftOpen"})
         self.assertEqual(tv.launched, [("living-room", first_url), ("office", first_url)])
         self.assertEqual(tv.homed, ["living-room"])
         self.assertEqual(self.relay.stop_requests, [])
@@ -2427,6 +2427,111 @@ class CastTests(IsolatedAsyncioTestCase):
         await self._until(lambda: tv.ended)
         await m.close()
         self.assertEqual(tv.ended, ["living-room"])
+
+    # The app downloads a browser that the page needs, and the start waits for it.
+
+    async def waiting(self, tv, **overrides):
+        self.relay.early, self.relay.waiting, self.relay.ready_after = True, True, NEVER
+        m = self.manager(tv, **{"ready_timeout": 0.2, "monitor_interval": 0.02} | overrides)
+        m.start("living-room", URL)
+        await self._until(lambda: m.snapshot()["waitingFor"] == "browser" and m.snapshot()["phase"] == "waiting_for_stream")
+        return m
+
+    def arrives(self):
+        self.relay.waiting, self.relay.ready_after = False, 0
+
+    async def test_a_wait_for_a_browser_does_not_count_and_then_the_video_starts(self):
+        tv = FakeTv([TvState.IDLE])
+        m = await self.waiting(tv)
+        await asyncio.sleep(0.5)  # longer than ready_timeout
+        self.assertEqual((m.snapshot()["phase"], m.snapshot()["waitedSeconds"], tv.launched), ("waiting_for_stream", 0, []))
+        self.arrives()
+        snap = await settle(m)
+        self.assertEqual((snap["phase"], snap["waitingFor"], tv.launch_calls), ("playing", None, 1))
+
+    async def test_after_the_wait_the_time_limit_runs_again(self):
+        m = await self.waiting(FakeTv([TvState.IDLE]))
+        await asyncio.sleep(0.3)
+        self.relay.waiting = False
+        self.assertEqual((await settle(m))["error"]["code"], "stream_timeout")
+
+    async def test_after_the_wait_a_busy_tv_gets_nothing_and_a_sleeping_one_is_woken(self):
+        for later, phase, launched, woken in ((TvState.BUSY, "failed", 0, 0), (TvState.ASLEEP, "playing", 1, 1)):
+            with self.subTest(later):
+                await self.start_relay()
+                tv = FakeTv([TvState.IDLE])
+                m = await self.waiting(tv)
+                tv._states = [later, TvState.IDLE]
+                self.arrives()
+                snap = await settle(m)
+                self.assertEqual((snap["phase"], len(tv.launched), tv.wake_calls), (phase, launched, woken))
+                if phase == "failed":
+                    self.assertEqual(snap["error"]["code"], "tv_busy")
+
+    async def test_a_screen_that_is_open_already_is_closed_for_the_wait(self):
+        tv, saved = FakeTv([TvState.IDLE]), []
+        m = await self.launched_early(tv, saved)
+        self.relay.waiting = True
+        await self._until(lambda: tv.ended)
+        tv.playbacks = [Playback("stopped")]  # as the closed player reads
+        await self._until(lambda: saved[-1] is None)
+        await asyncio.sleep(0.1)
+        self.assertEqual((m.snapshot()["phase"], tv.ended), ("waiting_for_stream", ["living-room"]))
+        tv.playbacks = []
+        self.arrives()
+        self.assertEqual((await settle(m))["phase"], "playing")
+        self.assertEqual(tv.launch_calls, 2)
+        m.release_tv(m.stream_id)
+        await self._until(lambda: len(tv.ended) == 2)  # a stop still ends the second one
+
+    async def test_a_screen_that_cannot_be_closed_goes_on_when_the_stream_is_ready(self):
+        tv = FakeTv([TvState.IDLE])
+        m = await self.launched_early(tv)
+        tries = []
+
+        async def end(_):
+            tries.append(1)
+            raise TvUnreachable("busy")
+
+        with mock.patch.object(tv, "end", end):
+            self.relay.waiting = True
+            await self._until(lambda: len(tries) > 1)  # tried again
+            self.arrives()
+            self.assertEqual((await settle(m))["phase"], "playing")
+        self.assertEqual(tv.launch_calls, 1)
+
+    async def test_a_close_whose_answer_was_lost_is_not_a_viewer_who_left(self):
+        tv = FakeTv([TvState.IDLE])
+        m = await self.launched_early(tv)
+
+        async def end(_):
+            tv.playbacks = [Playback("stopped")]
+            raise TvUnreachable("no answer")
+
+        with mock.patch.object(tv, "end", end):
+            self.relay.waiting = True
+            await self._until(lambda: not m._state["launched"])
+        tv.playbacks = []
+        self.arrives()
+        self.assertEqual((await settle(m))["phase"], "playing")
+        self.assertEqual(tv.launch_calls, 2)
+
+    async def test_a_relay_that_no_longer_answers_ends_the_wait(self):
+        m = await self.waiting(FakeTv([TvState.IDLE]))
+        with mock.patch.object(m._relay, "current", side_effect=RelayError("relay_unreachable")):
+            self.assertEqual((await settle(m))["error"]["code"], "stream_timeout")
+
+    async def test_a_browser_that_cannot_be_downloaded(self):
+        m = await self.waiting(FakeTv([TvState.IDLE]))
+        self.relay.waiting, self.relay.fail_with = False, "browser_missing"
+        self.assert_failed(await settle(m), "stream_failed",
+                           "The stream failed to start. The browser that this page needs could not be downloaded.")
+
+    async def test_a_stop_during_the_wait(self):
+        tv = FakeTv([TvState.IDLE])
+        m = await self.waiting(tv)
+        await m.cancel()
+        self.assertEqual((m.snapshot()["phase"], m.snapshot()["waitingFor"], tv.launched), ("cancelled", None, []))
 
     async def test_a_viewer_who_closes_the_player_ends_the_start(self):
         tv = FakeTv([TvState.IDLE])

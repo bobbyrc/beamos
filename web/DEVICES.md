@@ -29,6 +29,7 @@ Devices import only the leaf modules `tv`, `files` and `relay`, and each other (
 | `add_timeout` | Seconds `identify` may take when adding the TV with no key. `None`: the kind is paired, not added. | `None` |
 | `early_launch` | `True`: the player is opened while the stream still starts, and shows the "Starting stream" screen until then. `False` turns this off for the kind: the player is opened when the stream is ready. | `True` |
 | `resume_wakes` | `True`: "asleep" can also mean that our app is closed, so a resume may wake the TV too. | `False` |
+| `wake_interrupts` | `True`: waking opens our app over whatever is on the screen, so a cast that had to wait for a browser does not do it. | `False` |
 | `messages` | Error texts that differ for this kind during a pairing, by error code. Adding by address uses the shared texts. | `{}` |
 | `replaces` | A kind whose saved TVs can switch to this one at the same address. They keep their id, name and address, and the two kinds have the same `label`. | `None` |
 | `cast_messages` | Cast error texts only this kind can cause, by error code. | `{}` |
@@ -59,7 +60,7 @@ A cast never takes the screen from something else: `check` and `launch_if_idle` 
 
 The exception is a Fire TV with the Beamos app (`firetvapp`). A cast to it takes over the screen at once, also when another
 app plays something there. Only a cast or a move that a person starts does this. An API client that starts or resumes a cast
-counts as a person. A retry, a recovery or an automatic restart of a stream never opens the app over something else.
+counts as a person. A retry, a recovery, an automatic restart of a stream, or a start that had to wait for the desktop app to download a browser never opens the app over something else.
 
 How the code keeps this: the controller reports a closed app as asleep, and `wake` opens it. Only a new cast, a move or a
 resume calls `check` and `wake`. A recovery calls `launch_if_idle` and `replay`, which find the app closed and stop there. When
@@ -72,6 +73,7 @@ controller of a kind that lists it, so a method the kind doesn't list is never l
 
 - `use_relay(current)`: gives the controller a coroutine function that returns the current relay.
 - `restored(tv)`: a cast resumed after a restart.
+- `nobody_asks(tv)`: the cast had to wait for a browser, so its launch does not count as one that a person asks for now.
 - `needs_pairing(tv)`: `True` when the TV must be paired again before a cast.
 - `serial(host)` and `identify(host)`: take only an address, so at most one kind may have each.
   `serial` returns the device id for discovery. `identify` returns the friendly name when a TV is added by address.
@@ -105,6 +107,7 @@ BW.registerDevice({ kind, label, icon, playing, setup })
 - `label`: the shown name.
 - `icon`: the symbol id in `index.html` without the `i-` prefix.
 - `playing`: the sentence shown while the TV plays.
+- `afterWait` (optional): replaces "The video then starts on <TV> by itself." while the desktop app downloads a browser.
 - `setup(ui)`: called once by `settings.js`. It returns the panel `{ el, open(found), resume(), clear(), reset() }`.
   Without `resume`, the kind is added, not paired (Chromecast is added by address).
 - `ui.pinPanel({ title, steps, hostHelp, note, body, unreachable, code })` builds the PIN panel that Apple TV, Roku and the Fire TV app share.

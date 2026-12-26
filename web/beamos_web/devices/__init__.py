@@ -70,6 +70,10 @@ class RoutingController:
         for controller in self._with("restored", tv.kind):
             controller.restored(tv)
 
+    def nobody_asks(self, tv: TvConfig) -> None:
+        for controller in self._with("nobody_asks", tv.kind):
+            controller.nobody_asks(tv)
+
     def needs_pairing(self, tv: TvConfig) -> bool:
         return any(controller.needs_pairing(tv) for controller in self._with("needs_pairing", tv.kind))
 

@@ -303,6 +303,23 @@ test('the steps of a starting cast only move forward', () => withPage({}, async 
   await page.waitForFunction(() => /Reconnecting…$/.test(document.getElementById('status-detail').textContent));
 }));
 
+test('a cast that waits for a browser says so, also while its TV is checked', () => withPage({}, async page => {
+  let phase = 'checking_tv', waitingFor = 'browser', kind = 'appletv';
+  await page.route('http://beamos.test/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+    cast: { phase, tv: { id: 'a', name: 'Den', kind }, streamId: 's1', error: null, waitedSeconds: 0, screen: null, waitingFor },
+    relay: { reachable: true, state: 'starting', streamId: 's1', error: null } }) }));
+  for (phase of ['checking_tv', 'waiting_for_stream']) {
+    await page.waitForFunction(() => document.getElementById('status-title').textContent === 'Getting a browser for this page…');
+    assert.equal(await detail(page), 'This happens once. The video then starts on Den by itself. You can close this page.');
+    assert.equal(await page.locator('#status-seconds').textContent(), '');
+    assert.equal(await page.locator('#stop').isVisible(), true);
+  }
+  kind = 'firetvapp';
+  await page.waitForFunction(() => document.getElementById('status-detail').textContent === "This happens once. If the video doesn't start by itself then, cast again. You can close this page.");
+  waitingFor = null;
+  await page.waitForFunction(() => document.getElementById('status-title').textContent === 'Waiting for the stream…');
+}));
+
 describe('no source', () => {
   test('shows the link form only, with the paste prompt', () => withPage({}, async page => {
     assert.equal(await detail(page), 'Paste a stream link.');
@@ -1565,6 +1582,22 @@ describe('this device', () => {
     await line('');
     server.device = { ...server.device, screen: 'reconnecting' };
     await line('Reconnecting…');
+  }));
+
+  test('a wait for a browser is shown, and a video that may not start by itself then shows Play', () => withDevice({ init: () => {
+    HTMLMediaElement.prototype.play = () => Promise.reject(new DOMException('no', 'NotAllowedError'));
+  } }, async (page, server) => {
+    await choose(page);
+    await play(page);
+    await page.waitForFunction(() => window.BW.player.shown());
+    const line = text => page.waitForFunction(t => document.getElementById('player-text').textContent === t, text);
+    server.device = { ...server.device, state: 'starting', waitingFor: 'browser' };
+    await line('Getting a browser for this page. This happens once…');
+    server.device = { ...server.device, state: 'ready', waitingFor: null };
+    await line('');
+    assert.equal(await page.locator('#player-play').getAttribute('aria-label'), 'Play');
+    assert.equal(await page.locator('#player-cover').isVisible(), false);
+    assert.equal(await page.locator('#player-error').isVisible(), false);
   }));
 
   test('a browser that blocks sound plays muted and offers it', () => withDevice({ init: () => {

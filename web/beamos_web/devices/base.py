@@ -58,10 +58,13 @@ class Device:
     # True: "asleep" can also mean that our app is closed, which a pause does, so a resume may wake the TV too.
     resume_wakes = False
 
+    # True: waking opens our app over whatever is on the screen, so only a person may ask for it, not a start that had to wait.
+    wake_interrupts = False
+
     messages: Mapping[str, str] = {}  # texts that differ during a pairing, by error code
     cast_messages: Mapping[str, str] = {}  # cast error texts only this kind can cause, by error code
 
-    # Optional controller methods this kind has: use_relay, restored, needs_pairing, serial, identify, close.
+    # Optional controller methods this kind has: use_relay, restored, nobody_asks, needs_pairing, serial, identify, close.
     # Listed, not looked up on the controller. serial and identify get only an address, so one kind may have each.
     hooks: tuple[str, ...] = ()
 

@@ -40,7 +40,7 @@ class DeviceStream:
             try:
                 value = _view(await self._relay.device())
             except RelayError as failure:
-                value = {"state": None, "streamId": None, "error": MESSAGES.get(failure.code), "screen": None}
+                value = {"state": None, "streamId": None, "error": MESSAGES.get(failure.code), "screen": None, "waitingFor": None}
             self._value, self._at = value, self._clock()
         return self._value
 
@@ -81,4 +81,5 @@ def _view(body: dict[str, Any] | None) -> dict[str, Any] | None:
     error, screen = body.get("error"), body.get("screen")
     return {"state": body["state"], "streamId": body.get("streamId"),
             "error": STREAM_ERRORS.get(error) if isinstance(error, str) else None,
-            "screen": screen if screen in ("starting", "reconnecting") else None}
+            "screen": screen if screen in ("starting", "reconnecting") else None,
+            "waitingFor": "browser" if body.get("waitingFor") == "browser" else None}
