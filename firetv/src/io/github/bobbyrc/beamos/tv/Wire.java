@@ -39,6 +39,7 @@ final class Wire {
         }
     }
 
+    private static final String BAD_IN_NAME = "\\x00-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069";
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private Wire() {
@@ -163,7 +164,14 @@ final class Wire {
     static String readName(Map<String, String> form) throws Invalid {
         String name = form.get("name");
         if (name == null || name.isEmpty() || name.codePointCount(0, name.length()) > 40
-                || !name.matches("[^\\x00-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069]+")) throw new Invalid("name");
+                || !name.matches("[^" + BAD_IN_NAME + "]+")) throw new Invalid("name");
         return name;
+    }
+
+    /** A name that readName accepts, from what the owner of the TV typed. */
+    static String cleanName(String text, String otherwise) {
+        String name = text == null ? "" : text.replaceAll("[" + BAD_IN_NAME + "\\ud800-\\udfff&&[^\\x{10000}-\\x{10ffff}]]", "").trim();
+        if (name.codePointCount(0, name.length()) > 40) name = name.substring(0, name.offsetByCodePoints(0, 40)).trim();
+        return name.isEmpty() ? otherwise : name;
     }
 }

@@ -32,6 +32,10 @@ final class TestTv {
             if (!line.startsWith("#")) example.put(line.substring(0, line.indexOf(" = ")), line.substring(line.indexOf(" = ") + 3));
         }
         example();
+        String tv40 = new String(new char[40]).replace("\0", "\ud83d\udcfa");
+        for (String[] c : new String[][] {{" Den\nTV\u202e ", "DenTV"}, {null, "Fire TV"}, {"\u0000", "Fire TV"}, {tv40 + "x", tv40}, {"a\ud800b", "ab"}}) {
+            if (!Wire.cleanName(c[0], "Fire TV").equals(c[1])) throw new AssertionError("name " + c[1]);
+        }
         System.out.println("example right");
 
         byte[] tv = Wire.random(16);
@@ -60,6 +64,11 @@ final class TestTv {
                 System.out.println("ok");
             } else if (line.startsWith("ended ")) { // the video before the current one: "ended -1"
                 orders.ended(playing + Long.parseLong(line.substring(6)));
+                System.out.println("ok");
+            } else if (line.equals("names")) {
+                System.out.println(orders.names().values());
+            } else if (line.equals("remove first")) {
+                orders.remove(orders.names().keySet().iterator().next());
                 System.out.println("ok");
             } else if (line.equals("stored")) {
                 System.out.println(stored == null ? 0 : stored.split("\n", -1).length - 1);
