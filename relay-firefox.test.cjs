@@ -1,6 +1,6 @@
 // Playwright's Firefox behind the filter, as the desktop app runs it. Everything is on loopback, and the names exist only here.
 // Where a guard could be checked by taking it away, the test does that too: it shows that the attempt is real.
-const { test } = require('node:test');
+const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const dgram = require('node:dgram');
@@ -47,10 +47,15 @@ function certificates(t) {
   return { tls: { key: fs.readFileSync(path.join(dir, 'k')), cert: fs.readFileSync(path.join(dir, 'c')) }, env: { PLAYWRIGHT_FIREFOX_POLICIES_JSON: path.join(dir, 'policies.json') } };
 }
 
+// A test that fails leaves its Firefox open, and the run would wait for it.
+const opened = new Set();
+after(() => Promise.all([...opened].map(one => one.close().catch(() => {}))));
+
 // The real Firefox with something more: settings that win over those of the profile, and environment variables.
 function firefoxWith({ prefs = {}, env = {}, profile = () => {} } = {}) {
   const more = options => ({ ...options, env: { ...options.env, ...env }, firefoxUserPrefs: { ...options.firefoxUserPrefs, ...prefs } });
-  return { launch: options => firefox.launch(more(options)), launchPersistentContext: (dir, options) => { profile(dir); return firefox.launchPersistentContext(dir, more(options)); } };
+  const kept = async starting => { const started = await starting; opened.add(started); return started; };
+  return { launch: options => kept(firefox.launch(more(options))), launchPersistentContext: (dir, options) => { profile(dir); return kept(firefox.launchPersistentContext(dir, more(options))); } };
 }
 
 // A filter that keeps what it was asked, serves site.example from this computer, and connects nowhere else.
@@ -127,6 +132,12 @@ test('firefox: nothing on this computer or its networks is reached, by any way o
   const udp = dgram.createSocket('udp4').on('message', hit);
   await new Promise(resolve => udp.bind(0, '127.0.0.1', resolve));
   t.after(() => udp.close());
+  // Windows does not send from the network's address, which WebRTC uses, to loopback. There it gets this computer's own address.
+  const own = WINDOWS ? Object.values(os.networkInterfaces()).flat().find(one => one.family === 'IPv4' && !one.internal).address : '127.0.0.1';
+  const turn = await listen(t, net.createServer(socket => socket.on('error', () => {}).destroy()).on('connection', hit), own);
+  const stun = dgram.createSocket('udp4').on('message', hit);
+  await new Promise(resolve => stun.bind(0, own, resolve));
+  t.after(() => stun.close());
   const site = await listen(t, https.createServer(tls, (req, res) => {
     const to = new URL(req.url, 'https://site.example').searchParams.get('to');
     if (to) return res.writeHead(302, { ...cors, location: to }).end();
@@ -153,16 +164,16 @@ test('firefox: nothing on this computer or its networks is reached, by any way o
     'name that turns private': [goes('https://rebind.example/'), 'rebind.example:443', true],
     'WebSocket': [socket(`wss://127.0.0.1:${secret}/`), `127.0.0.1:${secret}`, true],
     'plain WebSocket': [socket(`ws://127.0.0.1:${plain}/`), `127.0.0.1:${plain}`, true],
-    'WebRTC over TCP': [inPage(async port => {
-      const pc = new RTCPeerConnection({ iceServers: [{ urls: `turn:127.0.0.1:${port}?transport=tcp`, username: 'a', credential: 'b' }] });
+    'WebRTC over TCP': [inPage(async at => {
+      const pc = new RTCPeerConnection({ iceServers: [{ urls: `turn:${at}?transport=tcp`, username: 'a', credential: 'b' }] });
       pc.createDataChannel('x');
       await pc.setLocalDescription(await pc.createOffer());
-    }, plain), null, true],
-    'WebRTC over UDP': [inPage(async port => {
-      const pc = new RTCPeerConnection({ iceServers: [{ urls: `stun:127.0.0.1:${port}` }] });
+    }, `${own}:${turn}`), null, true],
+    'WebRTC over UDP': [inPage(async at => {
+      const pc = new RTCPeerConnection({ iceServers: [{ urls: `stun:${at}` }] });
       pc.createDataChannel('x');
       await pc.setLocalDescription(await pc.createOffer());
-    }, udp.address().port), null, true],
+    }, `${own}:${stun.address().port}`), null, true],
     'WebTransport': [inPage(port => { new WebTransport(`https://127.0.0.1:${port}/`).ready.catch(() => {}); }, udp.address().port), null, true],
   };
 
@@ -191,8 +202,6 @@ test('firefox: nothing on this computer or its networks is reached, by any way o
   const pac = `function FindProxyForURL(url, host) { return /^(site|rebind)[.]example$/.test(host) ? "PROXY 127.0.0.1:${await listen(t, finder)}" : /example$|^169|^192|^10[.]/.test(host) ? "PROXY 127.0.0.1:1" : "DIRECT"; }`;
   const open = { 'network.proxy.type': 2, 'network.proxy.autoconfig_url': `data:text/plain,${encodeURIComponent(pac)}`, 'media.peerconnection.enabled': true, 'media.peerconnection.ice.loopback': true };
   const filter = await testFilter(t, site);
-  const free = await run(await launchGuarded({ firefox: firefoxWith({ env, prefs: open }), resolve: async () => true, filter: undefined }));
-  assert.deepEqual(free, Object.fromEntries(Object.entries(attempts).map(([name, [, , real]]) => [name, !!real])));
   const stop = watch(filter.port);
   const filtered = await run(await launchGuarded({ firefox: firefoxWith({ env }), resolve: async () => true, filter: async () => filter.port }), filter.asked);
   const seen = await stop();
@@ -201,6 +210,8 @@ test('firefox: nothing on this computer or its networks is reached, by any way o
   assert.deepEqual(seen.strange, [], 'every socket of Firefox, from start to end, leads to the filter');
   assert.ok(seen.looks > 5 && seen.used, 'the sockets were really seen');
   assert.deepEqual(seen.programs.filter(name => HELPERS.test(name)), []);
+  const free = await run(await launchGuarded({ firefox: firefoxWith({ env, prefs: open }), resolve: async () => true, filter: undefined }));
+  assert.deepEqual(free, Object.fromEntries(Object.entries(attempts).map(([name, [, , real]]) => [name, !!real])));
 });
 
 test('firefox: names are not looked up outside the filter, and neither Alt-Svc nor OCSP gets past it or holds up a page', { skip, timeout: 60000 }, async t => {
