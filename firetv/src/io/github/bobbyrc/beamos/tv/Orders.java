@@ -208,7 +208,8 @@ final class Orders {
     private void save() {
         StringBuilder s = new StringBuilder();
         for (Keys k : saved.values()) {
-            s.append(new String(Wire.form("name", k.name, "pairing", Wire.hex(k.pairing), "order", Wire.hex(k.order), "answer", Wire.hex(k.answer)), java.nio.charset.StandardCharsets.US_ASCII)).append('\n');
+            if (s.length() > 0) s.append('\n'); // none at the end: Android's preferences file adds spaces after it
+            s.append(new String(Wire.form("name", k.name, "pairing", Wire.hex(k.pairing), "order", Wire.hex(k.order), "answer", Wire.hex(k.answer)), java.nio.charset.StandardCharsets.US_ASCII));
         }
         store.save(s.toString());
     }
