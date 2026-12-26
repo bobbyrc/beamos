@@ -596,9 +596,10 @@ function createService(options) {
       if (!gate(req, res, token, { methods: ['POST'], allow: 'POST', headers: relayTvPlayer.SECURITY_HEADERS })) return;
       return postPlayerStatus(req, res);
     }
-    logRequest(req, res, 'page');
+    const asks = req.method === 'HEAD'; // the Fire TV app, every 15 s, also when its page is stuck: no viewer
+    if (!asks) logRequest(req, res, 'page');
     if (!gate(req, res, token, { methods: ['GET', 'HEAD'], headers: relayTvPlayer.SECURITY_HEADERS })) return;
-    tv.stream.lastViewerAt = now();
+    if (!asks) tv.stream.lastViewerAt = now();
     const asset = relayTvPlayer.asset(name);
     return res.writeHead(200, { 'content-type': asset.type, 'content-length': asset.body.length, ...asset.headers }).end(asset.body);
   }

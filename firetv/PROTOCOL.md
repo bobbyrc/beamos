@@ -118,6 +118,8 @@ Beamos sends one order at a time to a TV. After a proved `error=number` it sends
 
 `url` is `http://<host>:<port>/<64 lowercase hex characters>/player`: the host is an IPv4 address or a name of ASCII letters, digits, dots and hyphens, the port is 1 to 65535, and nothing follows. `http` is lower case and the port has no leading zero. The app opens no other address and opens nothing without a proved order. Data that comes with a DIAL launch is ignored.
 
+While it shows that page, the app asks for it with `HEAD` every 15 seconds. When no answer was 200 for 5 minutes, that Beamos is gone, and the app closes as after a stop. The page answers 200 as long as the stream exists, so a pause or a cut source does not count.
+
 ## Pairings on the TV
 
 The TV keeps the 8 pairings that were used last. Used means saved, or an order that reached step 4. It shows their names, and the person can remove each. The keys are in the app's private storage and are left out of backups.

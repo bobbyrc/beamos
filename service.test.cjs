@@ -287,6 +287,23 @@ test('ready stream with no playlist requests goes idle after idleMs', () => with
   assert.equal(s.closed, true);
 }));
 
+test('HEAD of the player page is no viewer and is not logged: the stream still goes idle after idleMs', () => withService(async h => {
+  const { s, playlistPath } = await startAndReady(h);
+  const head = async () => (await h.api('HEAD', pagePath(playlistPath), { auth: false })).status;
+  for (let i = 1; i <= 180; i++) {
+    h.advance(1000);
+    s.onSegment(seg(i));
+    if (i % 15 === 0) assert.equal(await head(), 200);
+  }
+  h.service.tick();
+  assert.equal(await head(), 200);
+  h.advance(1000);
+  h.service.tick();
+  assert.equal(await head(), 404);
+  assert.equal(s.closed, true);
+  assert.deepEqual(h.logLines.filter(line => line.event === 'hls_request'), []);
+}, { hlsLog: true }));
+
 test('a playlist request in between keeps a ready stream alive', () => withService(async h => {
   const { s, playlistPath } = await startAndReady(h);
   for (let i = 0; i < 100; i++) {

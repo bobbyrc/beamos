@@ -1,10 +1,13 @@
 """Beamos' real side against the TV's real side, which runs on plain Java (TestTv.java). Loopback only; test.sh starts it."""
 
 import asyncio
+import http.server
 import os
 import socket
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -255,6 +258,81 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await link.hello(HOST, self.port)).name, "Living Room TV")
         silent[0].settimeout(1)
         self.assertEqual(silent[0].recv(1), b"")  # the one that had waited longest
+
+    def relay(self, port=0, status=200):
+        """Beamos' player page: answers every request with this status until it is closed."""
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(status)
+                self.end_headers()
+                self.server.asked += 1
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer((HOST, port), Page)
+        server.asked = 0
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+
+        def close():
+            server.shutdown()
+            thread.join()
+            server.server_close()
+        self.addCleanup(lambda: thread.is_alive() and close())
+        return server, close
+
+    def until(self, true):
+        end = time.monotonic() + 8
+        while not true():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.02)
+
+    def asked_again(self, server):
+        """A whole check has begun and ended after this call."""
+        asked = server.asked
+        self.until(lambda: server.asked >= asked + 3)
+
+    def watch(self, server):
+        self.tell(f"watch http://{HOST}:{server.server_port}/{'ab' * 32}/player")
+        self.asked_again(server)
+
+    def test_a_beamos_that_is_gone_for_5_minutes(self):
+        server, close = self.relay()
+        self.watch(server)
+        close()
+        self.tell("skip 290000")
+        time.sleep(0.3)
+        self.assertEqual(self.tell("shown"), "nothing")
+        self.tell("skip 10000")
+        self.until(lambda: self.tell("shown") == "gone")
+
+    def test_a_beamos_that_was_started_again_and_does_not_know_the_video(self):
+        server, close = self.relay()
+        self.watch(server)
+        close()
+        self.asked_again(self.relay(server.server_port, 404)[0])
+        self.tell("skip 300000")
+        self.until(lambda: self.tell("shown") == "gone")
+
+    def test_a_beamos_that_is_back_in_time_gets_5_new_minutes(self):
+        server, close = self.relay()
+        self.watch(server)
+        for _ in range(3):
+            close()
+            self.tell("skip 290000")
+            time.sleep(0.3)
+            server, close = self.relay(server.server_port)
+            self.asked_again(server)
+        self.assertEqual(self.tell("shown"), "nothing")
+
+    def test_a_long_pause(self):
+        server, _ = self.relay()
+        self.watch(server)
+        for _ in range(3):
+            self.tell("skip 7200000")
+            self.asked_again(server)
+        self.assertEqual(self.tell("shown"), "nothing")
 
 
 if __name__ == "__main__":
