@@ -12,7 +12,7 @@ const { pluginRoutes, matches, loadPlugins, loadInstalled, createCore } = requir
 const WINDOWS = process.platform === 'win32';
 const STATES = ['idle', 'starting', 'ready', 'recovering', 'failed'];
 const LIVE_STATES = new Set(['starting', 'ready', 'recovering']);
-const KNOWN_CODES = new Set(['startup_timeout', 'stream_stale', 'source_error', 'source_unavailable', 'no_stream_found', 'encrypted_media', 'unsupported_media', 'not_live', 'blocked_address', 'browser_unavailable']);
+const KNOWN_CODES = new Set(['startup_timeout', 'stream_stale', 'source_error', 'source_unavailable', 'no_stream_found', 'encrypted_media', 'unsupported_media', 'not_live', 'blocked_address', 'browser_unavailable', 'browser_missing']);
 const DEFAULT_TIMINGS = { startupMs: 75000, readySegments: 3, segmentGapMs: 20000, staleMs: 20000, recoveryMs: 45000, idleMs: 180000, deviceIdleMs: 45000, maxLifetimeMs: 3 * 3600 * 1000 };
 const CLOSE_HANDLE_MS = 5000;
 const MARK = /^[a-z_]{1,20}$/, MAX_MARKS = 16; // a plugin may name its own steps, never text from a page
@@ -235,7 +235,8 @@ function createService(options) {
       const body = { state, error };
       if (state !== 'idle') body.streamId = currentId;
       if (!device && state === 'ready') body.playlistUrl = `${baseUrl}/${stream.hlsToken}/live.m3u8`;
-      if (!device && state === 'starting') body.earlyPlaylistUrl = `${baseUrl}/${stream.hlsToken}/live.m3u8`;
+      if (!device && state === 'starting' && !stream.waitingFor) body.earlyPlaylistUrl = `${baseUrl}/${stream.hlsToken}/live.m3u8`;
+      if (state === 'starting' && stream.waitingFor) body.waitingFor = stream.waitingFor;
       if (stream?.screen) body.screen = stream.screen.name;
       return body;
     }
@@ -248,7 +249,7 @@ function createService(options) {
       const s = stream;
       const g = ++gen;
       s.gen = g;
-      s.diag = { mark: name => mark(s, name) };
+      s.diag = { mark: name => mark(s, name), wait: what => wait(s, what) };
       const ac = new AbortController();
       s.abort = ac;
       const open = arg => (s.plugin ? s.plugin.open(arg) : doOpen(arg));
@@ -267,6 +268,19 @@ function createService(options) {
     function mark(s, name) {
       if (stream !== s || state !== 'starting' || typeof name !== 'string' || !MARK.test(name) || Object.keys(s.marks).length >= MAX_MARKS) return;
       s.marks[name] ??= now() - s.startedAt;
+    }
+
+    // A start that waits for something slow, such as a download. Its time does not count. Returns the function that ends the wait.
+    function wait(s, what) {
+      if (stream !== s || state !== 'starting' || s.waitingFor || what !== 'browser') return () => {};
+      const began = now();
+      s.waitingFor = what;
+      log('waiting', { for: what });
+      return () => {
+        if (!s.waitingFor) return;
+        s.waitingFor = null;
+        s.startedAt += now() - began;
+      };
     }
 
     function logStart(s, result) {
@@ -472,7 +486,7 @@ function createService(options) {
       if (t - s.startedAt > timings.maxLifetimeMs) return void stop();
       if (s.screen) feedScreen(s);
       if (state === 'starting') {
-        if (t - s.startedAt > timings.startupMs) fail('startup_timeout');
+        if (!s.waitingFor && t - s.startedAt > timings.startupMs) fail('startup_timeout');
         else if (device && t - s.lastViewerAt > idleMs(s)) void stop(); // a closed tab says nothing
       } else if (state === 'ready') {
         if (t - s.lastSegmentAt > timings.staleMs) recover();

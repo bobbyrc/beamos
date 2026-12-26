@@ -138,38 +138,51 @@ class Relay:
 
 
 class Browser:
-    """Downloads the relay's browser when the version this app needs is not in the folder, and removes an older one."""
+    """Downloads the relay's browser when the version this app needs is not in the folder, and removes an older one. Firefox only once a page needs it."""
     # Earlier apps had Chromium's headless shell. The relay uses it until the complete one is there, so a failed download takes nothing away.
 
     def __init__(self, folder: Path) -> None:
         self._folder = folder
+        self.wanted = folder / "wanted-firefox"  # the relay makes this file when a page needs Firefox; it stays, so a later version of the app gets it too
         self.notice: str | None = None  # what the page says until it is there
         self.playing = None  # the function of Updates.playing
 
     async def run(self, wait: float = 5) -> None:
-        while not await self._install():
-            log.warning("no browser yet, trying again in %s s", wait)
-            self.notice = "Beamos could not download the browser that opens web pages for a cast. It will try again by itself."
+        # Chromium first: its install removes the Firefox of an older app.
+        await self._get(wait, "the browser that opens web pages for a cast", "--no-shell", "chromium")
+        await asyncio.gather(self._remove_shell(), self._second(wait))
+
+    async def _second(self, wait: float) -> None:
+        while not self.wanted.exists():
+            await asyncio.sleep(1)
+        await self._get(wait, "a second browser, which some web pages need", "firefox")
+
+    async def _get(self, wait: float, what: str, *names: str) -> None:
+        while not await self._install(what, *names):
+            log.warning("no %s yet, trying again in %s s", names[-1], wait)
+            self.notice = f"Beamos could not download {what.replace('a second', 'the second')}. It will try again by itself."
             await asyncio.sleep(wait)
             wait = min(wait * 2, 300)
         self.notice = None
+
+    async def _remove_shell(self) -> None:
         if old := list(self._folder.glob("chromium_headless_shell-*")):
             while any((await self.playing()).values()):  # a cast that started before may still use it
                 await asyncio.sleep(5)
             for folder in old:
                 await asyncio.to_thread(shutil.rmtree, folder, ignore_errors=True)  # what is left goes at the next start
 
-    async def _install(self) -> bool:
+    async def _install(self, what: str, *names: str) -> bool:
         process, percent = None, 0
         try:
             process = await asyncio.create_subprocess_exec(
-                NODE, str(ROOT / "node_modules" / "playwright" / "cli.js"), "install", "--no-shell", "chromium",
+                NODE, str(ROOT / "node_modules" / "playwright" / "cli.js"), "install", *names,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=sys.stderr,
                 env={**KEPT_ENV, "PLAYWRIGHT_BROWSERS_PATH": str(self._folder)})
             async for line in process.stdout:
                 if progress := re.search(rb"(\d+)% of", line):
                     percent = max(percent, int(progress[1]))  # a small second download starts again at 0
-                    self.notice = f"Beamos is downloading the browser that opens web pages for a cast: {percent}%."
+                    self.notice = f"Beamos is downloading {what}: {percent}%."
             return await process.wait() == 0
         except OSError as exc:
             log.error("the browser download did not start: %s", exc.strerror)
@@ -267,7 +280,7 @@ async def main(state: Path, run: Path) -> None:
                      lan_blocked=lan_blocked if sys.platform == "darwin" else None)
     relay = Relay(lan_address(), {
         "BEAMOS_TOKEN": token, "BEAMOS_API_SOCKET": api, "BEAMOS_PLUGIN_STORE": str(state / "plugins"),
-        "PLAYWRIGHT_BROWSERS_PATH": str(state / "browser"),
+        "PLAYWRIGHT_BROWSERS_PATH": str(state / "browser"), "BEAMOS_BROWSER_WANTED": str(browser.wanted),
         "BEAMOS_BROWSER_CHANNEL": "chromium", "BEAMOS_BROWSER_FILTER": "1", "BEAMOS_PUBLIC_HTTPS": "1", "BEAMOS_TCP_VIDEO_ONLY": "1"}, pipe)
     stop = asyncio.Event()
 

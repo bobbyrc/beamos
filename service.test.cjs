@@ -2096,3 +2096,39 @@ test('request logging covers the stream for a browser, without its path or the t
   assert.deepEqual(lines.map(line => [line.kind, line.seq, line.status, line.for]), [['playlist', undefined, 200, 'device'], ['segment', 2, 200, 'device']]);
   assert.ok(!JSON.stringify(lines).includes(d.id) && !JSON.stringify(lines).includes(TOKEN));
 }, { hlsLog: true }));
+
+test('a start that waits for a browser says so, and the time does not count', async () => {
+  let given;
+  await withService(async ({ service, api, advance, logLines }) => {
+    const started = (await api('POST', '/streams', { json: { url: OK } })).body;
+    assert.ok(started.earlyPlaylistUrl);
+    advance(70000);
+    given.diag.wait('https://ok.example/secret'); // only what core knows
+    assert.equal((await api('GET', '/streams/current')).body.waitingFor, undefined);
+    const over = given.diag.wait('browser');
+    advance(500000);
+    service.tick();
+    const waiting = (await api('GET', '/streams/current')).body;
+    assert.deepEqual(noId(waiting), { state: 'starting', error: null, waitingFor: 'browser' });
+    assert.equal(waiting.earlyPlaylistUrl, undefined);
+    over();
+    over();
+    service.tick();
+    const after = (await api('GET', '/streams/current')).body;
+    assert.deepEqual(noId(after), { state: 'starting', error: null });
+    assert.equal(after.earlyPlaylistUrl, started.earlyPlaylistUrl);
+    advance(6000);
+    service.tick();
+    assert.equal((await api('GET', '/streams/current')).body.error, 'startup_timeout');
+    assert.equal(logLines.find(line => line.event === 'start_timing').ms.total, 76000);
+    given.diag.wait('browser')(); // of a stream that is over
+  }, { openSource: arg => { given = arg; return new Promise(() => {}); } });
+});
+
+test('a browser that could not be downloaded ends the start with its own code', async () => {
+  await withService(async ({ api }) => {
+    await api('POST', '/streams', { json: { url: OK } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(noId((await api('GET', '/streams/current')).body), { state: 'failed', error: 'browser_missing' });
+  }, { openSource: () => Promise.reject(Object.assign(new Error('x'), { code: 'browser_missing' })) });
+});
