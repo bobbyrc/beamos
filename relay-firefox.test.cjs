@@ -102,9 +102,10 @@ function sockets(pids) {
 }
 
 // Looks until it is stopped. On Windows Firefox talks to itself over loopback, so a socket whose other end is also Firefox's is fine.
-function watch(port) {
+function watch(t, port) {
   const programs = new Set(), strange = new Set();
   let over = false, looks = 0, used = false;
+  t.after(() => { over = true; });
   const done = (async () => {
     for (let own = []; !over; await sleep(WINDOWS ? 500 : 100)) {
       own = family();
@@ -118,6 +119,12 @@ function watch(port) {
     }
   })();
   return async () => { over = true; await done; return { programs: [...programs], strange: [...strange], looks, used }; };
+}
+// A real crash, not a kill. Windows has no signal for that; a breakpoint without a debugger is an exception that nobody handles.
+function crash(pid) {
+  if (!WINDOWS) return process.kill(pid, 'SIGSEGV');
+  const calls = '[DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint access, bool inherit, int pid); [DllImport("kernel32.dll", SetLastError = true)] public static extern bool DebugBreakProcess(IntPtr process);';
+  execFileSync('powershell', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; $k = Add-Type -PassThru -Name K -Namespace T -MemberDefinition $env:CALLS; if (-not $k::DebugBreakProcess($k::OpenProcess(0x1F0FFF, $false, ${pid}))) { throw 'no crash' }`], { env: { ...process.env, CALLS: calls } });
 }
 const HELPERS = /crash|ping|updat|agent|maintenance|proxy/i;
 
@@ -202,7 +209,7 @@ test('firefox: nothing on this computer or its networks is reached, by any way o
   const pac = `function FindProxyForURL(url, host) { return /^(site|rebind)[.]example$/.test(host) ? "PROXY 127.0.0.1:${await listen(t, finder)}" : /example$|^169|^192|^10[.]/.test(host) ? "PROXY 127.0.0.1:1" : "DIRECT"; }`;
   const open = { 'network.proxy.type': 2, 'network.proxy.autoconfig_url': `data:text/plain,${encodeURIComponent(pac)}`, 'media.peerconnection.enabled': true, 'media.peerconnection.ice.loopback': true };
   const filter = await testFilter(t, site);
-  const stop = watch(filter.port);
+  const stop = watch(t, filter.port);
   const filtered = await run(await launchGuarded({ firefox: firefoxWith({ env }), resolve: async () => true, filter: async () => filter.port }), filter.asked);
   const seen = await stop();
   assert.deepEqual(filtered, Object.fromEntries(Object.keys(attempts).map(name => [name, false])));
@@ -260,7 +267,7 @@ test('firefox: with a stopped filter there is no connection, not even for what F
     await g.page.goto('https://site.example/');
     filter.server.close();
     filter.server.closeAllConnections();
-    const stop = watch(filter.port);
+    const stop = watch(t, filter.port);
     await g.page.evaluate(() => { navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{ initDataTypes: ['cenc'], videoCapabilities: [{ contentType: 'video/mp4;codecs="avc1.42E01E"' }] }]).catch(() => {}); });
     if (failover) await until(() => hits, 10000);
     else {
@@ -329,11 +336,11 @@ test('firefox: other schemes open nothing, and Firefox knows every setting that 
 test('firefox: no helper program runs, also after a crash, and Firefox ends with the relay', { skip, timeout: 60000 }, async t => {
   const filter = await testFilter(t, 1);
   const launch = () => launchGuarded({ firefox: firefoxWith(), resolve: async () => true, filter: async () => filter.port });
-  const stop = watch(filter.port);
+  const stop = watch(t, filter.port);
   const first = await launch();
   const main = family()[0][0];
-  process.kill(main, WINDOWS ? 'SIGKILL' : 'SIGSEGV'); // Node cannot send Windows a signal that looks like a crash
-  await until(() => !first.browser.isConnected());
+  crash(main);
+  assert.ok(await until(() => !first.browser.isConnected(), 15000), 'it crashed');
   await sleep(3000);
   await first.close();
   const second = await launch();
